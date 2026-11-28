@@ -483,3 +483,34 @@ func TestTwoRestoresFromOnePrimaryTrashCopy(t *testing.T) {
 	expectActs(t, pl, []string{"9 restore proton:A/01.flac<-proton:" + pr.Trash[0].Path,
 		"9 restore proton:B/01.flac<-proton:A/01.flac"}, fileOps...)
 }
+
+// One copy in the Primary's Trash for a gone track and a damaged one:
+// the first restore moves it, the second copies it from there.
+func TestRestoreAndRepairShareOnePrimaryTrashCopy(t *testing.T) {
+	c := catalog(track("A", "A/01.flac", "v1", "a"), track("B", "B/01.flac", "v1", "a"))
+	pr := primaryOf(damaged("B/01.flac", "junk"))
+	pr.Trash = []TrashFile{trashFile("A/01.flac", "v1", "a", t0.Add(-time.Hour))}
+	pl := MakePlan(input(c, pr))
+	n := 0
+	for _, a := range pl.Actions {
+		if a.Op == OpRestore && a.From.Path == pr.Trash[0].Path {
+			n++
+		}
+	}
+	if n != 1 || len(pl.Of(OpRestore)) != 2 {
+		t.Errorf("restores from the one Trash file: %d\n  %s", n, dump(pl))
+	}
+}
+
+// An older copy of a Missing Track that does not decode, at another
+// track's Library Path: rule 9 can't use it, so rule 17 replaces it (it
+// goes to the Trash, where the Missing Track keeps it from a purge).
+func TestUnusableMissingCopyIsReplaced(t *testing.T) {
+	m := track("M", "A/01.flac", "m2", "m", "m1")
+	m.State = Missing
+	c := catalog(m, track("B", "B/02.flac", "b1", "b"))
+	bad := file("B/02.flac", "m1", "")
+	bad.Decodes = No
+	pl := MakePlan(input(c, primaryOf(file("B/02.flac", "b1", "b")), secondaryOf("s1", PosixRules, 1, bad)))
+	expectActs(t, pl, []string{"17 copy s1:B/02.flac<-proton:B/02.flac"}, fileOps...)
+}

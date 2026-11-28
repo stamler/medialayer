@@ -786,12 +786,7 @@ func (p *planner) restoreGone(t *Track) {
 	t.Path = to
 	t.State = Present
 	t.Verified = false
-	from := loc
-	if at, ok := p.restoredTo[loc]; ok {
-		from = Loc{p.in.Primary.ID, at} // an earlier restore moved that file: copy it from there
-	} else if loc.Source == p.in.Primary.ID {
-		p.restoredTo[loc] = to
-	}
+	from := p.restoreSource(loc, to)
 	p.used[loc] = true
 	p.restoredFrom[t.FileID] = from
 	p.changed[t.FileID] = true
@@ -841,6 +836,19 @@ func (p *planner) restoreOld(t *Track, f *File) {
 	p.replaceOnPrimary(t, f, loc, h, 11, "the user selected \"Restore the old files\"")
 }
 
+// restoreSource is where a restore to the Primary at to copies from: a
+// file in the Primary's own Trash is moved by the first restore that
+// uses it; each later one copies it from where the first put it.
+func (p *planner) restoreSource(loc Loc, to string) Loc {
+	if at, ok := p.restoredTo[loc]; ok {
+		return Loc{p.in.Primary.ID, at}
+	}
+	if loc.Source == p.in.Primary.ID {
+		p.restoredTo[loc] = to
+	}
+	return loc
+}
+
 func (p *planner) replaceOnPrimary(t *Track, f *File, loc Loc, h Hashes, rule int, why string) {
 	if !t.IsCurrent(h) {
 		t.setVersion(h)
@@ -848,10 +856,11 @@ func (p *planner) replaceOnPrimary(t *Track, f *File, loc Loc, h Hashes, rule in
 	}
 	t.State = Present
 	t.Verified = false
+	from := p.restoreSource(loc, t.Path)
 	p.used[loc] = true
-	p.restoredFrom[t.FileID] = loc
+	p.restoredFrom[t.FileID] = from
 	p.add(Action{Rule: rule, Op: OpTrash, Source: p.in.Primary.ID, Path: f.Path, FileID: t.FileID, Reason: why})
-	p.add(Action{Rule: rule, Op: OpRestore, Source: p.in.Primary.ID, Path: t.Path, To: t.Path, From: loc,
+	p.add(Action{Rule: rule, Op: OpRestore, Source: p.in.Primary.ID, Path: t.Path, To: t.Path, From: from,
 		FileID: t.FileID, Hashes: h, Reason: why})
 	p.add(Action{Rule: rule, Op: OpCheck, Source: p.in.Primary.ID, Path: t.Path, FileID: t.FileID, Hashes: h})
 }
@@ -1327,14 +1336,14 @@ func (sp *secPass) rule17(files []*File) {
 			sp.needFacts(f, "audio hash")
 			continue
 		}
-		if m := sp.missingCopy(f); m != nil && !(Lossless(m.Format) && f.Decodes == Unknown) {
+		if m := sp.missingCopy(f); m != nil && (m.IsCurrent(f.Hashes) || f.Decodes != No) {
 			// A copy of a Missing Track that rule 9 does not restore in this
 			// Sync: kept, never imported as a new file.
 			sp.handled[f] = true
 			sp.kept[sp.s.Rules.Key(f.Path)] = true
 			sp.incomplete = true
 			sp.note(Action{Rule: 9, Op: OpWait, Source: sp.s.ID, Path: f.Path, FileID: m.FileID,
-				Reason: "a copy of the Missing Track " + m.Path})
+				Reason: "a copy of the Missing Track " + m.Path + ", kept until that track is restored, relinked or deleted"})
 			continue
 		}
 		if audio && !sp.libAudio[f.AudioHash] && !sp.delAudio[f.AudioHash] {
@@ -1368,8 +1377,9 @@ func (sp *secPass) rule17(files []*File) {
 				// goes to the Trash first, and nothing is copied.
 				sp.trash(17, f, "not the same as the Library file at this path; a copy on this Secondary replaces it")
 			}
-			// Else an older version moves here, and rule 15 replaces it
-			// (or waits, and this file stays).
+			// Else an older version moves here: when its replacement goes
+			// ahead, the move puts this file in the Trash first; when it
+			// waits, nothing moves and this file stays.
 			continue
 		}
 		sp.replace(17, f, t, "not the same as the Library file at this path")
@@ -1442,7 +1452,7 @@ func (sp *secPass) rule18(files []*File) {
 			sp.handled[f] = true
 			sp.kept[sp.s.Rules.Key(f.Path)] = true
 			sp.note(Action{Rule: 9, Op: OpWait, Source: sp.s.ID, Path: f.Path, FileID: m.FileID,
-				Reason: "a copy of the Missing Track " + m.Path})
+				Reason: "a copy of the Missing Track " + m.Path + ", kept until that track is restored, relinked or deleted"})
 			continue
 		}
 		var why string
