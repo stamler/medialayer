@@ -20,13 +20,13 @@ This spec has eight parts:
 2. Part 2 gives the 18 sync rules. MediaLayer applies the sync rules
    in their order.
 3. Part 3 tells how MediaLayer does the steps in the rules.
-4. Part 4 gives the general rules R1 to R22. The general rules do not
+4. Part 4 gives the general rules R1 to R23. The general rules do not
    have an order.
 5. Part 5 tells what each database holds, and how the databases relate.
 6. Part 6 tells what the Host Helper does.
 7. Part 7 gives scenarios, and tells what MediaLayer does in each
    scenario.
-8. Part 8 gives the questions that are still open.
+8. Part 8 gives the questions that are still open, and one decision.
 
 In this spec, "rule 9" is a sync rule in Part 2, and "R9" is a general
 rule in Part 4.
@@ -57,8 +57,10 @@ agree, the principle with the lower number has priority.
 3. **Storage access is the only access control.** MediaLayer has no
    user accounts. A person who can write to the Primary controls the
    Library. A person who can only read the Library can use each
-   function that does not change the Library. That person keeps
-   playlists, ratings and play counts on the device of that person.
+   function that does not change the Library. Each Installation keeps
+   the playlists, ratings, play counts and play history of its user in
+   the Personal Folder of that Installation (R23). The Library holds no
+   playlists, ratings, play counts or play history.
 4. **Each copy is complete.** After a Sync, each Source holds the full
    Library. A Writer can make any Complete Secondary the Primary.
 5. **No surprises.** MediaLayer does the same thing each time that the
@@ -96,7 +98,9 @@ This spec uses each term below with this meaning only.
 | **Catalog** | The database of the Library. The Catalog describes each file on the Primary. |
 | **Snapshot** | One saved state of the Catalog. Each Snapshot has its own id. |
 | **Inventory** | A database of facts about the files in one folder. |
-| **Personal Database** | A database on one Installation. The Personal Database holds the playlists, ratings and play counts of that Installation. |
+| **Installation id** | The id of one Installation. MediaLayer makes the Installation id when the Installation starts for the first time. |
+| **Personal Database** | A database of one Installation. The Personal Database holds the playlists, ratings, play counts and play history of that Installation. |
+| **Personal Folder** | The one folder that the user of an Installation selects to hold the Personal Database of that Installation. Examples: a folder in iCloud Drive, or a folder on the device. A Personal Folder is never in a Source, and never holds a Source (R23). |
 | **Host Helper** | The program `mlhost`. The Host Helper runs on the computer that holds a folder, and writes the Inventory of that folder. |
 | **Prime** | To prime a folder is to write the Inventory of the folder before the folder is a Source. |
 | **Hash Pass** | The background job that reads each Library file on the Primary, and makes its File Hash and its Audio Hash (sync.md, "Tag edits and audio hashes"). |
@@ -433,8 +437,8 @@ shows the action "This is correct, continue" (Part 8, question 2).
   can still use that different Library. If the user continues,
   MediaLayer renames the `.medialayer` folder to
   `.medialayer-old-<library id>`. MediaLayer never deletes that renamed
-  folder. MediaLayer does not import the Catalog or the shared playlists
-  of the different Library.
+  folder. MediaLayer does not import the Catalog of the different
+  Library.
 - **The first Sync of a new Secondary.** Before the first Sync,
   MediaLayer shows what each sync rule will do to the new Secondary:
   the number of files, and the size of the data to copy. The user starts
@@ -530,7 +534,7 @@ write.
 
 ## Part 4. General rules
 
-The general rules R1 to R22 do not have an order.
+The general rules R1 to R23 do not have an order.
 
 ### Sources and the Primary
 
@@ -602,7 +606,6 @@ things:
 - edit tags;
 - delete tracks;
 - import files;
-- share playlists;
 - make a Source the Primary;
 - pick a keeper for Duplicates;
 - relink or delete Missing Tracks.
@@ -615,7 +618,7 @@ reach that Secondary does the Sync of that Secondary.
 **R9. Readers get all other functions.** A Reader can browse, search,
 play, keep music offline, make playlists, rate tracks, and count plays.
 The Reader keeps the playlists, the ratings and the play counts in its
-Personal Database on its own device.
+Personal Database (R12, R23).
 
 **R10. A Writer that cannot reach the Primary acts as a Reader.** That
 Writer plays music from each Source that the Writer can reach. That
@@ -638,18 +641,18 @@ Snapshot, and then continues.
 - An **Inventory** describes the files in one folder. The Host Helper
   writes the Inventory. An Installation that can read the folder
   directly can also write the Inventory.
-- A **Personal Database** holds the playlists, ratings and play counts
-  of one Installation. Only that Installation changes its Personal
-  Database. The Personal Database stays on the device of that
-  Installation. An Installation makes its Personal Database
-  automatically when that Installation opens its first Library. No user
-  action is necessary. Each Reader and each Writer has a Personal
-  Database.
+- A **Personal Database** holds the playlists, play history, play
+  counts and ratings of one Installation. Only that Installation changes
+  its Personal Database. The Personal Database is in the Personal
+  Folder of that Installation (R23). MediaLayer never puts a Personal
+  Database on a Source. The only other copy is the working copy on the
+  device of that Installation (R23). Each Reader and each Writer has a Personal Database.
 
 Part 5 tells what each database holds, and how the databases relate.
 
 **R13. MediaLayer never deletes personal data.** MediaLayer does not
-remove a playlist, a rating or a play count unless the user removes that
+remove a playlist, a rating, a play count or a play-history entry
+unless the user removes that
 data. When a Writer deletes a track, or a track becomes a Missing
 Track, MediaLayer keeps each reference to that track, and shows the track as "not available".
 
@@ -677,7 +680,8 @@ Duplicate on a different album, MediaLayer gives no default answer.
 ### References
 
 **R16. MediaLayer finds a track by its file id first.** A reference is
-a playlist item, a rating or a play count. Each reference holds the
+a playlist item, a rating, a play count or a play-history entry. Each
+reference holds the
 Library id, the file id, the File Hash, the Audio Hash and the path of
 its track. MediaLayer finds the track in this order:
 1. The file id, or the file id to which a Writer relinked the old file
@@ -740,6 +744,51 @@ and the reason. For each Source, MediaLayer shows the state of the
 Source: "copying", "synced", "paused", "offline", "incomplete", or "not
 reachable from this device".
 
+### Personal Folders
+
+**R23. Each Installation asks for a Personal Folder.** When an
+Installation starts for the first time, the Installation asks the user:
+"Where should MediaLayer keep your playlists, play history and play
+counts?" The user selects one folder. MediaLayer does not open a
+Library until the user selects that folder. Each Reader and each Writer
+has a Personal Folder.
+- The user selects one folder only. Examples: a folder in iCloud Drive,
+  a Dropbox folder, or a folder on the device. The user can select a
+  different folder later. Then MediaLayer writes the Personal Database
+  to the new folder, and removes the file from the old folder.
+- MediaLayer does not copy the Personal Folder to a different place.
+  When the Personal Folder is in a storage service, only the storage
+  service copies the file to other devices. MediaLayer does not need a
+  sign-in for the Personal Folder, because the device shows the
+  Personal Folder as a local folder.
+- MediaLayer refuses a Personal Folder when that folder, a folder above
+  that folder, or a folder in that folder has a `.medialayer` folder of
+  a Source. MediaLayer refuses a new Source when the folder of that
+  Source is the Personal Folder of that Installation, holds that
+  Personal Folder, or is in that Personal Folder. So MediaLayer never
+  puts a Personal Database on a Source.
+- In the Personal Folder, the Personal Database is the file
+  `<installation id>.sqlite`. Only the Installation with that
+  Installation id writes that file. An Installation never writes the
+  file of a different Installation.
+- MediaLayer keeps a working copy of the Personal Database on the
+  device. The file in the Personal Folder is the Personal Database.
+  After each change, MediaLayer writes the full Personal Database to the
+  Personal Folder: first to a temporary name, then MediaLayer gives the
+  file its correct name. So a storage service never copies a file that
+  is not complete. When MediaLayer cannot reach the Personal Folder,
+  MediaLayer keeps the changes in the working copy, shows a warning,
+  and writes the file when MediaLayer can reach the Personal Folder
+  again.
+- Sometimes the selected folder already has the Personal Database of
+  one or more different Installations, for example after the loss of a
+  device. Then MediaLayer shows the device name of each, and asks:
+  "Start with the playlists and play counts of <device name>?" If the
+  user selects one, this Installation makes its own file
+  `<installation id>.sqlite` with the contents of that file. If the
+  other Installation starts again later, the other Installation
+  continues with its own file.
+
 ## Part 5. The data
 
 ### The Catalog
@@ -765,9 +814,8 @@ Pass reads the file. Until then, MediaLayer uses the SHA-1 or the MD5
 from the listing. When MediaLayer must decide whether to remove or
 replace a file, and has no hash, MediaLayer reads the file (Part 3, "Fresh facts").
 
-A separate file, `.medialayer/playlists/shared.sqlite`, holds the
-shared playlists (Part 8, question 4). A Writer changes this file only while the Writer
-holds the sync lock. MediaLayer copies this file to each Source.
+The Library holds no playlists. No file on a Source holds playlists,
+ratings or play counts.
 
 ### Records
 
@@ -780,13 +828,14 @@ holds the sync lock. MediaLayer copies this file to each Source.
   - the Snapshot that the Secondary holds;
   - the last entry of the Deletions Log that MediaLayer applied to the
     Secondary.
-- `settings.json` on each device holds the sign-ins and the choices of
-  that device.
+- `settings.json` on each device holds the Installation id, the
+  Personal Folder, the sign-ins and the choices of that device.
 
 A Reader can read the Catalog and `repo.json`. So a Reader can see the
 list of Sources, the Deletions Log and the names of the devices of the
-Writers. A Reader cannot see sign-ins, Personal Databases, or other data
-that only the device of a Writer holds.
+Writers. A Reader cannot see the sign-ins or other data that only the
+device of a Writer holds. A Reader cannot see the Personal Database of
+a different Installation, because no Source holds a Personal Database.
 
 ### Inventories
 
@@ -804,28 +853,22 @@ The Inventory also holds two version numbers:
 
 ### Personal Databases
 
-A Personal Database is a SQLite file on the device of its Installation.
+A Personal Database is a SQLite file in the Personal Folder of its
+Installation (R23).
 MediaLayer connects the Personal Database to the Catalog, so MediaLayer
 can show the data of both databases together. One Personal Database
 can hold data for more than one Library.
 
 MediaLayer does not copy a Personal Database to any Source. Each person
 who can read a Source can read each file on that Source. So a Personal
-Database on a Source shows the playlists, ratings and play counts of
-one Installation to each person who can read that Source. A Writer can
-share a playlist. Then MediaLayer copies that playlist into
-`.medialayer/playlists/shared.sqlite` (Part 8, question 4). Part 8,
-question 9 asks about a backup of a Personal Database.
+Database on a Source would show the playlists, ratings and play counts
+of one Installation to each person who can read that Source.
 
 | Contents | Notes |
 |---|---|
 | Playlists and their items | Each item is a reference (R16) |
-| Ratings, play counts, and the time of the last play | Each is a reference |
-| An `updated_at` time on each playlist and each rating, and a mark for each removed playlist | A later copy between the devices of one person uses these times and marks to join the data |
-
-A later milestone will let a user copy a Personal Database to a cloud
-service that the user selects, and join the data from more than one
-device.
+| Ratings, play counts, and the play history (the time of each play) | Each is a reference |
+| The Installation id and the device name of the Installation that writes the file | R23 |
 
 ### How the databases relate
 
@@ -900,7 +943,7 @@ Installations:
 | **Proton** | The Proton Drive folder `Music`. Proton is the Primary. |
 | **SSD** | The folder `/Volumes/SSD/Music` on Dean's external SSD. SSD is a Secondary. In this part, "Dean connects the SSD" means that Dean connects the external SSD to Mac 1. |
 | **Server** | The folder `/srv/media/music` on Dean's Linux server, 2,000 km away. Server is a Secondary. The Host Helper runs on the server. |
-| **Drive** | The Google Drive folder `Family Music`. Drive is a Secondary. Dean shares Drive view-only with his daughters. |
+| **Drive** | The Google Drive folder `Family Music`. Drive is a Secondary. Dean shares Drive view-only with Dean's daughters. |
 | **Mac 1** | MediaLayer on Dean's Mac. Mac 1 is a Writer. |
 | **Mac 2** | MediaLayer on Dean's second Mac. Mac 2 is a Writer when Dean signs in to Proton Drive on Mac 2. |
 | **iPhone D** | MediaLayer on the iPhone of one of Dean's daughters. iPhone D is a Reader. |
@@ -1023,8 +1066,7 @@ and their paths do not change.
      deletes that renamed folder.
   3. MediaLayer then adds `/Volumes/Old/Music` as a Secondary, as in
      scenario S4.
-  4. MediaLayer does not import the Catalog or the shared playlists of
-     the different Library.
+  4. MediaLayer does not import the Catalog of the different Library.
 - Rules: 4, Part 3 "Adding a Source".
 
 **S6. Dean adds a folder inside the Primary.**
@@ -1476,13 +1518,25 @@ good copy.**
 - Event: Dean loses Mac 1. Dean installs MediaLayer on a new Mac. Dean
   connects the external SSD to the new Mac, opens the Library from the
   SSD, and signs in to Proton Drive on the new Mac.
-- Result:
-  1. MediaLayer on the new Mac is a Writer.
-  2. The playlists, ratings and play counts of Mac 1 were in the
-     Personal Database of Mac 1. Dean loses that data. The playlists that
-     Dean shared stay in the Library. A later milestone (sync of
-     Personal Databases) removes this risk.
-- Rules: R6, R12, R13.
+- Case 1:
+  - Setup: The Personal Folder of Mac 1 is the iCloud Drive folder
+    `MediaLayer Personal`.
+  - Result: Before the new Mac opens the Library, the new Mac asks for
+    a Personal Folder. Dean selects `MediaLayer Personal`. The new Mac
+    finds the Personal Database of Mac 1, and asks: "Start with the
+    playlists and play counts of Mac 1?" Dean selects "Yes". The new
+    Mac makes its own Personal Database from that file. The new Mac
+    shows the playlists, ratings and play counts that iCloud Drive kept
+    before Dean lost Mac 1. Then MediaLayer on the new Mac opens the
+    Library, and is a Writer.
+- Case 2:
+  - Setup: The Personal Folder of Mac 1 is a folder on the disk of
+    Mac 1.
+  - Result: The new Mac asks for a Personal Folder, and Dean selects a
+    folder. MediaLayer on the new Mac opens the Library, and is a
+    Writer. Dean loses the playlists, ratings and play counts of Mac 1.
+    The Library does not change.
+- Rules: R6, R12, R13, R23.
 
 **S41. Mac 1 cannot reach Proton.**
 - Setup: Dean's setup.
@@ -1497,18 +1551,22 @@ good copy.**
 ### Readers
 
 **S42. Dean's daughter opens Drive.**
-- Setup: Dean's setup. Dean shares Drive view-only with his daughters.
-- Event: Dean's daughter opens Drive in MediaLayer on iPhone D.
+- Setup: Dean's setup. Dean shares Drive view-only with Dean's daughters.
+- Event: Dean's daughter installs MediaLayer on iPhone D, and opens
+  Drive.
 - Result:
-  1. iPhone D cannot write to Proton, so iPhone D is a Reader.
-  2. On iPhone D, Dean's daughter can browse, play and keep albums
+  1. iPhone D asks: "Where should MediaLayer keep your playlists, play
+     history and play counts?" Dean's daughter selects the folder
+     `MediaLayer` in her own iCloud Drive.
+  2. iPhone D cannot write to Proton, so iPhone D is a Reader.
+  3. On iPhone D, Dean's daughter can browse, play and keep albums
      offline. Dean's daughter can make playlists and rate tracks.
      MediaLayer on iPhone D counts the plays. iPhone D keeps all this
-     data in its Personal Database.
-  3. iPhone D shows the playlists that Dean shared, read-only. iPhone D
-     does not show the ratings or the play counts of Dean.
-  4. iPhone D writes nothing to Drive.
-- Rules: 5, R9.
+     data in its Personal Database, in the folder `MediaLayer`.
+  4. iPhone D does not show the playlists, ratings or play counts of
+     Dean. Dean does not see the data of Dean's daughter.
+  5. iPhone D writes nothing to Drive.
+- Rules: 5, R9, R23.
 
 **S43. Dean deletes a track that is in a playlist on iPhone D.**
 - Setup: The playlist `Road Trip` on iPhone D has the track `Rain`.
@@ -1552,7 +1610,7 @@ good copy.**
 
 **S47. Dean stops the share of Drive.**
 - Setup: Dean's setup.
-- Event: Dean stops the share of Drive with his daughters.
+- Event: Dean stops the share of Drive with Dean's daughters.
 - Result: iPhone D cannot open the Library. iPhone D keeps its Personal
   Database, and shows that the Library is not available.
 - Rules: R13.
@@ -1747,7 +1805,7 @@ Library file, and different tags.**
      and on Drive (rule 8). No data goes over the network.
 - Rules: 8, Part 1 "The path model", statement 7.
 
-## Part 8. Open questions
+## Part 8. Open questions and decisions
 
 1. **Imports from a shared Secondary.** Recommendation: imports are off
    for a Secondary that a Writer shares with Readers. Imports are on for
@@ -1763,10 +1821,8 @@ Library file, and different tags.**
    MediaLayer refuses these edits (R10). The other choice is a queue of
    edits that MediaLayer writes later. A queue needs rules for
    conflicts.
-4. **Shared playlists.** Recommendation: each Writer can edit a shared
-   playlist. When a Writer shares a playlist, MediaLayer copies the
-   playlist into the Library. The playlist also stays in the Personal
-   Database of that Writer.
+4. **Shared playlists.** Decided: the Library holds no playlists. Each
+   playlist is in the Personal Database of one Installation (R23).
 5. **Import limit.** Recommendation: 100 files in one day for each
    Secondary, after the first Sync of that Secondary.
 6. **Trash and storage space.** The Trash of each Source uses space on
@@ -1785,16 +1841,9 @@ Library file, and different tags.**
    the user. Recommendation: keep this order. The other choice is to put
    "No surprises" second. Then MediaLayer asks before MediaLayer
    replaces a changed file on a Secondary.
-9. **A backup of the Personal Database of a Writer.** In this spec, a
-   user who loses the device of a Writer loses the Personal Database of
-   that Writer (scenario S40).
-   One choice: a Writer copies its Personal Database to the folder
-   `.medialayer/personal/` on the Primary, and MediaLayer copies that
-   folder to each Secondary. Then each person who can read a Source can
-   read the playlists, ratings and play counts in that Personal
-   Database. To prevent that, MediaLayer must encrypt each copy with a
-   key that the user of the Writer keeps. If the key is only on the lost
-   device, the user cannot open the copy. Recommendation: this spec
-   does not add this backup. The later milestone (Part 5, "Personal
-   Databases") copies a Personal Database to a cloud service that the
-   user selects. That milestone also gives the backup.
+9. **One Personal Folder on two devices.** Each Installation has its
+   own Personal Database. Today, MediaLayer does not show the playlists
+   of iPhone D on a second device of Dean's daughter. Recommendation:
+   accept this for now. A later choice is to let one Installation read
+   the Personal Databases of the other Installations in the same
+   Personal Folder, without a change to those files.
