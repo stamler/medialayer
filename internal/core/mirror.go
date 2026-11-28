@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -27,6 +28,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/stamler/medialayer/internal/index"
+	"github.com/stamler/medialayer/internal/library"
 )
 
 // Secondaries are other folders, on the same cloud or another one, that
@@ -342,6 +344,30 @@ func (s source) caseBlind() bool {
 		return config.GetValue(s.Remote, "case_insensitive") != "false"
 	}
 	return s.Remote == ""
+}
+
+// pathRules is what the Source can hold and how it compares names, for
+// the path model of docs/library-spec.md (Part 1, statements 6 and 7).
+// An SMB share refuses Windows' reserved characters and a trailing dot
+// or space whatever the server, as Samba maps or refuses them, and
+// ignores case unless the remote says the server doesn't.
+func (s source) pathRules() library.PathRules {
+	var r library.PathRules
+	switch s.sourceType() {
+	case smbType:
+		r = library.SMBRules
+	case protonType:
+		r = library.ProtonRules
+	case "drive":
+		r = library.DriveRules
+	default:
+		r = library.LocalRules
+		if runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
+			r = library.PosixRules
+		}
+	}
+	r.CaseInsensitive = s.caseBlind()
+	return r
 }
 
 // listing is a library folder's files outside .medialayer, by path.

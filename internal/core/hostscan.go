@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/md5"
+	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	iofs "io/fs"
 	"os"
 	"path"
@@ -22,6 +25,7 @@ import (
 	"github.com/rclone/rclone/fs/walk"
 
 	"github.com/stamler/medialayer/internal/index"
+	"github.com/stamler/medialayer/internal/library"
 	"github.com/stamler/medialayer/internal/media"
 )
 
@@ -35,6 +39,9 @@ type HostOptions struct {
 	// hashing everything, and returns.
 	Interval time.Duration
 	Version  string // mlhost's, for status.json
+	// RequestPoll is how often the helper looks for a fresh-scan request
+	// between scans; 0 is 5 seconds.
+	RequestPoll time.Duration
 }
 
 // HostStatus is status.json, for people and for a device's log.
@@ -65,18 +72,24 @@ type hostScanner struct {
 	f      fs.Fs
 	inv    hostInventory
 	logf   func(format string, args ...any)
+	// answered is the last request answered.
+	answered string
 }
 
-// ErrNoRepo: the folder has no .medialayer yet. The helper never makes
-// it: a device does, as the user it writes the share with, when the
-// folder is picked as the music folder.
-var ErrNoRepo = errors.New("this folder has no .medialayer folder yet: pick it as the music folder in MediaLayer first, then start mlhost")
+// The helper can prime a folder that is not a Source yet (R19 of
+// docs/library-spec.md): it makes .medialayer and .medialayer/host, and
+// nothing else. A folder whose .medialayer has only host/ (no repo.json)
+// is not a Source of a Library, so adding it later is adding a new
+// Source, with the Inventory ready. .medialayer is made group-writable,
+// so that a device writing the share as another user of the group can
+// write repo.json there.
 
 // Names inside .medialayer/host.
 var (
 	hostInventoryName = strings.TrimPrefix(hostInventoryFile, hostDir+"/")
 	hostStatusName    = strings.TrimPrefix(hostStatusFile, hostDir+"/")
 	hostArtName       = strings.TrimPrefix(hostArtDir, hostDir+"/")
+	hostRequestName   = strings.TrimPrefix(hostRequestFile, hostDir+"/")
 )
 
 // openHostDir opens the library's .medialayer/host, making host and
@@ -85,10 +98,18 @@ var (
 // nowhere else, and os.Root keeps every later path inside host.
 func openHostDir(folder string) (*os.Root, error) {
 	if err := realDir(filepath.Join(folder, repoDir)); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil, ErrNoRepo
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
 		}
-		return nil, err
+		// Priming: the folder is not a Source yet.
+		if err := os.Mkdir(filepath.Join(folder, repoDir), 0o775); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, err
+		} else if err == nil {
+			_ = os.Chmod(filepath.Join(folder, repoDir), 0o775) // whatever the umask
+		}
+		if err := realDir(filepath.Join(folder, repoDir)); err != nil {
+			return nil, err
+		}
 	}
 	before, err := os.Lstat(filepath.Join(folder, repoDir))
 	if err != nil {
@@ -177,10 +198,22 @@ func RunHost(ctx context.Context, opt HostOptions, logf func(format string, args
 	defer func() { _ = root.Close() }()
 	h := &hostScanner{opt: opt, folder: abs, root: root, f: f, logf: logf}
 	h.load()
+	poll := opt.RequestPoll
+	if poll <= 0 {
+		poll = 5 * time.Second
+	}
 	for {
 		start := time.Now()
+		// A request read now is answered by this scan, which starts after
+		// it (Part 6, item 4).
+		req := h.request()
+		h.inv.ScanStarted = start.UTC()
 		if err := h.scan(ctx); err != nil {
 			return err
+		}
+		if req != "" {
+			h.inv.Answered = req
+			h.answered = req
 		}
 		if err := h.write(); err != nil {
 			return err
@@ -195,12 +228,46 @@ func RunHost(ctx context.Context, opt HostOptions, logf func(format string, args
 		if opt.Interval <= 0 {
 			return nil
 		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(time.Until(start.Add(opt.Interval))):
+		// Wait for the next scan, or a fresh-scan request.
+		next := time.NewTimer(time.Until(start.Add(opt.Interval)))
+		tick := time.NewTicker(poll)
+	wait:
+		for {
+			select {
+			case <-ctx.Done():
+				next.Stop()
+				tick.Stop()
+				return nil
+			case <-next.C:
+				break wait
+			case <-tick.C:
+				if r := h.request(); r != "" && r != h.answered {
+					break wait
+				}
+			}
 		}
+		next.Stop()
+		tick.Stop()
 	}
+}
+
+// hostRequest is request.json: a device asks for a fresh scan.
+type hostRequest struct {
+	ID string `json:"id"`
+}
+
+// request is the id of the fresh-scan request in request.json, or "".
+func (h *hostScanner) request() string {
+	b, err := h.root.Open(hostRequestName)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = b.Close() }()
+	var r hostRequest
+	if err := json.NewDecoder(io.LimitReader(b, 4096)).Decode(&r); err != nil {
+		return ""
+	}
+	return r.ID
 }
 
 // local is a path in the library folder on disk.
@@ -219,8 +286,10 @@ func (h *hostScanner) load() {
 			h.logf("the last inventory can't be read (%v); starting a new one", err)
 		} else {
 			h.inv = *inv
+			h.answered = inv.Answered
 		}
 	}
+	h.inv.Format = hostFormat
 	if h.inv.Helper == "" {
 		h.inv.Helper = index.NewID()
 	}
@@ -263,7 +332,9 @@ func (h *hostScanner) scan(ctx context.Context) error {
 	err := walk.ListR(ctx, h.f, "", true, -1, walk.ListObjects, func(entries fs.DirEntries) error {
 		for _, e := range entries {
 			o, ok := e.(fs.Object)
-			if !ok || strings.HasPrefix(o.Remote(), repoDir+"/") || mediaFormat(o.Remote()) == "" {
+			// A row for each file of the folder (Companion Files and other
+			// files too, for their File Hash); tags only for media files.
+			if !ok || library.Ignored(o.Remote()) || partialUpload(path.Base(o.Remote())) {
 				continue
 			}
 			r := hostFile{Path: o.Remote(), Size: o.Size(), MTime: o.ModTime(ctx).UnixMilli(),
@@ -274,18 +345,19 @@ func (h *hostScanner) scan(ctx context.Context) error {
 					files = append(files, prev)
 					continue
 				}
-				// Only the change time moved (a chmod, Samba's extended
-				// attributes, a hard link made by a backup): the header
-				// is read again, but the same file, size and time keep
-				// its audio hash. The hash only ever reaches the index's
-				// audio_sha256, never a sync decision.
-				if sameInode(prev.Change, r.Change) {
-					r.AudioSHA256 = prev.AudioSHA256
-				}
+				// Only the change time moved: the file is read again, and
+				// its hashes (the File Hash and the Audio Hash) go until it
+				// is, as they now decide what a Sync removes or replaces
+				// (Part 6, item 3).
 			}
 			changes[r.Path], r.Change = r.Change, ""
 			files = append(files, r)
-			read = append(read, o)
+			if mediaFormat(r.Path) != "" {
+				read = append(read, o)
+			} else {
+				r := &files[len(files)-1]
+				r.Change = changes[r.Path] // no header to read: hashed later
+			}
 		}
 		return nil
 	})
@@ -355,13 +427,6 @@ func validUTF8(info *media.Info) bool {
 	return ok
 }
 
-// sameInode reports whether two fileChange values are of one inode.
-func sameInode(a, b string) bool {
-	ia, _, _ := strings.Cut(a, ":")
-	ib, _, _ := strings.Cut(b, ":")
-	return ia != "" && ia == ib
-}
-
 // storeImage writes an embedded picture to art/, once, and returns its
 // SHA-256.
 func (h *hostScanner) storeImage(p media.Picture) (string, error) {
@@ -416,32 +481,45 @@ func (h *hostScanner) pruneImages() {
 	}
 }
 
-// hash makes the audio hashes the inventory lacks, writing the
-// inventory every few minutes, until it is done or the time until (if
-// set) has passed.
+// hash makes the hashes the inventory lacks (each file's File Hash,
+// SHA-1 and MD5, and each media file's audio hash), writing the
+// inventory every few minutes, until it is done, a device asks for a
+// fresh scan, or the time until (if set) has passed.
 func (h *hostScanner) hash(ctx context.Context, until time.Time) error {
 	var todo []int
 	for i, r := range h.inv.Files {
-		if r.AudioSHA256 == "" && r.HashError == "" && r.Info != nil {
+		needAudio := r.AudioSHA256 == "" && r.HashError == "" && r.Info != nil
+		if (r.SHA256 == "" && r.HashError == "") || needAudio {
 			todo = append(todo, i)
 		}
 	}
 	if len(todo) == 0 {
 		return nil
 	}
-	h.logf("hashing the audio of %d files", len(todo))
+	h.logf("hashing %d files", len(todo))
 	last := time.Now()
 	changed := false
 	for n, i := range todo {
 		if ctx.Err() != nil || (!until.IsZero() && time.Now().After(until)) {
 			break
 		}
+		if r := h.request(); r != "" && r != h.answered {
+			break // a device waits for a fresh scan
+		}
 		r := &h.inv.Files[i]
 		o, err := h.f.NewObject(ctx, r.Path)
-		if err != nil || o.Size() != r.Size || o.ModTime(ctx).UnixMilli() != r.MTime {
+		if err != nil || o.Size() != r.Size || o.ModTime(ctx).UnixMilli() != r.MTime || r.Change == "" {
 			continue // changed: the next scan reads it again
 		}
-		sha, err := hashAudio(ctx, o)
+		var sums fileSums
+		var audio []byte
+		var sumErr, audioErr error
+		if r.SHA256 == "" {
+			sums, sumErr = sumFile(ctx, h.local(r.Path))
+		}
+		if sumErr == nil && r.AudioSHA256 == "" && r.Info != nil {
+			audio, audioErr = hashAudio(ctx, o)
+		}
 		if ctx.Err() != nil {
 			break
 		}
@@ -449,10 +527,19 @@ func (h *hostScanner) hash(ctx context.Context, until time.Time) error {
 		if fileChange(h.local(r.Path)) != r.Change {
 			continue
 		}
-		if err != nil {
-			r.HashError = err.Error()
-		} else {
-			r.AudioSHA256 = hex.EncodeToString(sha)
+		if sums.sha256 != "" {
+			r.SHA256, r.SHA1, r.MD5 = sums.sha256, sums.sha1, sums.md5
+		}
+		switch {
+		case sumErr != nil:
+			// A read error (I/O, permissions) is not damage: the row stays
+			// without hashes, and the next scan tries again.
+			h.logf("%s: %v", r.Path, sumErr)
+			continue
+		case audioErr != nil:
+			r.HashError = audioErr.Error() // the audio does not decode
+		case audio != nil:
+			r.AudioSHA256 = hex.EncodeToString(audio)
 		}
 		changed = true
 		if time.Since(last) > hostWriteEvery {
@@ -467,6 +554,23 @@ func (h *hostScanner) hash(ctx context.Context, until time.Time) error {
 		return h.write()
 	}
 	return nil
+}
+
+// fileSums are a whole file's hashes, in hex.
+type fileSums struct{ sha256, sha1, md5 string }
+
+// sumFile reads a file once for its SHA-256, SHA-1 and MD5.
+func sumFile(ctx context.Context, p string) (fileSums, error) {
+	f, err := os.Open(p)
+	if err != nil {
+		return fileSums{}, err
+	}
+	defer func() { _ = f.Close() }()
+	s256, s1, m5 := sha256.New(), sha1.New(), md5.New()
+	if _, err := io.Copy(io.MultiWriter(s256, s1, m5), ctxReader{ctx, f}); err != nil {
+		return fileSums{}, err
+	}
+	return fileSums{hex.EncodeToString(s256.Sum(nil)), hex.EncodeToString(s1.Sum(nil)), hex.EncodeToString(m5.Sum(nil))}, nil
 }
 
 // write publishes the inventory and status.json, each replaced whole.

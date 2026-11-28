@@ -243,7 +243,7 @@ func TestSMBHostHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := loadHostIndex(ctx, f)
-	if inv == nil || !inv.tags || !inv.hashes || len(inv.files) != 5 {
+	if inv == nil || !inv.tags || !inv.hashes || len(inv.files) != 6 {
 		t.Fatalf("inventory over SMB: %+v", inv)
 	}
 	for p, r := range inv.files {
@@ -255,5 +255,16 @@ func TestSMBHostHelper(t *testing.T) {
 		if inv.row(o.Remote(), o.Size(), o.ModTime(ctx).UnixMilli()) == nil {
 			t.Errorf("%s over SMB: size %d time %d; the helper's %d %d", p, o.Size(), o.ModTime(ctx).UnixMilli(), r.Size, r.MTime)
 		}
+		// The File Hash over SMB is the helper's (R20): what a Sync
+		// would read over the network, it takes from the row.
+		row, _, ok := HostFacts(ctx, f, "").Lookup(o.Remote(), o.Size(), o.ModTime(ctx))
+		if !ok || row.Hashes.SHA256 != r.SHA256 || r.SHA256 == "" {
+			t.Errorf("%s: facts %+v, row %+v", p, row, r)
+		}
+	}
+	// The path model for an SMB share: Windows' reserved characters.
+	rules := source{Remote: remote, Folder: folder}.pathRules()
+	if rules.CanHold("AC:DC/Back in Black.flac") == nil || !rules.CaseInsensitive {
+		t.Errorf("SMB path rules %+v", rules)
 	}
 }

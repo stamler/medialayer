@@ -6,12 +6,13 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rclone/rclone/fs"
 
 	"github.com/stamler/medialayer/internal/index"
 	"github.com/stamler/medialayer/internal/media"
@@ -117,10 +118,20 @@ func TestHostHelperWritesInventory(t *testing.T) {
 		t.Errorf("the helper wrote outside %s: %v", hostDir, after)
 	}
 	inv := readHostInventory(t, lib)
-	if len(inv.Files) != 4 || inv.ParserVersion != media.ParserVersion || inv.AudioHashVersion != index.AudioHashVersion {
+	// Four tracks and notes.txt: a row for each file, with its File Hash.
+	if len(inv.Files) != 5 || inv.ParserVersion != media.ParserVersion || inv.AudioHashVersion != index.AudioHashVersion {
 		t.Fatalf("inventory = %+v", inv)
 	}
 	for _, r := range inv.Files {
+		if r.SHA256 == "" || r.SHA1 == "" || r.MD5 == "" {
+			t.Errorf("row %s has no content hashes", r.Path)
+		}
+		if r.Path == "notes.txt" {
+			if r.Info != nil || r.Change == "" {
+				t.Errorf("row %+v", r)
+			}
+			continue
+		}
 		// writeLibrary's tracks have no real audio: their hashes fail.
 		hashed := r.AudioSHA256 != "" && r.HashError == ""
 		if r.Info == nil || r.Change == "" || r.Error != "" || hashed != (r.Path == "C/Real/01.flac") {
@@ -142,7 +153,7 @@ func TestHostHelperWritesInventory(t *testing.T) {
 	}
 	var status HostStatus
 	b, _ := os.ReadFile(filepath.Join(lib, filepath.FromSlash(hostStatusFile)))
-	if err := json.Unmarshal(b, &status); err != nil || status.Files != 4 || status.Hashed != 1 || status.Sequence < 1 {
+	if err := json.Unmarshal(b, &status); err != nil || status.Files != 5 || status.Hashed != 1 || status.Sequence < 1 {
 		t.Errorf("status.json = %s (%v)", b, err)
 	}
 
@@ -283,18 +294,50 @@ func TestHashPassTakesHelperHashesIntoIndexOnly(t *testing.T) {
 	}
 }
 
-// The helper writes nowhere but .medialayer/host: not before a device
-// made .medialayer, and not through a link out of it.
+// The helper primes a folder that is not a Source yet (R19): it makes
+// .medialayer/host and nothing else, so the folder is still not a Source.
+func TestHostHelperPrimesAFolder(t *testing.T) {
+	ctx := context.Background()
+	lib := writeLibrary(t, nil)
+	before := treeFiles(t, lib)
+	if err := RunHost(ctx, HostOptions{Folder: lib}, t.Logf); err != nil {
+		t.Fatalf("priming: %v", err)
+	}
+	if after := treeFiles(t, lib); len(after) != len(before) {
+		t.Errorf("the helper wrote outside %s: %v", hostDir, after)
+	}
+	entries, err := os.ReadDir(filepath.Join(lib, repoDir))
+	if err != nil || len(entries) != 1 || entries[0].Name() != "host" {
+		t.Errorf(".medialayer holds %v (%v), want only host", entries, err)
+	}
+	if st, err := os.Stat(filepath.Join(lib, repoDir)); err != nil || st.Mode().Perm()&0o020 == 0 {
+		t.Errorf(".medialayer is not group-writable: %v %v", st.Mode(), err)
+	}
+	f, err := fs.NewFs(ctx, lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := readRepo(ctx, f); err != nil || r != nil {
+		t.Errorf("a primed folder reads as a Library: %v %v", r, err)
+	}
+	inv := readHostInventory(t, lib)
+	if inv.Format != hostFormat || len(inv.Files) == 0 {
+		t.Fatalf("inventory: format %d, %d rows", inv.Format, len(inv.Files))
+	}
+	// Each file has a row with its File Hash: Companion and other files
+	// too.
+	for _, r := range inv.Files {
+		if r.SHA256 == "" || r.SHA1 == "" || r.MD5 == "" {
+			t.Errorf("%s: no content hashes: %+v", r.Path, r)
+		}
+	}
+}
+
+// The helper writes nowhere but .medialayer/host, and not through a link
+// out of it.
 func TestHostHelperStaysInItsFolder(t *testing.T) {
 	ctx := context.Background()
 	lib := writeLibrary(t, nil)
-	err := RunHost(ctx, HostOptions{Folder: lib}, t.Logf)
-	if !errors.Is(err, ErrNoRepo) {
-		t.Errorf("without .medialayer: %v", err)
-	}
-	if _, err := os.Stat(filepath.Join(lib, repoDir)); err == nil {
-		t.Error("the helper made .medialayer")
-	}
 	outside := t.TempDir()
 	if err := os.Symlink(outside, filepath.Join(lib, repoDir)); err != nil {
 		t.Fatal(err)

@@ -10,12 +10,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/rclone/rclone/fs"
 
 	"github.com/stamler/medialayer/internal/index"
+	"github.com/stamler/medialayer/internal/library"
 	"github.com/stamler/medialayer/internal/media"
 )
 
@@ -44,23 +46,31 @@ const (
 	hostInventoryFile = hostDir + "/inventory.json.gz"
 	hostStatusFile    = hostDir + "/status.json"
 	hostArtDir        = hostDir + "/art"
-	// hostFormat is the inventory's format; a device ignores others.
-	hostFormat = 1
+	hostRequestFile   = hostDir + "/request.json"
+	// hostFormat is the inventory's format. Format 2 has a row for each
+	// file (not only media files) with its content hashes, the scan's
+	// start and the fresh-scan request it answers; a device reads 1 and 2.
+	hostFormat = 2
 	// maxHostInventory bounds the inventory, uncompressed.
 	maxHostInventory = 1 << 30
 )
 
 // hostInventory is inventory.json.gz.
 type hostInventory struct {
-	Format           int                  `json:"format"`
-	Helper           string               `json:"helper"` // this install's id
-	Version          string               `json:"version"`
-	ParserVersion    string               `json:"parser_version"`     // media.ParserVersion
-	AudioHashVersion string               `json:"audio_hash_version"` // index.AudioHashVersion
-	Sequence         int64                `json:"sequence"`           // one more each time it is written
-	Time             time.Time            `json:"time"`
-	Files            []hostFile           `json:"files"`
-	Images           map[string]hostImage `json:"images,omitempty"` // by SHA-256, in hex
+	Format           int       `json:"format"`
+	Helper           string    `json:"helper"` // this install's id
+	Version          string    `json:"version"`
+	ParserVersion    string    `json:"parser_version"`     // media.ParserVersion
+	AudioHashVersion string    `json:"audio_hash_version"` // index.AudioHashVersion
+	Sequence         int64     `json:"sequence"`           // one more each time it is written
+	Time             time.Time `json:"time"`
+	// ScanStarted is when the scan that made the rows began, by the
+	// helper's clock; Answered is the id of the last fresh-scan request
+	// (request.json) whose scan began after the request was read.
+	ScanStarted time.Time            `json:"scan_started,omitzero"`
+	Answered    string               `json:"answered,omitempty"`
+	Files       []hostFile           `json:"files"`
+	Images      map[string]hostImage `json:"images,omitempty"` // by SHA-256, in hex
 }
 
 // hostFile is one media file.
@@ -76,6 +86,11 @@ type hostFile struct {
 	Error       string    `json:"error,omitempty"` // why it couldn't be read
 	AudioSHA256 string    `json:"audio_sha256,omitempty"`
 	HashError   string    `json:"hash_error,omitempty"`
+	// The File Hash and the hashes clouds list, of the whole file. A row
+	// whose change time moved has none until the file is read again.
+	SHA256 string `json:"sha256,omitempty"`
+	SHA1   string `json:"sha1,omitempty"`
+	MD5    string `json:"md5,omitempty"`
 }
 
 type hostInfo struct {
@@ -131,7 +146,7 @@ func decodeHostInventory(r io.Reader) (*hostInventory, error) {
 	if err := json.NewDecoder(io.LimitReader(gz, maxHostInventory)).Decode(&inv); err != nil {
 		return nil, err
 	}
-	if inv.Format != hostFormat {
+	if inv.Format != 1 && inv.Format != hostFormat {
 		return nil, fmt.Errorf("inventory format %d, want %d", inv.Format, hostFormat)
 	}
 	return &inv, nil
@@ -140,11 +155,12 @@ func decodeHostInventory(r io.Reader) (*hostInventory, error) {
 // hostIndex is a helper's inventory as a device uses it. A nil one has
 // nothing.
 type hostIndex struct {
-	f      fs.Fs
-	files  map[string]*hostFile
-	images map[string]hostImage
-	tags   bool // the helper's parser is this device's
-	hashes bool // and its audio hashes are made the same way
+	f        fs.Fs
+	files    map[string]*hostFile
+	images   map[string]hostImage
+	tags     bool   // the helper's parser is this device's
+	hashes   bool   // and its audio hashes are made the same way
+	answered string // the fresh-scan request the inventory answers
 }
 
 // loadHostIndex reads the helper's inventory from the library folder f,
@@ -191,7 +207,7 @@ func readHostIndex(ctx context.Context, f fs.Fs, o fs.Object) *hostIndex {
 	}
 	h := &hostIndex{f: f, files: make(map[string]*hostFile, len(inv.Files)), images: inv.Images,
 		tags:   inv.ParserVersion == media.ParserVersion,
-		hashes: inv.AudioHashVersion == index.AudioHashVersion}
+		hashes: inv.AudioHashVersion == index.AudioHashVersion, answered: inv.Answered}
 	for i := range inv.Files {
 		h.files[inv.Files[i].Path] = &inv.Files[i]
 	}
@@ -283,4 +299,102 @@ func (h *hostIndex) audioSHA(p string, size, mtime int64) []byte {
 		return nil
 	}
 	return sha
+}
+
+// The Inventory for the Library model (docs/library-spec.md, R17 and
+// R20): facts, never decisions.
+
+// HostFacts is the Host Helper's Inventory of the folder f as
+// library.Facts, or nil when it has none. request is the id of a
+// fresh-scan request this device made before it listed f (see
+// RequestHostScan), or "": the rows are fresh facts only when the
+// Inventory answers that request, as its scan began after it.
+func HostFacts(ctx context.Context, f fs.Fs, request string) library.Facts {
+	h := loadHostIndex(ctx, f)
+	if h == nil {
+		return nil
+	}
+	return hostFacts{h: h, fresh: request != "" && h.answered == request}
+}
+
+type hostFacts struct {
+	h     *hostIndex
+	fresh bool
+}
+
+// Lookup gives a current row's facts (R20): the same path, size and
+// modification time. The File Hash is used whatever the helper's
+// versions; the Audio Hash only with the device's hash version, and the
+// tags only with its parser version.
+func (x hostFacts) Lookup(p string, size int64, mtime time.Time) (library.File, bool, bool) {
+	r := x.h.row(p, size, mtime.UnixMilli())
+	if r == nil {
+		return library.File{}, false, false
+	}
+	f := library.File{Path: p, Size: size, ModTime: mtime,
+		Hashes: library.Hashes{SHA256: r.SHA256, SHA1: r.SHA1, MD5: r.MD5}}
+	if x.h.hashes {
+		switch {
+		case r.AudioSHA256 != "":
+			f.AudioHash, f.Decodes = r.AudioSHA256, library.Yes
+		case r.HashError != "" && r.Info != nil && r.SHA256 != "":
+			f.Decodes = library.No // read whole, and the audio does not decode
+		}
+	}
+	if r.Info != nil {
+		f.Format = libraryFormat(r.Info.Format, r.Info.BitDepth)
+	}
+	if x.h.tags && r.Info != nil {
+		f.Tags = map[string]string{}
+		for _, t := range r.Info.Tags {
+			if _, ok := f.Tags[strings.ToLower(t[0])]; !ok {
+				f.Tags[strings.ToLower(t[0])] = t[1]
+			}
+		}
+	}
+	return f, x.fresh && f.Hashes.SHA256 != "", true
+}
+
+// libraryFormat is the Audio File format of a parsed container: ALAC or
+// AAC in MP4 and CAF by whether the audio has a bit depth.
+func libraryFormat(container string, bitDepth int) string {
+	switch container {
+	case "flac", "oga":
+		return library.FormatFLAC
+	case "mp3":
+		return library.FormatMP3
+	case "m4a", "caf":
+		if bitDepth > 0 {
+			return library.FormatALAC
+		}
+		return library.FormatAAC
+	}
+	return ""
+}
+
+// RequestHostScan asks the Host Helper of the folder f for a fresh scan
+// (Part 6, item 4) and waits up to timeout for an Inventory that answers
+// it. It returns the request's id, for HostFacts, or an error when the
+// helper did not answer in time (the device then reads the files it
+// must decide on itself).
+func RequestHostScan(ctx context.Context, f fs.Fs, timeout time.Duration) (string, error) {
+	id := index.NewID()
+	b, _ := json.Marshal(map[string]string{"id": id})
+	if err := putBytes(ctx, f, hostRequestFile, b); err != nil {
+		return "", err
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		if h := loadHostIndex(ctx, f); h != nil && h.answered == id {
+			return id, nil
+		}
+		if time.Now().After(deadline) {
+			return "", fmt.Errorf("the host helper did not answer a fresh-scan request in %s", timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
 }
