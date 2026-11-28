@@ -22,7 +22,7 @@ This spec has eight parts:
 3. Part 3 tells how MediaLayer does the steps in the rules.
 4. Part 4 gives the general rules R1 to R22. The general rules do not
    have an order.
-5. Part 5 tells what each database holds.
+5. Part 5 tells what each database holds, and how the databases relate.
 6. Part 6 tells what the Host Helper does.
 7. Part 7 gives scenarios, and tells what MediaLayer does in each
    scenario.
@@ -545,8 +545,13 @@ import, restore and delete on the Primary first. Then the Sync makes
 each Secondary the same as the Primary.
 
 **R3. "Make Primary".** A Writer can make a Complete Secondary the
-Primary (sync.md, "Promoting a secondary"). Then the old Primary becomes
-a Secondary. In the first Sync of the old Primary as a Secondary,
+Primary. sync.md calls this action "promotion" (sync.md, "Promoting a
+secondary"). MediaLayer does a Sync first. After that Sync, the
+Secondary has a copy of each Library file at the Library Path of that
+Library file (Part 1, "The path model", statement 1). So "Make Primary"
+does not move, rename or replace a Library file, and does not change a
+tag. Then MediaLayer makes the Secondary the Primary, and the old
+Primary becomes a Secondary. In the first Sync of the old Primary as a Secondary,
 MediaLayer pauses before MediaLayer removes or replaces a file, as
 MediaLayer does today.
 - MediaLayer refuses to make a Secondary the Primary when that
@@ -636,9 +641,12 @@ Snapshot, and then continues.
 - A **Personal Database** holds the playlists, ratings and play counts
   of one Installation. Only that Installation changes its Personal
   Database. The Personal Database stays on the device of that
-  Installation.
+  Installation. An Installation makes its Personal Database
+  automatically when that Installation opens its first Library. No user
+  action is necessary. Each Reader and each Writer has a Personal
+  Database.
 
-Part 5 tells what each database holds.
+Part 5 tells what each database holds, and how the databases relate.
 
 **R13. MediaLayer never deletes personal data.** MediaLayer does not
 remove a playlist, a rating or a play count unless the user removes that
@@ -798,9 +806,16 @@ The Inventory also holds two version numbers:
 
 A Personal Database is a SQLite file on the device of its Installation.
 MediaLayer connects the Personal Database to the Catalog, so MediaLayer
-can show the data of
-both databases together. One Personal Database can hold data for more
-than one Library.
+can show the data of both databases together. One Personal Database
+can hold data for more than one Library.
+
+MediaLayer does not copy a Personal Database to any Source. Each person
+who can read a Source can read each file on that Source. So a Personal
+Database on a Source shows the playlists, ratings and play counts of
+one Installation to each person who can read that Source. A Writer can
+share a playlist. Then MediaLayer copies that playlist into
+`.medialayer/playlists/shared.sqlite` (Part 8, question 4). Part 8,
+question 9 asks about a backup of a Personal Database.
 
 | Contents | Notes |
 |---|---|
@@ -811,6 +826,29 @@ than one Library.
 A later milestone will let a user copy a Personal Database to a cloud
 service that the user selects, and join the data from more than one
 device.
+
+### How the databases relate
+
+- **An Inventory gives facts to the Catalog.** An Inventory describes
+  the files in one folder: the path, size, times, hashes, tags and art
+  of each file. The Inventory makes no decisions. The Inventory holds no
+  Library id, no file id and no data from the Catalog.
+- **The Catalog describes the Library.** A Writer makes the Catalog
+  from the listing of the Primary. When the folder of a Source has an
+  Inventory, the Writer uses each row that R20 allows for the facts
+  about a file in that folder. For each other file, the Writer uses the
+  hashes from the listing, or reads the file (Part 5, "The Catalog").
+  MediaLayer also uses the Inventory of a Secondary to compare that
+  Secondary with the Catalog (scenario S4). So an Inventory only makes
+  the work faster. Without an Inventory, the Catalog is the same.
+- **The facts go in one direction only.** MediaLayer copies facts from
+  an Inventory to the Catalog. MediaLayer never copies data from the
+  Catalog to an Inventory. The Host Helper never reads the Catalog
+  (Part 6).
+- **A Personal Database points to the Catalog.** Each reference in a
+  Personal Database holds the Library id, the file id, the File Hash,
+  the Audio Hash and the path of a track (R16). MediaLayer finds the track in the Catalog. The Catalog
+  never points to a Personal Database.
 
 ## Part 6. The Host Helper
 
@@ -840,6 +878,7 @@ The Host Helper does not do these things:
 - The Host Helper does not decide which files to copy, replace or
   remove.
 - The Host Helper does not need a network port or a password.
+- The Host Helper does not read the Catalog.
 
 Why the Host Helper is important: the Server in Part 7 holds 483 GB,
 and sends data at 1.5 MB/s. To read all the files over the network
@@ -958,9 +997,15 @@ setup and a result for each case.
      passed the check (Part 3, "Check").
 - Rules: 13, 15, 17 and 18, R19.
 
-The order in which Dean adds Sources is important. The files of the
+The order in which Dean adds Sources is important only for a Source
+that already has files when Dean adds that Source. The files of the
 first Source that has files become the Library files. So Dean must add
-the Source with the better tags first.
+the Source with the better tags first. This statement applies only when
+Dean adds a Source. This statement does not apply to "Make Primary"
+(R3). After the first Sync of a Secondary, that Secondary has a copy of
+each Library file at the Library Path of that Library file. So when
+Dean makes that Secondary the Primary, the Library files, their tags
+and their paths do not change.
 
 **S5. Dean adds a folder of a different Library.**
 - Setup: Proton is the Primary. The external disk folder
@@ -1731,11 +1776,25 @@ Library file, and different tags.**
    message.
 7. **What Readers can see.** A Reader can read the list of Sources, the
    Deletions Log and the names of the devices of the Writers.
-   Recommendation: Dean accepts that a Reader can read this data. To hide this data, MediaLayer must put a
-   smaller copy of the Catalog on a shared Secondary.
+   Recommendation: Dean accepts that a Reader can read this data. To
+   hide this data, MediaLayer must put a smaller copy of the Catalog on a
+   shared Secondary.
 8. **The order of the principles.** "No surprises" is the last
    principle, after "The Primary is the Library". So MediaLayer replaces
    a changed file on a Secondary, even when the replacement surprises
    the user. Recommendation: keep this order. The other choice is to put
    "No surprises" second. Then MediaLayer asks before MediaLayer
    replaces a changed file on a Secondary.
+9. **A backup of the Personal Database of a Writer.** In this spec, a
+   user who loses the device of a Writer loses the Personal Database of
+   that Writer (scenario S40).
+   One choice: a Writer copies its Personal Database to the folder
+   `.medialayer/personal/` on the Primary, and MediaLayer copies that
+   folder to each Secondary. Then each person who can read a Source can
+   read the playlists, ratings and play counts in that Personal
+   Database. To prevent that, MediaLayer must encrypt each copy with a
+   key that the user of the Writer keeps. If the key is only on the lost
+   device, the user cannot open the copy. Recommendation: this spec
+   does not add this backup. The later milestone (Part 5, "Personal
+   Databases") copies a Personal Database to a cloud service that the
+   user selects. That milestone also gives the backup.
