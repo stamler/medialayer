@@ -2159,6 +2159,12 @@ something more exact than the text. Each one is tested.
    a copy of the Missing Track on a Secondary is kept, never imported.
    A copy that is byte for byte the track's current version is restored
    even when it does not decode; an older version must decode.
+   MediaLayer reads a copy of a Missing lossless track whose decode it
+   does not know, so rule 9 can use it. A copy that rule 9 can use is
+   kept on a Secondary, also at another track's Library Path, until the
+   track is restored, relinked or deleted; one it can't use is treated
+   as any other file (and its Trash copy is kept while the track is
+   Missing).
 8a. Rule 7 does not trash a file whose bytes are a Library file at
     another path that the Secondary lacks; rule 15 moves it there, so no
     data goes over the network. The result is the same. When a copy
@@ -2216,7 +2222,9 @@ something more exact than the text. Each one is tested.
     copy, then the Check. Each Secondary then moves its own Trash copy
     back, so no data goes over the network for a Secondary that kept one.
     One Trash copy of two deleted tracks with the same bytes is moved
-    once; the second track is a copy of the first. A Restore that can't
+    once; the second track is a copy of the first. The same holds in a Sync:
+    when rules 9 and 10 restore two tracks from one file in the
+    Primary's Trash, the first moves it and the second copies it. A Restore that can't
     restore each selected entry changes nothing.
 
 **Limits**
