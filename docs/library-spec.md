@@ -26,7 +26,7 @@ This spec has eight parts:
 6. Part 6 tells what the Host Helper does.
 7. Part 7 gives scenarios, and tells what MediaLayer does in each
    scenario.
-8. Part 8 gives the questions that are still open, and one decision.
+8. Part 8 gives the questions that are still open, and two decisions.
 
 In this spec, "rule 9" is a sync rule in Part 2, and "R9" is a general
 rule in Part 4.
@@ -732,7 +732,9 @@ Snapshot, and then continues.
   its Personal Database. The Personal Database is in the Personal
   Folder of that Installation (R23). MediaLayer never puts a Personal
   Database on a Source. The only other copy is the working copy on the
-  device of that Installation (R23). Each Reader and each Writer has a Personal Database.
+  device of that Installation (R23). A different Installation in the
+  same Personal Folder can read that Personal Database, but never
+  changes it (R23). Each Reader and each Writer has a Personal Database.
 
 Part 5 tells what each database holds, and how the databases relate.
 
@@ -778,8 +780,9 @@ its track. MediaLayer finds the track in this order:
    that Audio Hash.
 5. The path, only when the reference has no hash.
 
-After step 1 or step 2, MediaLayer updates the reference with the
-current file id, hashes and path of the track. After step 3, 4 or 5,
+An Installation updates only the references in its own Personal
+Database (R23). After step 1 or step 2, MediaLayer updates the reference
+with the current file id, hashes and path of the track. After step 3, 4 or 5,
 MediaLayer shows the match as a possible match. MediaLayer updates the
 reference only when the user accepts the match. When no step finds the
 track, MediaLayer shows the track as "not available". The user can
@@ -841,7 +844,8 @@ has a Personal Folder.
 - The user selects one folder only. Examples: a folder in iCloud Drive,
   a Dropbox folder, or a folder on the device. The user can select a
   different folder later. Then MediaLayer writes the Personal Database
-  to the new folder, and removes the file from the old folder.
+  to the new folder, and removes the file of this Installation from the
+  old folder (see the last item of this rule).
 - MediaLayer does not copy the Personal Folder to a different place.
   When the Personal Folder is in a storage service, only the storage
   service copies the file to other devices. MediaLayer does not need a
@@ -866,14 +870,77 @@ has a Personal Folder.
   MediaLayer keeps the changes in the working copy, shows a warning,
   and writes the file when MediaLayer can reach the Personal Folder
   again.
-- Sometimes the selected folder already has the Personal Database of
-  one or more different Installations, for example after the loss of a
-  device. Then MediaLayer shows the device name of each, and asks:
-  "Start with the playlists and play counts of <device name>?" If the
-  user selects one, this Installation makes its own file
-  `<installation id>.sqlite` with the contents of that file. If the
-  other Installation starts again later, the other Installation
-  continues with its own file.
+- A Personal Folder is for one person. More than one Installation of
+  that person can use the same Personal Folder, for example the Mac,
+  the iPhone and the iPad of one person. When two persons select the
+  same folder, MediaLayer joins their data as the data of one person.
+- To join is to show the data of all the Personal Databases in the
+  Personal Folder together, without a change to any file. Each
+  Installation reads each file in the Personal Folder whose name is an
+  Installation id and `.sqlite`, and whose contents hold the same
+  Installation id. MediaLayer ignores each other file, for example a
+  conflict copy that a storage service makes. The temporary name does
+  not end in `.sqlite`. Each Installation opens each file of a
+  different Installation read-only. So each device that uses the same
+  Personal Folder shows the playlists, ratings, play counts and play
+  history of each of those devices. The user does not have to do
+  anything. A storage service, for example iCloud Drive, copies the
+  files between the devices.
+- MediaLayer asks the storage service to download each file. When an
+  Installation cannot read the file of a different Installation, the
+  Installation uses the last copy of that file that it read correctly,
+  and shows a warning. The Installation keeps that copy on the device,
+  not in its own Personal Database.
+- When an Installation starts, sometimes the file with its Installation
+  id in the Personal Folder is newer than the working copy, or has a
+  different device name. This occurs after a restore of a device from
+  a backup. Then the Installation makes a new Installation id and a new
+  file. The Installation does not write the older file again.
+- MediaLayer joins the data with these rules:
+  - **Playlists.** Each playlist has an id that is unique across all
+    Installations. A version of a playlist is the name and the full
+    ordered list of items, with one `updated_at` time. When the user
+    changes a playlist, the Installation starts from the newest version
+    in any file, and writes the full new version to its own file, with
+    the same playlist id. To add, move or remove an item, the
+    Installation writes a full new version. MediaLayer shows the
+    version with the newest `updated_at` time. A mark for a removed
+    playlist is also a version.
+  - **Ratings.** For each track of each Library (found by R16),
+    MediaLayer shows the rating with the newest `updated_at` time. A
+    mark for a removed rating is also a rating.
+  - **Play history and play counts.** Each Installation writes only its
+    own plays. MediaLayer shows each play from each file. The play count
+    of a track is the number of plays of that track in all the files,
+    after the newest reset mark for that track. When the user resets a
+    play count, the Installation writes a reset mark with the time to
+    its own file.
+  - **Times.** The `updated_at` time of a new version or mark is the
+    later of two times: the clock time of the device, and one second
+    after the newest `updated_at` time that the Installation read for
+    that playlist or rating. When two versions have the same time,
+    MediaLayer uses the version from the file with the larger
+    Installation id. When the clock of a device is wrong, and two
+    devices change the same playlist before each device gets the file
+    of the other device, MediaLayer can show the older change.
+- An Installation updates only the references in its own file. For a
+  reference in the file of a different Installation, the Installation
+  does the R16 steps each time that the Installation reads the file,
+  and writes nothing. When the user accepts a match for such a
+  reference, the Installation writes a new version of that playlist or
+  rating to its own file.
+- The settings show each file in the Personal Folder with its device
+  name. MediaLayer never removes the file of a different Installation
+  from the Personal Folder. So after the loss of a device, the file of
+  that device stays, and each other device continues to show its data.
+- When the user selects a different Personal Folder, MediaLayer first
+  tells the user two facts: this Installation then joins only the files
+  in the new folder, and the Installations that use the old folder do
+  not show the data of this Installation. MediaLayer asks: "Copy the
+  playlists and ratings from the other devices in the old folder?" If
+  the user selects "Yes", the Installation writes the newest version of
+  each playlist and each rating to its own file. The Installation does
+  not copy play counts or play history from other files.
 
 ### The Trash view
 
@@ -929,6 +996,9 @@ list of Sources, the Deletions Log and the names of the devices of the
 Writers. A Reader cannot see the sign-ins or other data that only the
 device of a Writer holds. A Reader cannot see the Personal Database of
 a different Installation, because no Source holds a Personal Database.
+An Installation can read the Personal Database of a different
+Installation only when the two Installations use the same Personal
+Folder (R23).
 
 ### Inventories
 
@@ -948,7 +1018,8 @@ The Inventory also holds two version numbers:
 
 A Personal Database is a SQLite file in the Personal Folder of its
 Installation (R23).
-MediaLayer connects the Personal Database to the Catalog, so MediaLayer
+MediaLayer connects each Personal Database in the Personal Folder to the
+Catalog, so MediaLayer
 can show the data of both databases together. One Personal Database
 can hold data for more than one Library.
 
@@ -959,8 +1030,9 @@ of one Installation to each person who can read that Source.
 
 | Contents | Notes |
 |---|---|
-| Playlists and their items | Each item is a reference (R16) |
+| Playlists and their items, with a playlist id that is unique across all Installations | Each item is a reference (R16) |
 | Ratings, play counts, and the play history (the time of each play) | Each is a reference |
+| An `updated_at` time on each playlist and each rating. A mark, with its own `updated_at` time, for each playlist and each rating that the user removed. A reset mark, with its time, for each play count that the user reset | R23 uses these times and marks to join the data of more than one Installation |
 | The Installation id and the device name of the Installation that writes the file | R23 |
 
 ### How the databases relate
@@ -1616,13 +1688,12 @@ good copy.**
   - Setup: The Personal Folder of Mac 1 is the iCloud Drive folder
     `MediaLayer Personal`.
   - Result: Before the new Mac opens the Library, the new Mac asks for
-    a Personal Folder. Dean selects `MediaLayer Personal`. The new Mac
-    finds the Personal Database of Mac 1, and asks: "Start with the
-    playlists and play counts of Mac 1?" Dean selects "Yes". The new
-    Mac makes its own Personal Database from that file. The new Mac
-    shows the playlists, ratings and play counts that iCloud Drive kept
-    before Dean lost Mac 1. Then MediaLayer on the new Mac opens the
-    Library, and is a Writer.
+    a Personal Folder. Dean selects `MediaLayer Personal`. Then
+    MediaLayer on the new Mac opens the Library, and is a Writer. The
+    new Mac reads the file of Mac 1 in that folder, and shows the
+    playlists, ratings, play counts and play history that iCloud Drive
+    kept before Dean lost Mac 1. The new Mac writes each new change to
+    its own file. The file of Mac 1 stays in the folder.
 - Case 2:
   - Setup: The Personal Folder of Mac 1 is a folder on the disk of
     Mac 1.
@@ -1658,8 +1729,16 @@ good copy.**
      MediaLayer on iPhone D counts the plays. iPhone D keeps all this
      data in its Personal Database, in the folder `MediaLayer`.
   4. iPhone D does not show the playlists, ratings or play counts of
-     Dean. Dean does not see the data of Dean's daughter.
+     Dean, because Dean and Dean's daughter use different Personal
+     Folders. Dean does not see the data of Dean's daughter.
   5. iPhone D writes nothing to Drive.
+  6. Later, Dean's daughter installs MediaLayer on her iPad, and selects
+     the same folder `MediaLayer`. MediaLayer on the iPad reads the file
+     of iPhone D, and shows the playlists, ratings and play counts from
+     iPhone D. When Dean's daughter changes a playlist on the iPad, the
+     iPad writes the new version to the file of the iPad. After iCloud
+     Drive copies that file to iPhone D, iPhone D shows the change. Each
+     device shows the play counts of the two devices together.
 - Rules: 5, R9, R23.
 
 **S43. Dean deletes a track that is in a playlist on iPhone D.**
@@ -2004,7 +2083,7 @@ Library file, and different tags.**
    edits that MediaLayer writes later. A queue needs rules for
    conflicts.
 4. **Shared playlists.** Decided: the Library holds no playlists. Each
-   playlist is in the Personal Database of one Installation (R23).
+   playlist is in the Personal Databases in one Personal Folder (R23).
 5. **Import limit.** Recommendation: 100 files in one day for each
    Secondary, after the first Sync of that Secondary.
 6. **Trash and storage space.** The Trash of each Source uses space on
@@ -2025,9 +2104,6 @@ Library file, and different tags.**
    the user. Recommendation: keep this order. The other choice is to put
    "No surprises" second. Then MediaLayer asks before MediaLayer
    replaces a changed file on a Secondary.
-9. **One Personal Folder on two devices.** Each Installation has its
-   own Personal Database. Today, MediaLayer does not show the playlists
-   of iPhone D on a second device of Dean's daughter. Recommendation:
-   accept this for now. A later choice is to let one Installation read
-   the Personal Databases of the other Installations in the same
-   Personal Folder, without a change to those files.
+9. **One Personal Folder on two devices.** Decided: each Installation
+   that uses the same Personal Folder reads the files of the other
+   Installations, and joins the data (R23).
