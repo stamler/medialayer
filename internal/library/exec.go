@@ -1,0 +1,342 @@
+package library
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+	"time"
+
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/hash"
+	"github.com/rclone/rclone/fs/operations"
+)
+
+// Prober reads a file and gives the facts MediaLayer needs: its File
+// Hash (and SHA-1 and MD5), and for an Audio File its format, Audio
+// Hash and whether it decodes. The core reads media files; the tests
+// use fake ones.
+type Prober interface {
+	Probe(ctx context.Context, o fs.Object) (File, error)
+}
+
+// Env is where the executor works.
+type Env struct {
+	Fs     map[string]fs.Fs // each Source, by id
+	Prober Prober
+	Now    func() time.Time
+}
+
+// Result is what Apply did.
+type Result struct {
+	Done []Action
+	// Failed are the Secondaries whose actions stopped, and why.
+	Failed map[string]error
+	// CheckFailed are the file ids whose file on the Primary did not
+	// read back as written.
+	CheckFailed []string
+}
+
+// tmpDir is where a file is written before it gets its name, on the
+// Source it is written to: a top-level .medialayer folder, which every
+// listing ignores, so a copy that stops halfway is never a file at a
+// New Path (Part 3, "Copy").
+const tmpDir = ".medialayer/tmp"
+
+// Apply does the actions of a plan, in order. An action on the Primary
+// that fails stops everything, and the caller must not save the plan's
+// Catalog: the next Sync decides again from the listings. An action on
+// a Secondary that fails stops that Secondary only. Each file that the
+// executor removes or replaces goes to the Trash of its Source first
+// (rule 4), whatever the action.
+func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, error) {
+	if pl.Stopped {
+		return nil, fmt.Errorf("the Sync stopped: %s", pl.Reason)
+	}
+	if env.Now == nil {
+		env.Now = time.Now
+	}
+	res := &Result{Failed: map[string]error{}}
+	x := &executor{env: env, pl: pl, res: res, stamp: strings.ToLower(NewID()[16:])}
+	// Moves on one Source are done as a group, so that two files can
+	// swap their paths.
+	var group []Action
+	flush := func() error {
+		if len(group) == 0 {
+			return nil
+		}
+		g := group
+		group = nil
+		return x.handle(x.moves(ctx, g), Action{Source: g[0].Source, Op: OpMove}, primary)
+	}
+	for _, a := range pl.Actions {
+		if len(group) > 0 && (a.Op != OpMove || group[0].Source != a.Source) {
+			if err := flush(); err != nil {
+				return res, err
+			}
+		}
+		if res.Failed[a.Source] != nil {
+			continue
+		}
+		if a.Op == OpMove {
+			group = append(group, a)
+			continue
+		}
+		if err := x.handle(x.do(ctx, a), a, primary); err != nil {
+			return res, err
+		}
+	}
+	if err := flush(); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+type executor struct {
+	env   Env
+	pl    *Plan
+	res   *Result
+	stamp string
+	n     int
+}
+
+func (x *executor) handle(err error, a Action, primary string) error {
+	if err == nil {
+		return nil
+	}
+	if a.Source == primary {
+		return fmt.Errorf("%s: %w", a, err)
+	}
+	x.res.Failed[a.Source] = fmt.Errorf("%s: %w", a, err)
+	return nil
+}
+
+func (x *executor) fsOf(id string) (fs.Fs, error) {
+	f := x.env.Fs[id]
+	if f == nil {
+		return nil, fmt.Errorf("source %s is not open", id)
+	}
+	return f, nil
+}
+
+func (x *executor) tmpName() string {
+	x.n++
+	return fmt.Sprintf("%s/%s-%d", tmpDir, x.stamp, x.n)
+}
+
+func (x *executor) do(ctx context.Context, a Action) error {
+	switch a.Op {
+	case OpTrash:
+		f, err := x.fsOf(a.Source)
+		if err != nil {
+			return err
+		}
+		if err := x.toTrash(ctx, f, a.Path); err != nil {
+			return err
+		}
+	case OpCopy, OpImport, OpRestore:
+		f, err := x.fsOf(a.Source)
+		if err != nil {
+			return err
+		}
+		sf, err := x.fsOf(a.From.Source)
+		if err != nil {
+			return err
+		}
+		src, err := sf.NewObject(ctx, a.From.Path)
+		if err != nil {
+			return fmt.Errorf("the copy at %s:%s: %w", a.From.Source, a.From.Path, err)
+		}
+		if a.Op == OpRestore && a.From.Source == a.Source && strings.HasPrefix(a.From.Path, ".medialayer/trash/") {
+			// From the Primary's own Trash: a move.
+			if err := x.place(ctx, f, a.To, a.Hashes, func(tmp string) error {
+				_, err := operations.Move(ctx, f, nil, tmp, src)
+				return err
+			}); err != nil {
+				return err
+			}
+			break
+		}
+		if err := x.place(ctx, f, a.To, a.Hashes, func(tmp string) error {
+			_, err := operations.Copy(ctx, f, nil, tmp, src)
+			return err
+		}); err != nil {
+			return err
+		}
+	case OpCheck:
+		f, err := x.fsOf(a.Source)
+		if err != nil {
+			return err
+		}
+		o, err := f.NewObject(ctx, a.Path)
+		if err != nil {
+			return err
+		}
+		got, err := x.env.Prober.Probe(ctx, o)
+		if err != nil {
+			return err
+		}
+		t := x.pl.Catalog.Tracks[a.FileID]
+		if t == nil {
+			break
+		}
+		if t.Hashes.Same(got.Hashes) {
+			t.Verified = true
+			t.Hashes = t.Hashes.Merge(got.Hashes)
+		} else {
+			x.res.CheckFailed = append(x.res.CheckFailed, a.FileID)
+		}
+	case OpWriteRepo:
+		f, err := x.fsOf(a.Source)
+		if err != nil {
+			return err
+		}
+		if _, err := f.NewObject(ctx, a.Path); err == nil {
+			return fmt.Errorf("%s is there already", a.Path)
+		}
+		b, _ := json.Marshal(struct {
+			LibraryID string `json:"library_id"`
+		}{x.pl.Catalog.LibraryID})
+		if _, err := operations.Rcat(ctx, f, a.Path, io.NopCloser(bytes.NewReader(b)), x.env.Now(), nil); err != nil {
+			return err
+		}
+	case OpPurge:
+		f, err := x.fsOf(a.Source)
+		if err != nil {
+			return err
+		}
+		o, err := f.NewObject(ctx, a.Path)
+		if errors.Is(err, fs.ErrorObjectNotFound) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if err := o.Remove(ctx); err != nil {
+			return err
+		}
+	default:
+		// Notes and Catalog changes: nothing to do on a file system.
+		return nil
+	}
+	x.res.Done = append(x.res.Done, a)
+	return nil
+}
+
+// place writes a file at p through a temporary name: write fills the
+// temporary name, which must have the hashes want; any file at p goes to
+// the Trash first.
+func (x *executor) place(ctx context.Context, f fs.Fs, p string, want Hashes, write func(tmp string) error) error {
+	tmp := x.tmpName()
+	if err := write(tmp); err != nil {
+		return err
+	}
+	o, err := f.NewObject(ctx, tmp)
+	if err != nil {
+		return err
+	}
+	if err := sameAs(ctx, o, want); err != nil {
+		_ = o.Remove(ctx) // never left at a Library Path
+		return err
+	}
+	if err := x.toTrash(ctx, f, p); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
+		return err
+	}
+	_, err = operations.Move(ctx, f, nil, p, o)
+	return err
+}
+
+// toTrash moves the file at p to the Trash of f.
+func (x *executor) toTrash(ctx context.Context, f fs.Fs, p string) error {
+	o, err := f.NewObject(ctx, p)
+	if err != nil {
+		return err
+	}
+	_, err = operations.Move(ctx, f, nil, TrashPath(x.env.Now(), x.stamp, p), o)
+	return err
+}
+
+// moves does the moves of one Source. A move whose destination is the
+// source of another move in the group (two files that swap paths, or a
+// rename that only changes case) goes through a temporary name; any
+// other file at a destination goes to the Trash first.
+func (x *executor) moves(ctx context.Context, g []Action) error {
+	f, err := x.fsOf(g[0].Source)
+	if err != nil {
+		return err
+	}
+	rules := PathRules{CaseInsensitive: f.Features().CaseInsensitive}
+	from := map[string]bool{}
+	for _, a := range g {
+		from[rules.Key(a.Path)] = true
+	}
+	type pending struct {
+		tmp string
+		a   Action
+	}
+	var later []pending
+	for _, a := range g {
+		o, err := f.NewObject(ctx, a.Path)
+		if err != nil {
+			return err
+		}
+		if from[rules.Key(a.To)] {
+			tmp := x.tmpName()
+			if _, err := operations.Move(ctx, f, nil, tmp, o); err != nil {
+				return err
+			}
+			later = append(later, pending{tmp, a})
+			continue
+		}
+		if err := x.toTrash(ctx, f, a.To); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
+			return err
+		}
+		if _, err := operations.Move(ctx, f, nil, a.To, o); err != nil {
+			return err
+		}
+		x.res.Done = append(x.res.Done, a)
+	}
+	for _, pm := range later {
+		o, err := f.NewObject(ctx, pm.tmp)
+		if err != nil {
+			return err
+		}
+		// What is at the destination now was not moved away: trash it.
+		if err := x.toTrash(ctx, f, pm.a.To); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
+			return err
+		}
+		if _, err := operations.Move(ctx, f, nil, pm.a.To, o); err != nil {
+			return err
+		}
+		x.res.Done = append(x.res.Done, pm.a)
+	}
+	return nil
+}
+
+// sameAs checks that o has the hashes want, with the first hash type
+// that both the file system and want have. Without one, the Check reads
+// the file on the Primary, and the next Sync compares a Secondary's
+// copy.
+func sameAs(ctx context.Context, o fs.Object, want Hashes) error {
+	types := o.Fs().Hashes()
+	for _, c := range []struct {
+		t    hash.Type
+		want string
+	}{{hash.SHA256, want.SHA256}, {hash.SHA1, want.SHA1}, {hash.MD5, want.MD5}} {
+		if c.want == "" || !types.Contains(c.t) {
+			continue
+		}
+		got, err := o.Hash(ctx, c.t)
+		if err != nil || got == "" {
+			continue
+		}
+		if !strings.EqualFold(got, c.want) {
+			return fmt.Errorf("the copy at %s is not the file MediaLayer expected (%s %s, want %s)", o.Remote(), c.t, got, c.want)
+		}
+		return nil
+	}
+	return nil
+}
