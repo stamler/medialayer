@@ -521,8 +521,13 @@ design above:
   stale row costs nothing but speed, since the device matches every row
   against its own listing, so a watcher's overflow handling isn't worth
   its code.
-- **No content SHA-256 yet.** It would only help `matchMoves` keep a
-  renamed file's id, and would mean reading the library a second time.
+- **Fresh scans.** A device that needs facts it can trust for a
+  destructive step (library spec, "fresh facts") writes
+  `.medialayer/host/request.json` with a new request id. The helper polls
+  for it every few seconds while it waits, scans, and writes the
+  inventory with `scan_started` and `answered` set to that id. The device
+  treats a row as fresh only when `answered` is its request and the row
+  has a SHA-256 (`RequestHostScan`, `HostFacts`).
 - **The parser version** is `media.ParserVersion`, and the helper uses the
   indexer's own `readInfo`, so its rows are what a device would read.
 - Tests (`host_test.go`, and `TestSMBHostHelper` against Samba) cover a
@@ -533,9 +538,12 @@ design above:
 
 Running it on the server (OpenMediaVault or any Linux with systemd), as
 the user who owns the music (it refuses root unless `-allow-root`),
-once MediaLayer has made the folder's `.medialayer` (it never makes
-that itself, so nothing is written to a folder before it is picked as
-the music folder):
+before or after MediaLayer adds the folder as a Source. A folder with no
+`.medialayer` is primed: the helper makes `.medialayer` (group
+writable, so the SMB user can add the Library's files) and
+`.medialayer/host/`, and no `repo.json`, so the folder is still not a
+Source until MediaLayer adds it, and the Inventory is ready when it
+does:
 
 ```
 mlhost -folder /srv/dev-disk-by-uuid-…/media/music -once     # first run, by hand
@@ -543,14 +551,15 @@ mlhost -folder /srv/dev-disk-by-uuid-…/media/music -systemd -user dean | sudo 
 sudo systemctl enable --now mlhost
 ```
 
-It writes only `.medialayer/host/` inside that folder, every write
+Apart from priming, it writes only `.medialayer/host/` inside that folder, every write
 through an `os.Root` there and refusing a `.medialayer`, `host` or `art`
 that is a link. Its files and folders are readable by all, so a
 read-only SMB user can fetch them. It runs at low CPU and disk priority,
 writes what it has every 2 minutes (so a restart loses little), and logs
 to the journal (`journalctl -u mlhost`). `.medialayer/host/status.json`
 shows how far it is. A file whose change time alone moved (a chmod, a
-hard-link backup) has its header read again but keeps its audio hash;
+hard-link backup) loses all its hashes and is read again, because the
+change time is the one time a program can't set back;
 tags that aren't valid UTF-8 are left for the device to read itself.
 
 ### What it could do later

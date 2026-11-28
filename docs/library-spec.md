@@ -2107,3 +2107,153 @@ Library file, and different tags.**
 9. **One Personal Folder on two devices.** Decided: each Installation
    that uses the same Personal Folder reads the files of the other
    Installations, and joins the data (R23).
+
+## Part 9. Decisions made while building
+
+The engine is in `internal/library` (planner, executor, driver, Catalog
+database, Trash actions, references), `internal/personal` (Personal
+Databases) and `internal/core/host*.go` (the Host Helper). These are the
+places where the rules above did not decide, or where the code does
+something more exact than the text. Each one is tested.
+
+**Paths and names**
+1. A Secondary that cannot hold a Library Path (a name too long, a
+   character it refuses, a Windows name ending in a space or a dot) is
+   incomplete. MediaLayer does not rename the file on that Secondary.
+2. When two names on a Secondary are the same after case folding or
+   NFC, and neither one is byte for byte the Library Path, the Secondary
+   is incomplete for that path. MediaLayer does not guess which file is
+   the copy.
+3. An import that clashes on the Primary is keyed with the Primary's own
+   rules, so a case-only clash on Proton gets a suffix ` (2)`, ` (3)`
+   before the extension.
+4. Temporary files are under `.medialayer/tmp/`, never next to the
+   music, so a listing never shows half a file at a Library Path.
+
+**Which folder is a Secondary (rule 2)**
+4a. The first Sync of a Secondary writes `.medialayer/repo.json` with
+    the Library id. After that, a folder with no `.medialayer` (an empty
+    mount point, another disk with the same name) or with the
+    `.medialayer` of another Library is offline: MediaLayer reads nothing
+    from it and writes nothing to it.
+
+**Matching files**
+5. Rules 15 and 16 match an older version of a track only when it has
+   the same Audio Hash as the current version (a retag). An older
+   version with other audio (a replaced recording) counts only at the
+   track's own path. This keeps rule 16 from deleting a different
+   recording.
+6. When a file must be copied for a track, MediaLayer prefers a copy of
+   the current version, then the Source with the best rank, then a file
+   that is not in a Trash.
+7. A file whose hash is in the Deletions Log comes back to the Catalog
+   with its old file id and history (rule 12), and the Deletions Log
+   entry goes, so references and play counts follow it.
+8. A Missing Track does not own its path. A new file at that path is a
+   new track, unless it is the Missing Track's own file (then the track
+   comes back). When rule 9 finds a copy of the Missing Track, the copy
+   never goes over a file on the Primary, Settled or not: it takes the
+   path with a suffix.
+8a. Rule 7 does not trash a file whose bytes are a Library file at
+    another path that the Secondary lacks; rule 15 moves it there, so no
+    data goes over the network. The result is the same.
+8b. A copy from another Secondary uses the place where that Secondary's
+    own actions in the same Sync put the file, and never a file they
+    trash or replace. The executor compares the hash of each copy with
+    the expected hash before the copy goes to its path.
+
+**Waiting and fresh facts**
+9. A Library file that is gone from a listing is "gone" only after two
+   listings at least 2 minutes apart (rule 3 applies to absence too).
+   While any file on the Primary is not settled, or lacks an Audio Hash,
+   rule 9 waits, because the gone file may be a renamed file.
+10. A destructive step (a trash, a replacement) needs fresh facts: a hash
+    MediaLayer read itself, a hash the Source's listing gives, or an
+    Inventory row that answers MediaLayer's own fresh-scan request. An
+    Inventory row that is only current is enough for a copy, not for a
+    replacement.
+11. A replacement on a Secondary also waits until the track passed the
+    Check (Verified). No replacement goes over another file that the
+    Secondary keeps at that path (not Settled, not read yet, not
+    imported).
+11a. A file that MediaLayer wrote to the Primary and that fails the Check
+    is never a new version (rule 11): the next Sync moves it to the
+    Trash and writes the copy again. With no copy, the track is
+    damaged. (The spec did not say what a failed Check does.)
+
+**Damage**
+12. Rule 10 restores a damaged FLAC or ALAC from a Secondary or from a
+    Trash, before rule 11 can take the damaged file as a new version.
+    MP3 and AAC damage is not detected (no decode check); those files
+    follow rule 11. This is a gap to close later.
+
+**Trash**
+13. A Trash copy belongs to a Deletions Log entry by its hash, not by its
+    path, so a Trash copy of a moved file still counts.
+14. MediaLayer does not purge a Trash copy that a pending restore needs:
+    the source of a copy in this Sync, and any copy of a track that is
+    missing, damaged or not yet Verified.
+15. MediaLayer purges nothing when the device clock is not trusted, or
+    when the clock went back since the last Sync.
+16. Empty Trash refuses while a restore on the Primary is pending (rules
+    9, 10 and 14), because that restore may need a Trash copy. For the
+    same reason no Sync purges while a Library file on the Primary waits
+    (rule 3) or must be read first.
+17. A Restore from Trash on the Primary is a move inside the Primary's
+    Trash when the Primary has the copy (no data over the network); the
+    restored track is Verified at once. A restore from a Secondary is a
+    copy, then the Check. Each Secondary then moves its own Trash copy
+    back, so no data goes over the network for a Secondary that kept one.
+    One Trash copy of two deleted tracks with the same bytes is moved
+    once; the second track is a copy of the first. A Restore that can't
+    restore each selected entry changes nothing.
+
+**Limits**
+18. "Far fewer files" (rule 1): at least 3, at most 500, else 10% of the
+    Catalog.
+19. The pause for many changed files on one Secondary: 5% of the tracks
+    (at least 1) below 600 tracks, else 30.
+
+**Personal Databases**
+20. Each Installation writes `<installation id>.sqlite` in the Personal
+    Folder, through a temporary name that does not end in `.sqlite`, so
+    other Installations never read half a file.
+21. A play has an id `<installation id>:<number>`, so a play that two
+    files hold is counted once. A reset counts from its time.
+22. When two Installations changed the same rating or playlist, the newer
+    change wins; a tie goes to the larger Installation id.
+23. An Installation whose working copy is gone, but whose file is in the
+    Personal Folder, or whose file is newer than the working copy, starts
+    with a new Installation id (it was restored from a backup), and joins
+    its old file as another Installation's file.
+23a. When the file of an Installation in the Personal Folder is there
+    but can't be read (a cloud file not downloaded), the Installation
+    takes a new id, so it never writes over a file that may be newer.
+23b. When an old reference and a current one name the same track, the
+    newer rating stays.
+24. A rating from another Library's reference, matched by R16 steps after
+    step 1, is shown as "possible", not applied.
+
+**Host Helper**
+25. The Host Helper primes a folder that has no `.medialayer`: it makes
+    `.medialayer` (group writable) and `.medialayer/host/`, and no
+    `repo.json`. A primed folder is not a Source.
+26. Inventory format 2 has a row for each file (not only Audio Files),
+    with SHA-256, SHA-1 and MD5. A change of the change time removes all
+    of a file's hashes.
+
+**Not built yet**
+- The Swift app's Trash view and buttons, and the Personal Folder checks
+  in the app's "Add a Source".
+- The app's Sync still uses the old engine in `internal/core/mirror.go`;
+  the new engine is not connected to it.
+- "Not this track" for a suggested R16 match.
+- Damage detection for MP3 and AAC.
+- The rest of `repo.json` (the name of the Primary, the Generation, the
+  list of Sources) and `member.json`: the engine writes and reads only
+  the Library id.
+- The executor takes a Secondary's case rules from rclone, not from the
+  Source's path rules; and temporary files under `.medialayer/tmp/` that
+  a failed Sync leaves are not cleaned up yet.
+- The driver keeps no cache of facts it read: a Trash file without a
+  listed SHA-256 is read at each Sync.
