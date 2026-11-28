@@ -286,8 +286,11 @@ func EmptyTrash(in Input, ids []int64, confirmed bool) (question string, acts []
 	}
 	for _, a := range pl.Actions {
 		restore := a.Op == OpRestore && (a.Rule == 9 || a.Rule == 10 || a.Rule == 14) && a.Source == in.Primary.ID
-		if restore || undecidedAct(a, in.Primary.ID) {
+		if restore {
 			return "", nil, fmt.Errorf("%s must be restored to the Primary first: run a Sync, then Empty Trash", a.Path)
+		}
+		if undecidedAct(a, in.Primary.ID) {
+			return "", nil, fmt.Errorf("%s waits (%s): MediaLayer empties the Trash once the Sync can decide it", a.Path, a.Reason)
 		}
 	}
 	want := map[int64]bool{}

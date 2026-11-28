@@ -431,3 +431,55 @@ func TestOwnCopySourceAfterOwnMove(t *testing.T) {
 		}
 	}
 }
+
+// Third review. A copy of a Missing lossless track whose decode is not
+// known yet is read, then restored; one at another track's Library Path
+// is never imported as a new track.
+func TestMissingTrackCopiesAreReadAndKept(t *testing.T) {
+	m := track("M", "A/01.flac", "v2", "m", "v1")
+	m.State = Missing
+	c := catalog(m)
+	cp := file("X/old.flac", "v1", "m")
+	cp.Decodes = Unknown
+	pl := MakePlan(input(c, primaryOf(), secondaryOf("s1", PosixRules, 1, cp)))
+	if !hasAct(pl, 3, OpNeedFacts, "s1", "X/old.flac") {
+		t.Errorf("not read: %s", dump(pl))
+	}
+	cp.Decodes = Yes
+	pl = MakePlan(input(c, primaryOf(), secondaryOf("s1", PosixRules, 1, cp)))
+	if !hasAct(pl, 9, OpRestore, "proton", "A/01.flac") {
+		t.Errorf("not restored: %s", dump(pl))
+	}
+
+	m = track("M", "A/01.flac", "m1", "m")
+	m.State = Missing
+	c = catalog(m, track("B", "B/02.flac", "b1", "b"))
+	pr := primaryOf(unsettled(file("A/01.flac", "m1", "m")), file("B/02.flac", "b1", "b"))
+	pl = MakePlan(input(c, pr, secondaryOf("s1", PosixRules, 1, file("B/02.flac", "m1", "m"))))
+	expectActs(t, pl, nil, fileOps...)
+	if len(pl.Catalog.Tracks) != 2 {
+		t.Errorf("tracks %d: %s", len(pl.Catalog.Tracks), dump(pl))
+	}
+}
+
+// A retag at a Library Path and an older version elsewhere whose
+// replacement waits: the retag stays, nothing leaves the path empty.
+func TestRetagStaysWhileTheOlderCopyWaits(t *testing.T) {
+	tr := track("T", "A/01.flac", "v2", "a", "v1")
+	tr.Verified = false
+	c := catalog(tr)
+	ssd := secondaryOf("ssd", PosixRules, 1, file("A/01.flac", "retag", "a"), file("X/dup.flac", "v1", "a"))
+	pl := MakePlan(input(c, primaryOf(stale(filesOf(c)[0])), ssd))
+	expectActs(t, pl, nil, fileOps...)
+}
+
+// Two gone tracks with the same bytes and one copy in the Primary's
+// Trash: one restore moves it, the other copies it from there.
+func TestTwoRestoresFromOnePrimaryTrashCopy(t *testing.T) {
+	c := catalog(track("A", "A/01.flac", "v1", "a"), track("B", "B/01.flac", "v1", "a"))
+	pr := primaryOf()
+	pr.Trash = []TrashFile{trashFile("A/01.flac", "v1", "a", t0.Add(-time.Hour))}
+	pl := MakePlan(input(c, pr))
+	expectActs(t, pl, []string{"9 restore proton:A/01.flac<-proton:" + pr.Trash[0].Path,
+		"9 restore proton:B/01.flac<-proton:A/01.flac"}, fileOps...)
+}
