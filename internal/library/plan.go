@@ -1336,7 +1336,7 @@ func (sp *secPass) rule17(files []*File) {
 			sp.needFacts(f, "audio hash")
 			continue
 		}
-		if m := sp.missingCopy(f); m != nil && (m.IsCurrent(f.Hashes) || f.Decodes != No) {
+		if m := sp.missingCopy(f); m != nil && rule9Can(m, f) {
 			// A copy of a Missing Track that rule 9 does not restore in this
 			// Sync: kept, never imported as a new file.
 			sp.handled[f] = true
@@ -1493,6 +1493,19 @@ func (sp *secPass) rule18(files []*File) {
 			sp.kept[sp.s.Rules.Key(f.Path)] = true
 		}
 	}
+}
+
+// rule9Can reports a copy that rule 9 (copyOf) can restore for m: its
+// current version, or an older one that decodes (for a lossless track,
+// known to decode).
+func rule9Can(m *Track, f *File) bool {
+	switch {
+	case m.IsCurrent(f.Hashes):
+		return true
+	case Lossless(m.Format):
+		return f.Decodes == Yes
+	}
+	return f.Decodes != No
 }
 
 func (sp *secPass) missingCopy(f *File) *Track {
