@@ -33,8 +33,11 @@ type Source struct {
 	// HasRepo and LibraryID are the Source's .medialayer (rule 1).
 	HasRepo   bool
 	LibraryID string
-	Files     []File
-	Trash     []TrashFile
+	// notThis is why the folder is not this Secondary (rule 2), set by
+	// the planner.
+	notThis string
+	Files   []File
+	Trash   []TrashFile
 	// Absent are paths of the Catalog that the listings have not shown
 	// to be gone for 2 minutes yet (rule 3 for a file that is gone).
 	Absent map[string]bool
@@ -239,6 +242,8 @@ func MakePlan(in Input) *Plan {
 	if in.Now.IsZero() {
 		p.in.Now = time.Now()
 	}
+	p.in.Secondaries = thisLibrary(in.Secondaries, in.Catalog.LibraryID)
+	in.Secondaries = p.in.Secondaries
 	// Rule 5: a Reader writes nothing.
 	if !in.Writer {
 		return p.stop(5, "this Installation is a Reader: it cannot write to the Primary")
@@ -284,7 +289,7 @@ func MakePlan(in Input) *Plan {
 	// first): a Trash copy may be the only copy it will need.
 	undecided := false
 	for _, a := range p.primary {
-		if (a.Op == OpWait || a.Op == OpNeedFacts) && a.FileID != "" {
+		if undecidedAct(a, pr.ID) {
 			undecided = true
 		}
 	}
@@ -668,11 +673,16 @@ func (p *planner) copyOf(t *Track, good bool) (Loc, Hashes, bool) {
 	var cs []cand
 	versions := t.Versions()
 	consider := func(s *Source, f *File, trash bool) {
-		if !f.Settled || (good && f.Decodes == No) {
+		if !f.Settled {
 			return
 		}
 		for i, v := range versions {
 			if v.Same(f.Hashes) {
+				if good && i > 0 && f.Decodes == No {
+					return // an older version that does not decode is no repair
+				}
+				// The current version is the track's own bytes: a copy of
+				// it is right even when it does not decode.
 				if good && i > 0 && f.Decodes != Yes && Lossless(t.Format) {
 					return // an older version must be known to decode
 				}
@@ -724,12 +734,19 @@ func (p *planner) copyOf(t *Track, good bool) (Loc, Hashes, bool) {
 // restoreGone applies rule 9 (and 14) to a track that is gone from the
 // Primary.
 func (p *planner) restoreGone(t *Track) {
+	if f := p.primaryFiles[PrimaryKey(t.Path)]; f != nil && !f.Settled {
+		// A file is being written at the Missing Track's path: it may be
+		// the track's own file, put back (rule 3).
+		p.add(Action{Rule: 3, Op: OpWait, Source: p.in.Primary.ID, Path: t.Path, FileID: t.FileID,
+			Reason: "a file that is not Settled is at the path of this Missing Track"})
+		return
+	}
 	loc, h, ok := p.copyOf(t, true)
 	if !ok {
 		if t.State != Missing {
 			t.State = Missing
 			p.add(Action{Rule: 9, Op: OpMarkMissing, Source: p.in.Primary.ID, Path: t.Path, FileID: t.FileID,
-				Reason: "gone from the Primary, and no Secondary and no Trash has a copy"})
+				Reason: "gone from the Primary, and no Secondary and no Trash has a copy that MediaLayer can use (a lossless copy must decode)"})
 		}
 		for _, u := range p.cat.Sorted() {
 			if u != t && u.State != Missing && t.AudioHash != "" && u.AudioHash == t.AudioHash {
@@ -842,6 +859,11 @@ func (p *planner) sa(s *Source) *secActions {
 }
 
 func (p *planner) secondary(s *Source) {
+	if s.notThis != "" {
+		p.plan.States[s.ID] = StateOffline
+		p.sa(s).notes = append(p.sa(s).notes, Action{Rule: 2, Op: OpOffline, Source: s.ID, Reason: s.notThis})
+		return
+	}
 	if !s.Online {
 		p.plan.States[s.ID] = StateOffline
 		p.sa(s).notes = append(p.sa(s).notes, Action{Rule: 2, Op: OpOffline, Source: s.ID,
@@ -863,18 +885,7 @@ func (p *planner) secondary(s *Source) {
 	// Rule 2: the folder must be this Secondary. A folder with the
 	// .medialayer of another Library, or with none after the first Sync
 	// (an empty mount point, another disk with the same name), is not.
-	switch {
-	case s.HasRepo && s.LibraryID != p.cat.LibraryID:
-		p.plan.States[s.ID] = StateOffline
-		p.sa(s).notes = append(p.sa(s).notes, Action{Rule: 2, Op: OpOffline, Source: s.ID,
-			Reason: fmt.Sprintf("the .medialayer folder here is of a different Library (%s): not this Secondary", s.LibraryID)})
-		return
-	case !s.HasRepo && !s.FirstSync:
-		p.plan.States[s.ID] = StateOffline
-		p.sa(s).notes = append(p.sa(s).notes, Action{Rule: 2, Op: OpOffline, Source: s.ID,
-			Reason: "this folder has no .medialayer folder of the Library: not this Secondary (a disk with the same name, or a mount point with nothing on it?)"})
-		return
-	case !s.HasRepo:
+	if !s.HasRepo {
 		p.sa(s).mark = append(p.sa(s).mark, Action{Rule: 2, Op: OpWriteRepo, Source: s.ID,
 			Path: ".medialayer/repo.json", Reason: "the first Sync of this Secondary"})
 	}
@@ -1054,9 +1065,9 @@ func (sp *secPass) trash(rule int, f *File, why string) {
 	sp.sa.trash = append(sp.sa.trash, Action{Rule: rule, Op: OpTrash, Source: sp.s.ID, Path: f.Path, Reason: why})
 }
 
-func (sp *secPass) moveTo(rule int, f *File, to, why string) {
-	a := Action{Rule: rule, Op: OpMove, Source: sp.s.ID, Path: f.Path, To: to, Reason: why}
-	sp.arrivals = append(sp.arrivals, arrival{sp.s.Rules.Key(to), a})
+func (sp *secPass) moveTo(rule int, f *File, t *Track, why string) {
+	a := Action{Rule: rule, Op: OpMove, Source: sp.s.ID, Path: f.Path, To: t.Path, FileID: t.FileID, Reason: why}
+	sp.arrivals = append(sp.arrivals, arrival{sp.s.Rules.Key(t.Path), a})
 }
 
 // Rule 13: the file is the same as the Library file at its path.
@@ -1207,7 +1218,7 @@ func (sp *secPass) rule15(files []*File) {
 		sp.handled[f] = true
 		k := sp.s.Rules.Key(t.Path)
 		if sp.s.Rules.Key(f.Path) != k {
-			sp.moveTo(15, f, t.Path, "a copy of the Library file at a different path")
+			sp.moveTo(15, f, t, "a copy of the Library file at a different path")
 		}
 		if !t.IsCurrent(f.Hashes) {
 			sp.replace(15, f, t, "an older version of the Library file")
@@ -1327,13 +1338,19 @@ func (sp *secPass) rule17(files []*File) {
 			}
 			nt := sp.importFile(17, f, WithSuffix(t.Path, 2))
 			sp.handled[f] = true
-			sp.moveTo(17, f, nt.Path, "imported to the Primary with a suffix: moved to its new Library Path")
+			sp.moveTo(17, f, nt, "imported to the Primary with a suffix: moved to its new Library Path")
 			continue
 		}
 		if !sp.destructive(f) {
 			continue
 		}
 		sp.handled[f] = true
+		if sp.satisfied[t.FileID] != nil {
+			// Rule 15 moves a copy of the Library file here: this file goes
+			// to the Trash first, and nothing is copied.
+			sp.trash(17, f, "not the same as the Library file at this path; a copy on this Secondary replaces it")
+			continue
+		}
 		sp.replace(17, f, t, "not the same as the Library file at this path")
 	}
 }
@@ -1394,6 +1411,15 @@ func (sp *secPass) rule18(files []*File) {
 			sp.needFacts(f, "file hash, before an import") // a weak hash found no copy
 			continue
 		}
+		if m := sp.missingCopy(f); m != nil {
+			// A copy of a Missing Track that rule 9 does not restore in this
+			// Sync (it waits): kept, never imported as a new file.
+			sp.handled[f] = true
+			sp.kept[sp.s.Rules.Key(f.Path)] = true
+			sp.note(Action{Rule: 9, Op: OpWait, Source: sp.s.ID, Path: f.Path, FileID: m.FileID,
+				Reason: "a copy of the Missing Track " + m.Path})
+			continue
+		}
 		var why string
 		switch {
 		case AudioName(f.Path):
@@ -1427,11 +1453,20 @@ func (sp *secPass) rule18(files []*File) {
 		if sp.s.Rules.Key(t.Path) != sp.s.Rules.Key(f.Path) {
 			// Statement 7: the Primary took another path; the file here is
 			// now a copy at a different path (rule 15).
-			sp.moveTo(15, f, t.Path, "imported to the Primary at a different path")
+			sp.moveTo(15, f, t, "imported to the Primary at a different path")
 		} else {
 			sp.kept[sp.s.Rules.Key(f.Path)] = true
 		}
 	}
+}
+
+func (sp *secPass) missingCopy(f *File) *Track {
+	for _, t := range sp.p.cat.Sorted() {
+		if t.State == Missing && t.Has(f.Hashes) {
+			return t
+		}
+	}
+	return nil
 }
 
 func (sp *secPass) currentOf(f *File) *Track {
@@ -1533,7 +1568,7 @@ func (p *planner) sourceFor(t *Track, dst *Source) (Loc, bool) {
 		}
 		return Loc{p.in.Primary.ID, t.Path}, true // imported in the Primary's actions, which run first
 	}
-	if l, ok := p.restoredFrom[t.FileID]; ok && l.Source != p.in.Primary.ID {
+	if l, ok := p.restoredFrom[t.FileID]; ok && l.Source != p.in.Primary.ID && l.Source != dst.ID {
 		if c, ok := p.locs.now(l); ok {
 			return c, true
 		}
@@ -1572,9 +1607,11 @@ func (sp *secPass) finish() {
 	// that the pass keeps at that path (not Settled, to be read again,
 	// not imported) stops it, as it stops every other arrival.
 	keptBefore := maps.Clone(sp.kept)
+	took := map[string]string{} // key -> the file id of the arrival there
 	for _, a := range sp.arrivals {
 		replacement := a.act.Op == OpCopy && (a.act.Rule == 15 || a.act.Rule == 17)
-		if replacement && !keptBefore[a.key] {
+		if replacement && !keptBefore[a.key] && (took[a.key] == "" || took[a.key] == a.act.FileID) {
+			took[a.key] = a.act.FileID
 			sp.kept[a.key] = true
 			sp.sa.copies = append(sp.sa.copies, a.act)
 			continue
@@ -1600,6 +1637,7 @@ func (sp *secPass) finish() {
 			continue
 		}
 		sp.kept[a.key] = true
+		took[a.key] = a.act.FileID
 		if a.act.Op == OpMove {
 			sp.sa.moves = append(sp.sa.moves, a.act)
 		} else {
@@ -1629,11 +1667,48 @@ func (p *planner) protected(s *Source, tf *TrashFile) bool {
 		return true
 	}
 	for _, t := range p.cat.Tracks {
-		if (t.State != Present || !t.Verified) && t.Has(tf.Hashes) {
+		if (t.State != Present || !t.Verified || p.paused[t.FileID]) && t.Has(tf.Hashes) {
 			return true
 		}
 	}
 	return false
+}
+
+// undecidedAct is an action on the Primary that leaves a Library file
+// undecided in this Sync: a wait, a fact to read, a pause for the user.
+// A Trash copy may be the only copy that file will need.
+func undecidedAct(a Action, primary string) bool {
+	return a.Source == primary && a.FileID != "" && (a.Op == OpWait || a.Op == OpNeedFacts || a.Op == OpPause)
+}
+
+// thisLibrary marks each Secondary that is not this Library's folder
+// (rule 2) as offline, so nothing is read from it or written to it: one
+// with the .medialayer of another Library, or with none after its first
+// Sync (an empty mount point, another disk with the same name).
+func thisLibrary(secs []*Source, libraryID string) []*Source {
+	out := make([]*Source, 0, len(secs))
+	for _, s := range secs {
+		if s != nil && s.Online && s.notThis == "" {
+			why := notThisSecondary(s, libraryID)
+			if why != "" {
+				c := *s
+				c.Online, c.notThis = false, why
+				s = &c
+			}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
+func notThisSecondary(s *Source, libraryID string) string {
+	switch {
+	case s.HasRepo && s.LibraryID != libraryID:
+		return fmt.Sprintf("the .medialayer folder here is of a different Library (%s): not this Secondary", s.LibraryID)
+	case !s.HasRepo && !s.FirstSync:
+		return "this folder has no .medialayer folder of the Library: not this Secondary (a disk with the same name, or a mount point with nothing on it?)"
+	}
+	return ""
 }
 
 func (p *planner) purgeTrash(s *Source) {

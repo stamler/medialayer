@@ -106,11 +106,11 @@ func (i TrashItem) Album() string    { return i.Entry.Tags["album"] }
 // Hash (a deviation from Part 3, which also asks for its Relative Path:
 // rule 16 trashes copies from any path). After "Empty Trash", only
 // copies moved to a Trash later count.
-func copiesOf(d *Deletion, sources []*Source) []TrashCopy {
+func copiesOf(d *Deletion, sources []*Source, libraryID string) []TrashCopy {
 	var out []TrashCopy
 	for _, s := range sources {
-		if s == nil {
-			continue
+		if s == nil || !s.HasRepo || s.LibraryID != libraryID {
+			continue // not this Library's folder (rule 2)
 		}
 		for _, tf := range s.Trash {
 			if !d.Has(tf.Hashes) {
@@ -133,7 +133,7 @@ func TrashView(writer bool, c *Catalog, sources []*Source, now time.Time) []Tras
 	}
 	var out []TrashItem
 	for _, d := range c.Deletions {
-		cs := copiesOf(d, sources)
+		cs := copiesOf(d, sources, c.LibraryID)
 		if len(cs) == 0 {
 			continue
 		}
@@ -189,7 +189,7 @@ func RestoreFromTrash(c *Catalog, primary *Source, others []*Source, ids []int64
 			return nil, fmt.Errorf("no entry %d in the Deletions Log", id)
 		}
 		all := append([]*Source{primary}, others...)
-		cs := copiesOf(d, all)
+		cs := copiesOf(d, all, c.LibraryID)
 		best, bestAge, bestRank := -1, 0, 0
 		for i, cp := range cs {
 			if !cp.Online {
@@ -285,9 +285,8 @@ func EmptyTrash(in Input, ids []int64, confirmed bool) (question string, acts []
 		return "", nil, fmt.Errorf("the Sync stops (%s): MediaLayer does not empty the Trash", pl.Reason)
 	}
 	for _, a := range pl.Actions {
-		restore := a.Op == OpRestore && (a.Rule == 9 || a.Rule == 10 || a.Rule == 14)
-		waiting := a.Op == OpWait && a.Rule == 3 && a.FileID != "" // a gone Library file not decided yet
-		if (restore || waiting) && a.Source == in.Primary.ID {
+		restore := a.Op == OpRestore && (a.Rule == 9 || a.Rule == 10 || a.Rule == 14) && a.Source == in.Primary.ID
+		if restore || undecidedAct(a, in.Primary.ID) {
 			return "", nil, fmt.Errorf("%s must be restored to the Primary first: run a Sync, then Empty Trash", a.Path)
 		}
 	}
@@ -310,9 +309,14 @@ func EmptyTrash(in Input, ids []int64, confirmed bool) (question string, acts []
 			d.EmptiedAt = now.UTC()
 		}
 	}
-	p := &planner{in: in, cat: in.Catalog, used: map[Loc]bool{}}
-	for _, s := range append([]*Source{in.Primary}, in.Secondaries...) {
-		if s == nil || !s.Online || !s.Writable {
+	p := &planner{in: in, cat: in.Catalog, used: map[Loc]bool{}, paused: map[string]bool{}}
+	for _, a := range pl.Actions {
+		if a.Op == OpPause && a.FileID != "" {
+			p.paused[a.FileID] = true
+		}
+	}
+	for _, s := range append([]*Source{in.Primary}, thisLibrary(in.Secondaries, in.Catalog.LibraryID)...) {
+		if s == nil || !s.Online || !s.Writable || s.notThis != "" {
 			continue
 		}
 		for i := range s.Trash {

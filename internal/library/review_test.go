@@ -2,6 +2,7 @@ package library
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -31,6 +32,14 @@ func TestRule9NeverRestoresOverAFileOnThePrimary(t *testing.T) {
 				a.Source == "proton" && a.Op == OpTrash {
 				t.Errorf("settled=%v: %s over the person's file\n  %s", settled, a, dump(pl))
 			}
+		}
+		if !settled {
+			// It may be the track's own file being put back: rule 3 waits,
+			// and the copy on the Secondary is not imported.
+			if !hasAct(pl, 3, OpWait, "proton", "A/01.flac") || len(pl.Of(OpImport)) > 0 || len(pl.Catalog.Tracks) != 1 {
+				t.Errorf("unsettled: %s", dump(pl))
+			}
+			continue
 		}
 		if !hasAct(pl, 9, OpRestore, "proton", "A/01 (2).flac") {
 			t.Errorf("settled=%v: not restored next to it:\n  %s", settled, dump(pl))
@@ -110,20 +119,16 @@ func TestCopySourceFollowsAnotherSecondarysMoves(t *testing.T) {
 		"12 copy s1:A/01.flac<-proton:A/01.flac",
 		"18 copy s2:A/01 (2).flac<-s1:A/01 (2).flac",
 	}, fileOps...)
-	// A file another Secondary moves to its Trash is not a source.
-	c = catalog(track("T", "A/01.flac", "v1", "a"))
-	c2 := catalog(track("T", "A/01.flac", "v1", "a"))
-	_, _ = Delete(c2, "proton", []string{"T"}, t0, "Mac 1")
-	c.Deletions = c2.Deletions // T's old path was deleted; T is at B/01.flac now
-	c.Tracks["T"].Path = "B/01.flac"
-	pr = primaryOf() // gone from the Primary: rule 9 restores from s1's copy
-	s1 = secondaryOf("s1", PosixRules, 1, file("A/01.flac", "v1", "a"))
-	pl = MakePlan(input(c, pr, s1))
-	for _, a := range pl.Actions {
-		if a.From.Source == "s1" && a.From.Path == "A/01.flac" && a.Source != "proton" {
-			t.Errorf("copies from a file s1 moves to its Trash: %s\n  %s", a, dump(pl))
-		}
-	}
+	// A file another Secondary moves to its Trash is not a source: s1
+	// trashes its extra copy (rule 15), and s2 copies from the one s1
+	// keeps. The Primary's file is not Settled, so a Secondary is the
+	// source.
+	c = catalog(track("T", "B/01.flac", "v1", "a"))
+	pr = primaryOf(unsettled(file("B/01.flac", "v1", "a")))
+	s1 = secondaryOf("s1", PosixRules, 1, file("0/dup.flac", "v1", "a"), file("B/01.flac", "v1", "a"))
+	s2 = secondaryOf("s2", PosixRules, 2)
+	pl = MakePlan(input(c, pr, s1, s2))
+	expectActs(t, pl, []string{"15 trash s1:0/dup.flac", "12 copy s2:B/01.flac<-s1:B/01.flac"}, fileOps...)
 }
 
 // A file MediaLayer wrote to the Primary that failed the Check is never
@@ -303,5 +308,126 @@ func TestEndToEndUnmarkedFolderIsNotTheSecondary(t *testing.T) {
 	pl := w.one()
 	if len(w.files("ssd")) != 0 || pl.States["ssd"] != StateOffline {
 		t.Errorf("state %s files %v", pl.States["ssd"], w.files("ssd"))
+	}
+}
+
+// A file retagged on a Secondary at a Library Path, and a copy of the
+// Library file elsewhere on it: the copy moves to the path, the retag
+// goes to the Trash first, and both stay in the Trash folder.
+func TestRetagAndCopyElsewhereKeepsBothInTheTrash(t *testing.T) {
+	c := catalog(track("T", "A/01.flac", "v1", "a"))
+	ssd := secondaryOf("ssd", PosixRules, 1, file("A/01.flac", "retag", "a"), file("X/dup.flac", "v1", "a"))
+	pl := MakePlan(input(c, primaryOf(filesOf(c)...), ssd))
+	expectActs(t, pl, []string{"17 trash ssd:A/01.flac", "15 move ssd:X/dup.flac->A/01.flac"}, fileOps...)
+
+	w := newWorld(t, "ssd")
+	one := song("one", "One")
+	w.write("proton", "A/01.flac", one)
+	w.sync()
+	w.write("ssd", "A/01.flac", song("one", "One (retag)"))
+	w.write("ssd", "X/dup.flac", one)
+	w.one()
+	w.one()
+	expectFiles(t, w.files("ssd"), map[string]string{"A/01.flac": one})
+	if w.trash("ssd")["A/01.flac"] != song("one", "One (retag)") {
+		t.Errorf("trash %v", w.trash("ssd"))
+	}
+}
+
+// Rule 2: nothing is read from a folder that is not this Secondary: no
+// restore from it, no purge of its Trash, no copy of its Trash in the
+// Trash view.
+func TestNothingIsReadFromAFolderThatIsNotTheSecondary(t *testing.T) {
+	c := catalog(track("T", "A/01.flac", "v1", "a"))
+	other := secondaryOf("s1", PosixRules, 1, file("X/01.flac", "v1", "a"))
+	other.LibraryID = "OTHER"
+	other.Trash = []TrashFile{trashFile("Z/9.flac", "z", "z", t0.Add(-40*24*time.Hour))}
+	pl := MakePlan(input(c, primaryOf(), other))
+	expectActs(t, pl, nil, fileOps...)
+	if pl.Catalog.Tracks["T"].State != Missing {
+		t.Errorf("track %+v", pl.Catalog.Tracks["T"])
+	}
+	_, _ = Delete(c, "proton", []string{"T"}, t0, "Mac 1")
+	other.Trash = []TrashFile{trashFile("A/01.flac", "v1", "a", t0)}
+	if v := TrashView(true, c, []*Source{primaryOf(), other}, t0); len(v) != 0 {
+		t.Errorf("view %+v", v)
+	}
+}
+
+// A restore from the Primary's own Trash whose file is not the expected
+// one leaves it in the Trash.
+func TestWrongFileStaysInTheTrash(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	tp := TrashPath(t0, "x", "A/01.flac")
+	if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, tp)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, tp), []byte("other bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := fs.NewFs(ctx, dir)
+	pl := &Plan{Catalog: NewCatalog("LIB"), Actions: []Action{{Op: OpRestore, Source: "p", Path: "A/01.flac",
+		To: "A/01.flac", From: Loc{"p", tp}, Hashes: Hashes{MD5: "00000000000000000000000000000000"}}}}
+	_, err := Apply(ctx, Env{Fs: map[string]fs.Fs{"p": f}, Prober: fakeProber{}, Now: func() time.Time { return t0 }}, pl, "p")
+	if err == nil {
+		t.Fatal("no error")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, tp)); string(b) != "other bytes" {
+		t.Errorf("the Trash file is gone")
+	}
+}
+
+// No purge, and no Empty Trash, while a track is paused or must be read
+// first: its Trash copy may be the one the user restores.
+func TestNoPurgeWhilePausedOrUnread(t *testing.T) {
+	var tracks []*Track
+	var pf []File
+	for i := 0; i < 20; i++ {
+		p := fmt.Sprintf("A/%02d.flac", i)
+		tracks = append(tracks, track(fmt.Sprint("T", i), p, fmt.Sprint("v", i), fmt.Sprint("a", i)))
+		if i < 10 {
+			pf = append(pf, file(p, fmt.Sprint("w", i), fmt.Sprint("new", i)))
+		} else {
+			pf = append(pf, file(p, fmt.Sprint("v", i), fmt.Sprint("a", i)))
+		}
+	}
+	tracks = append(tracks, track("D", "Gone/x.flac", "d", "d"))
+	c := catalog(tracks...)
+	_, _ = Delete(c, "proton", []string{"D"}, t0.Add(-40*24*time.Hour), "Mac 1")
+	pr := primaryOf(pf...)
+	pr.Trash = []TrashFile{trashFile("A/00.flac", "v0", "a0", t0.Add(-31*24*time.Hour)),
+		trashFile("Gone/x.flac", "d", "d", t0.Add(-1*time.Hour))}
+	in := input(c, pr)
+	pl := MakePlan(in)
+	if len(pl.Of(OpPause)) == 0 {
+		t.Fatalf("no pause: %s", dump(pl))
+	}
+	expectActs(t, pl, nil, OpPurge)
+	if _, _, err := EmptyTrash(in, []int64{c.Deletions[0].ID}, true); err == nil {
+		t.Error("Empty Trash while tracks are paused")
+	}
+	// A track whose file must be read first.
+	c = catalog(track("T", "A/01.flac", "v1", "a"))
+	pr = primaryOf(File{Path: "A/01.flac", Size: 1, Settled: true})
+	pr.Trash = []TrashFile{trashFile("A/01.flac", "v1", "a", t0.Add(-31*24*time.Hour))}
+	pl = MakePlan(input(c, pr))
+	if len(pl.Of(OpNeedFacts)) == 0 {
+		t.Fatalf("no need-facts: %s", dump(pl))
+	}
+	expectActs(t, pl, nil, OpPurge)
+}
+
+// Two tracks with the same bytes gone from the Primary, one copy on a
+// Secondary: the Secondary moves that copy for one track, and copies
+// the other from the Primary, never from the path it moved away from.
+func TestOwnCopySourceAfterOwnMove(t *testing.T) {
+	c := catalog(track("A", "A/01.flac", "v1", "a"), track("B", "B/01.flac", "v1", "a"))
+	s1 := secondaryOf("s1", PosixRules, 1, file("X/old.flac", "v1", "a"))
+	pl := MakePlan(input(c, primaryOf(), s1))
+	for _, a := range pl.Actions {
+		if a.Source == "s1" && a.Op == OpCopy && a.From.Source == "s1" {
+			t.Errorf("copies from its own moved file: %s\n  %s", a, dump(pl))
+		}
 	}
 }

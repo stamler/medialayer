@@ -151,8 +151,12 @@ func (x *executor) do(ctx context.Context, a Action) error {
 			return fmt.Errorf("the copy at %s:%s: %w", a.From.Source, a.From.Path, err)
 		}
 		if a.Op == OpRestore && a.From.Source == a.Source && strings.HasPrefix(a.From.Path, ".medialayer/trash/") {
-			// From the Primary's own Trash: a move.
-			if err := x.place(ctx, f, a.To, a.Hashes, func(tmp string) error {
+			// From the Primary's own Trash: a move. The hash is checked
+			// before the move, so a wrong file stays in the Trash.
+			if err := sameAs(ctx, src, a.Hashes); err != nil {
+				return err
+			}
+			if err := x.place(ctx, f, a.To, Hashes{}, func(tmp string) error {
 				_, err := operations.Move(ctx, f, nil, tmp, src)
 				return err
 			}); err != nil {
@@ -255,8 +259,17 @@ func (x *executor) toTrash(ctx context.Context, f fs.Fs, p string) error {
 	if err != nil {
 		return err
 	}
-	_, err = operations.Move(ctx, f, nil, TrashPath(x.env.Now(), x.stamp, p), o)
-	return err
+	// Each file gets its own Trash folder, and nothing in a Trash is
+	// ever written over: a path trashed twice in one Sync keeps both.
+	for {
+		x.n++
+		dst := TrashPath(x.env.Now(), fmt.Sprintf("%s-%d", x.stamp, x.n), p)
+		if _, err := f.NewObject(ctx, dst); err == nil {
+			continue
+		}
+		_, err = operations.Move(ctx, f, nil, dst, o)
+		return err
+	}
 }
 
 // moves does the moves of one Source. A move whose destination is the
