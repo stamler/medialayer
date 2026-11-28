@@ -1,1030 +1,1741 @@
-# Library spec: sources, sync, the inventory helper and personal data
+# Library spec: Sources, Sync, the Host Helper and Personal Databases
 
-Status: draft for Dean's review, 2026-11-28. Nothing here is built.
+Status: draft for Dean's review, 2026-11-28. MediaLayer does not do
+any of this yet.
 
-This spec says how MediaLayer manages one library that is kept in
-several places. It covers:
+This spec tells how MediaLayer manages one Library that MediaLayer keeps
+in more than one place. This spec has these topics:
 
-- the sources of a library, and how MediaLayer keeps them the same;
-- who can change the library;
-- the inventory helper (`mlhost`);
-- the split of the old single database into a catalog, inventories and
-  personal databases.
+- the Sources of a Library, and how MediaLayer keeps the Sources the
+  same;
+- which Installations can change the Library;
+- the Host Helper (`mlhost`);
+- the three kinds of database that replace the single database that
+  MediaLayer uses today (`internal/index/index.go`): the Catalog, the
+  Inventories and the Personal Databases.
 
-Part 1 gives the principles and the terms. Part 2 gives the rules, in
-the order that MediaLayer applies them. Part 3 gives the details of how
-MediaLayer applies them. Part 4 gives the other rules (access, data,
-tags, references, the helper). Part 5 says what each database holds.
-Part 6 is the inventory helper. Part 7 gives scenarios and what
-MediaLayer does in each. Part 8 lists the open questions.
+This spec has eight parts:
 
-Where this spec and an older document do not agree, this spec is
-correct. The reasons for the decisions are in
-[library-data.md](library-data.md). The sync mechanics that do not
-change (the sync lock, snapshots, snapshot ids, the write order) are in
-[sync.md](sync.md).
+1. Part 1 gives the principles and the terms.
+2. Part 2 gives the 18 sync rules. MediaLayer applies the sync rules
+   in their order.
+3. Part 3 tells how MediaLayer does the steps in the rules.
+4. Part 4 gives the general rules R1 to R22. The general rules do not
+   have an order.
+5. Part 5 tells what each database holds.
+6. Part 6 tells what the Host Helper does.
+7. Part 7 gives scenarios, and tells what MediaLayer does in each
+   scenario.
+8. Part 8 gives the questions that are still open.
+
+In this spec, "rule 9" is a sync rule in Part 2, and "R9" is a general
+rule in Part 4.
+
+When this spec and an older document do not agree, this spec is
+correct. The document [library-data.md](library-data.md) gives the
+reasons for the decisions. The document [sync.md](sync.md) tells how
+the sync lock, the Snapshots and the write order work today. This spec
+does not change those mechanisms unless this spec says so.
 
 ## Part 1. Principles and terms
 
 ### Principles
 
 The principles are in order of priority. When two principles do not
-agree, the first one wins.
+agree, the principle with the lower number has priority.
 
-1. **Keep the data.** MediaLayer does not lose music or anything that a
-   person made. It removes a file only when a person asked for it, or
-   when the reason is completely clear. Before it removes or replaces a
-   file, it moves the old file to trash.
-2. **The Primary is the library.** One source is the Primary. The music
-   on the Primary is the library. Every other source is a copy of the
-   Primary. To keep a change, make it on the Primary.
+1. **Keep the data.** MediaLayer does not lose music. MediaLayer does
+   not lose anything that a person made. MediaLayer removes a file only
+   when a user tells MediaLayer to remove the file, or when a sync rule
+   in Part 2 tells MediaLayer to remove the file. Before MediaLayer
+   removes or replaces a file on a Source, MediaLayer moves the old file
+   to the Trash of that Source.
+2. **The Primary is the Library.** One Source is the Primary. The files
+   on the Primary are the Library. Each other Source is a copy of the
+   Primary. A person who wants to keep a change must make the change on
+   the Primary.
 3. **Storage access is the only access control.** MediaLayer has no
    user accounts. A person who can write to the Primary controls the
-   library. A person who can only read has every other feature, and
-   keeps their own data on their own device.
-4. **Every copy is complete.** After a sync, each source holds the
-   full library. A writer can make any complete source the Primary.
-5. **No surprises.** MediaLayer does the same thing each time in the
-   same situation. It tells the user about each change that it makes
-   without a request.
+   Library. A person who can only read the Library can use each
+   function that does not change the Library. That person keeps
+   playlists, ratings and play counts on the device of that person.
+4. **Each copy is complete.** After a Sync, each Source holds the full
+   Library. A Writer can make any Complete Secondary the Primary.
+5. **No surprises.** MediaLayer does the same thing each time that the
+   same event occurs. MediaLayer tells the user about each change that
+   MediaLayer makes without a request from the user.
 
-Principle 2 can surprise a user. For example, MediaLayer undoes a retag
-that a person made directly on a Secondary (S13). Principle 2 wins,
-and MediaLayer tells the user what it undid and where the old file is.
+Principle 2 can surprise a user. For example, when a person retags a
+file directly on a Secondary, MediaLayer replaces that file with the
+file from the Primary (scenario S13). Principle 2 has priority over
+principle 5. So MediaLayer replaces the file, and tells the user which
+file MediaLayer replaced and where the old file is.
 
 ### Terms
 
+This spec uses each term below with this meaning only.
+
 | Term | Meaning |
 |---|---|
-| **Source** | A folder on a storage service that holds a copy of the library. Examples: a Proton Drive folder, a Google Drive folder, a folder on an SMB share, a folder on an external disk. |
-| **Primary** | The one source that is the library. |
-| **Secondary** | A source of the library that is not the Primary. |
-| **Library** | The files on the Primary, and the catalog that describes them. |
-| **Library path** | The path of a current catalog entry. A path in the deletions log is not a library path. |
+| **User** | A person who uses an Installation. |
+| **Source** | A folder on a storage service or on a disk. A Source holds a copy of the Library. Examples: a Proton Drive folder, a Google Drive folder, a folder on an SMB share, a folder on an external disk. |
+| **Primary** | The one Source that `repo.json` names as the Primary. The files on the Primary are the Library. |
+| **Secondary** | A Source of the Library that is not the Primary. |
+| **Library** | The files on the Primary, and the Catalog that describes those files. |
+| **Library file** | A file that has an entry in the Catalog now. |
+| **Library id** | The id of one Library. `repo.json` holds the Library id. |
+| **Track** | The Catalog entry of one Audio File. |
+| **file id** | The id that the Catalog gives to one track. The file id does not change when the file moves or changes. |
+| **Library Path** | The Relative Path of a Library file on the Primary. Each Secondary holds the Library file at the same Relative Path ("The path model", below). A path in the Deletions Log is not a Library Path. |
+| **New Path** | A path on a Secondary that is not a Library Path. |
 | **Installation** | MediaLayer on one device. |
-| **Writer** | An installation that can write to the Primary. |
-| **Reader** | An installation that cannot write to the Primary. |
-| **Catalog** | The library's database. It describes each file on the Primary. |
-| **Snapshot** | One saved state of the catalog, with its own id. |
+| **Writer** | An Installation that can write to the Primary. In this spec, "the Writer asks" means that the Writer asks its user, and "the Writer selects" means that the user of the Writer selects. |
+| **Reader** | An Installation that cannot write to the Primary. |
+| **Complete** | A Secondary is Complete when its state is "synced". |
+| **Generation** | A number in `repo.json`. MediaLayer increases the Generation each time that a Writer replaces a lost Primary (R4). |
+| **Catalog** | The database of the Library. The Catalog describes each file on the Primary. |
+| **Snapshot** | One saved state of the Catalog. Each Snapshot has its own id. |
 | **Inventory** | A database of facts about the files in one folder. |
-| **Personal database** | The playlists, ratings and play counts of one installation. |
-| **Host helper** | `mlhost`. A program that runs on the computer that holds a folder, and writes the inventory of the folder. |
-| **File hash** | A SHA-256 hash of all the bytes of a file. Two files with the same file hash are the same file. MediaLayer also keeps each file's SHA-1 and MD5, because Proton lists SHA-1 and Google Drive lists MD5. |
-| **Audio hash** | A hash of the audio in a file, without its tags. A retag does not change the audio hash. |
-| **File history** | All the hashes that one library file had: the current ones and each set before a change. |
-| **Duplicates** | Two or more library files with the same audio hash. |
-| **Trash** | The folder `.medialayer/trash` in each source. |
-| **Deletions log** | The list in the catalog of each file that a writer deleted in MediaLayer. |
-| **Sync** | A job that a writer does. It updates the catalog from the Primary, and makes each Secondary the same as the Primary. |
-| **Missing track** | A catalog entry whose file is not on any source. |
-| **Settled** | A file is settled when two listings, 2 minutes or more apart, show the same size and time. |
+| **Personal Database** | A database on one Installation. The Personal Database holds the playlists, ratings and play counts of that Installation. |
+| **Host Helper** | The program `mlhost`. The Host Helper runs on the computer that holds a folder, and writes the Inventory of that folder. |
+| **Prime** | To prime a folder is to write the Inventory of the folder before the folder is a Source. |
+| **Hash Pass** | The background job that reads each Library file on the Primary, and makes its File Hash and its Audio Hash (sync.md, "Tag edits and audio hashes"). |
+| **File Hash** | A SHA-256 hash of all the bytes of a file. Two files with the same File Hash have the same bytes. MediaLayer also keeps the SHA-1 and the MD5 of each file, because the Proton Drive service lists SHA-1 and the Google Drive service lists MD5. |
+| **Audio Hash** | A hash of the audio in a file, without the tags. A retag does not change the Audio Hash. |
+| **File History** | All the File Hashes that one Library file had: the current File Hash and each older File Hash. |
+| **Duplicates** | Two or more Library files with the same Audio Hash. |
+| **Audio File** | A FLAC, ALAC, MP3 or AAC file that MediaLayer can read. MediaLayer must also be able to decode a FLAC file or an ALAC file. |
+| **Companion File** | An image file, a `.cue` file, a `.log` file or a `.txt` file in a folder that holds Audio Files. |
+| **Trash** | The folder `.medialayer/trash` in a Source. Each Source has its own Trash. |
+| **Deletions Log** | A list in the Catalog. The list has each file that a Writer deleted in MediaLayer. |
+| **Deleted File** | A file whose File Hash is in the File History of an entry in the Deletions Log. |
+| **Sync** | A job that a Writer does. In a Sync, the Writer updates the Catalog from the Primary, and makes each Secondary the same as the Primary. |
+| **Missing Track** | A track whose file is gone from the Primary, and that MediaLayer could not restore. |
+| **Settled** | A file is Settled when two listings, 2 minutes or more apart, show the same size and the same modification time for the file. |
+| **Relative Path** | The path of a file from the top folder of its Source. For example, the file `/Volumes/SSD/Music/Blue/01 Song.flac` on the Source `/Volumes/SSD/Music` has the Relative Path `Blue/01 Song.flac`. Each path in this spec is a Relative Path. |
 
-## Part 2. The rules
+### The path model
 
-MediaLayer applies these rules in order. For each file, the first rule
-that matches decides what happens, and MediaLayer does not look at the
-rules after it. The order is part of the rule: it is what makes the
-outcome right. Part 3 says how MediaLayer does each step.
+The sync rules in Part 2 depend on these seven statements. These
+statements are true for each Library.
 
-### Always
+1. **Each Secondary mirrors the Primary.** After a Sync, each Complete
+   Secondary has a copy of each Library file at the Library Path of that
+   Library file. The Library Path is the Relative Path of the Library
+   file on the Primary. A Secondary has no layout of its own.
+2. **MediaLayer does not make paths from tags.** MediaLayer does not
+   rename a file because of its tags. The path of a Library file changes
+   only in two ways: a person moves or renames that file on the
+   Primary, or the user of a Writer moves or renames that file in
+   MediaLayer.
+3. **An import keeps the Relative Path.** When MediaLayer imports a file
+   from a Secondary, MediaLayer copies the file to the same Relative
+   Path on the Primary. There are two exceptions. When the Primary
+   already has a file at that path, MediaLayer adds a suffix to the name
+   (Part 3, "How MediaLayer copies, imports and restores"). When the
+   Primary cannot hold that path, statement 7 applies.
+4. **A copy of a Library file at a different path is not a new file.**
+   Sometimes a file on a Secondary has a File Hash from the File History
+   of a Library file, and is not at the Library Path of that Library
+   file. MediaLayer does not import that file. MediaLayer moves that
+   file to the Library Path of the Library file, or moves that file to
+   the Trash of the Secondary (rule 15). To keep the same file at two
+   paths, the user of a Writer must put the file at the two paths on the
+   Primary (scenario S52).
+5. **A change of layout on a Secondary does not stay.** When a person
+   moves or renames a file on a Secondary, MediaLayer moves the file
+   back to its Library Path (rule 15). To change the layout, the person
+   must change the layout on the Primary.
+6. **MediaLayer compares paths in Unicode NFC form.** Two names that are
+   different only in Unicode normalization are the same path. Example:
+   `Café` with one character `é`, and `Café` with `e` and a separate
+   accent. MediaLayer does not rename a file only to change its
+   normalization. When MediaLayer writes a file, MediaLayer writes the
+   name exactly as the Library Path has the name. Sometimes one folder
+   on a Secondary has two files whose names are different only in
+   normalization. Then the file whose name has exactly the same bytes as
+   the Library Path is at the Library Path. The other file is at a New
+   Path. If no name has exactly the same bytes, MediaLayer shows the
+   Secondary as "incomplete". Then MediaLayer asks the user to rename or
+   remove one of the two files.
+7. **Case of letters and names that a Source cannot hold.**
+   - On the Primary, two names that are different only in the case of
+     letters are different names. So a rename of `blue` to `Blue` on the
+     Primary is a move (rule 8).
+   - On a Secondary that ignores case, a file whose path is different
+     only in case from a Library Path is at that Library Path.
+     MediaLayer renames the file to the exact case of the Library Path
+     (rule 13). This rename is a move, and no data goes over the
+     network.
+   - On a Secondary that does not ignore case, a file whose path is
+     different only in case from a Library Path is at a New Path.
+   - Sometimes a Secondary cannot hold a Library Path. Examples: the
+     name is too long for the Secondary; the name has a character that
+     the Secondary refuses, for example `:` on an SMB share; or the
+     Primary has `Track.flac` and `track.flac` and the Secondary ignores
+     case. MediaLayer does not write the file to that Secondary with a
+     different name. MediaLayer shows the Secondary as "incomplete",
+     lists the Library Paths that the Secondary cannot hold, and asks
+     the user to rename the files on the Primary.
+   - Sometimes the Primary cannot hold the Relative Path of a file that
+     MediaLayer imports. Then MediaLayer changes each character that the
+     Primary refuses to `_`, and shortens a name that is too long.
+     MediaLayer imports the file at that path, and tells the user the two
+     paths. Then the file on the Secondary is a copy of a Library file,
+     at a different path. So MediaLayer moves that file to the new
+     Library Path (rule 15).
 
-These rules come first, for every sync and every file.
+MediaLayer cannot confirm that a Secondary in the state "incomplete"
+holds the full Library at the Library Paths. So a Writer cannot make
+that Secondary the Primary (R3).
 
-1. **If the Primary looks wrong, stop.** The Primary cannot be listed,
-   its listing stops early, it shows far fewer files than the catalog,
-   or its `.medialayer` is missing or for another library. MediaLayer
-   changes nothing, and shows the problem.
-2. **If a Secondary is missing, it is offline.** MediaLayer skips it. It
-   never fills another folder or disk with the same name.
-3. **If a file is still changing, wait.** MediaLayer uses a file only
-   when it is settled.
-4. **Before a file is removed or replaced, move it to trash.** It stays
-   there 30 days. This is true on the Primary and on each Secondary.
-5. **Only a writer changes the library.** A reader writes nothing to any
-   source. One writer works at a time.
-6. **Only a delete in MediaLayer deletes music.** No other event deletes
-   a track from the library.
+Because of statement 1, a Writer can make any Complete Secondary the
+Primary without a change to any path.
 
-### Files on the Primary
+## Part 2. The sync rules
 
-The Primary decides what the library is. MediaLayer applies these rules
-to the Primary first, and then makes each Secondary match.
+MediaLayer applies the 18 sync rules in this way:
 
-7. **A file deleted in MediaLayer:** remove it from each Secondary.
-8. **A file that moved on the Primary:** move it on each Secondary.
-   The track keeps its id.
-9. **A file that is gone from the Primary:** copy it back from a
-   Secondary or a trash. If no copy exists, keep the track as missing.
-10. **A file on the Primary that is damaged:** replace it with the good
-    copy from a Secondary. If no Secondary has one, leave it and mark it
-    damaged.
-11. **A file that changed on the Primary:** copy it to each Secondary.
-    If the audio of many files changed outside MediaLayer, pause and ask
-    first.
-12. **Every other file on the Primary:** if it is new, add it to the
-    library. Copy it to each Secondary that does not have it.
+- Rules 1 to 6 always apply, to each Sync and to each file.
+- For each Library file, each entry in the Deletions Log, and each
+  other file on the Primary, MediaLayer uses the first rule of rules 7
+  to 12 that matches. MediaLayer does not look at the rules after
+  that rule.
+- For each file on a Secondary, MediaLayer uses the first rule of rules
+  13 to 18 that matches. MediaLayer does not look at the rules after
+  that rule.
 
-### Files on a Secondary
+The order of the rules is part of the rules. Part 3 tells how MediaLayer
+does each step.
 
-13. **The same file as the Primary has at that path:** do nothing.
-14. **A file at the path of a missing track:** keep it. Restore it to
-    the Primary if it is the track's file. Otherwise offer it to the
-    writer.
-15. **A copy of a library file, at another path or in an older
-    version:** move it to its library path if that path is empty, and
-    update it. Otherwise move it to trash.
-16. **A copy of a deleted file:** move it to trash.
-17. **A different file at a library path:** if it is a different
-    recording, import it under a new name first. Then replace it with
-    the Primary's file.
-18. **A file at a new path:** import it to the Primary, then copy it to
-    each other Secondary. Leave it, and list it as "not imported",
-    when it is not a file that MediaLayer can import, when it has the
-    audio of a deleted track that no library file has, or when imports
-    are off for that Secondary. When a library file has the same audio,
-    the import is a duplicate of that track. Pause and ask when one Secondary has more than 100 files
-    to import in a day.
+### Rules for each Sync and each file
 
-### Why the order matters
+1. **The Primary looks wrong: stop.** MediaLayer stops the Sync in each
+   of these cases:
+   - MediaLayer cannot list the Primary.
+   - The listing of the Primary stops before the end.
+   - The listing of the Primary has far fewer files than the Catalog
+     (Part 8, question 2).
+   - The Primary has no `.medialayer` folder, or the `.medialayer`
+     folder has a different Library id.
 
-- Rule 1 comes before all others, so a broken listing of the Primary
-  can never look like thousands of deleted files.
-- Rule 7 comes before rules 8 and 9, so a file deleted in MediaLayer is
-  never copied back.
-- Rule 8 comes before rule 9, so a moved file is not seen as lost and
-  copied back to its old path.
-- Rule 10 comes before rule 11, so damage on the Primary is not copied
-  to the Secondaries.
-- Rule 13 comes before rules 15 and 16, so the file that a writer kept
-  is never removed when an identical file is deleted.
-- Rule 14 comes before rule 17, so the only other copy of a missing
-  track is never replaced.
-- Rules 15 and 16 come before rule 18, so an old copy or a deleted file
-  on a Secondary is never imported again.
+   MediaLayer changes nothing, and shows the problem to the user (Part
+   3, "When the Primary looks wrong").
+2. **A Secondary is missing: mark the Secondary offline.** If
+   MediaLayer cannot find a Secondary, MediaLayer shows that Secondary
+   as offline and skips that Secondary. MediaLayer never copies files to
+   a different folder or disk that has the same name as that Secondary.
+3. **A file is not Settled: wait.** MediaLayer does nothing with a file
+   until the file is Settled.
+4. **Trash first.** Before MediaLayer removes or replaces a file on a
+   Source, MediaLayer moves that file to the Trash of that Source.
+   MediaLayer keeps each file in the Trash for 30 days.
+5. **Only a Writer changes the Library.** A Reader does not write to any
+   Source. Only one Writer changes the Library at a time.
+6. **Only a delete in MediaLayer removes a track.** MediaLayer removes a
+   track from the Library only when a user deletes that track in
+   MediaLayer on a Writer.
 
-## Part 3. How MediaLayer applies the rules
+### Rules for files on the Primary
 
-This part gives the details behind the rules. The rules in Part 2 stay
-the same if these details change.
+The Primary tells MediaLayer what the Library is. MediaLayer applies
+rules 7 to 12 to the Primary first. Then MediaLayer applies rules 13 to
+18 to make each Secondary the same as the Primary.
 
-### Kinds of file
+7. **A Writer deleted the file in MediaLayer, and the file is not on the
+   Primary now:** On each Secondary, MediaLayer looks at the file at
+   the path that the Writer deleted. If the File Hash of that file is in
+   the File History of the entry in the Deletions Log, MediaLayer moves
+   that file to the Trash of that Secondary. MediaLayer does not look at
+   other paths in this rule.
+8. **The file has a new path on the Primary:** MediaLayer moves the copy
+   on each Secondary to the new path. The track keeps its file id.
+9. **The file is gone from the Primary:** MediaLayer copies the file
+   back to the Primary from a Secondary or from a Trash. If no Secondary
+   and no Trash has a copy, MediaLayer marks the track as a Missing
+   Track.
+10. **The file on the Primary is damaged:** MediaLayer replaces the
+    damaged file with a good copy from a Secondary. A good copy decodes,
+    and its File Hash is in the File History of the file. If no
+    Secondary has a good copy, MediaLayer keeps the damaged file and
+    marks the track as damaged. If too many files became damaged in 24
+    hours, MediaLayer first asks the user (Part 3, "When MediaLayer
+    pauses").
+11. **The file changed on the Primary:** MediaLayer copies the changed
+    file to each Secondary. If the audio of too many files changed
+    outside MediaLayer in 24 hours, MediaLayer does not copy these files
+    until the user decides (Part 3, "When MediaLayer pauses").
+12. **Any other file on the Primary:** If the Catalog does not have the
+    file, MediaLayer adds the file to the Catalog. MediaLayer copies the
+    file to each Secondary that does not have the file at the Library
+    Path of the file.
 
-- An **audio file** is a FLAC, ALAC, MP3 or AAC file that MediaLayer can
-  read. A FLAC or ALAC file must also decode.
-- A **companion file** is an image, `.cue`, `.log` or `.txt` file in a
-  folder that has audio files.
-- MediaLayer imports only audio files and companion files (rule 18).
-- MediaLayer ignores each folder whose name starts with `.medialayer` at
-  the top of a source, and operating-system files such as `.DS_Store`.
+### Rules for files on a Secondary
 
-### Settled files (rule 3)
+13. **The file is the same as the Library file at the same path:**
+    MediaLayer does nothing. One exception: on a Secondary that ignores
+    case, when the path is different from the Library Path only in the
+    case of letters, MediaLayer renames the file to the
+    exact case of the Library Path (Part 1, "The path model",
+    statement 7).
+14. **The file is at the path of a Missing Track:** MediaLayer keeps the
+    file. If the File Hash of the file is in the File History of the
+    Missing Track, MediaLayer copies the file back to the Primary. If
+    the File Hash is not in that File History, MediaLayer shows the file
+    to the user as a possible restore.
+15. **The File Hash of the file is in the File History of a Library
+    file:** The file is a copy of that Library file, at a different path
+    or in an older version.
+    - If the Secondary does not have that Library file at the Library
+      Path of that Library file, MediaLayer moves the copy to that
+      Library Path. If the copy is an older version, MediaLayer then
+      replaces the copy with the current Library file.
+    - If the Secondary already has that Library file at that Library
+      Path, MediaLayer moves the copy to the Trash of the Secondary.
+    - When more than one Library file has that File Hash, MediaLayer
+      uses the first of these Library files, in path order, that the
+      Secondary does not have at its Library Path.
+16. **The file is a Deleted File:** MediaLayer moves the file to the
+    Trash of the Secondary.
+17. **The file is at a Library Path, and is not the same as the Library
+    file at that path:** If the file is a different recording,
+    MediaLayer first imports the file to the Primary with a suffix in
+    the name. In each case, MediaLayer then replaces the file on the
+    Secondary with the Library file.
+18. **The file is at a New Path:** MediaLayer imports the file to the
+    Primary at the same Relative Path. Then MediaLayer copies the file
+    to each other Secondary. When a Library file has the same Audio Hash,
+    the imported file and that Library file are Duplicates.
+    MediaLayer does not import the file in these three cases:
+    - The file is not an Audio File or a Companion File.
+    - An entry in the Deletions Log has the Audio Hash of the file, and
+      no Library file has that Audio Hash.
+    - Imports are off for that Secondary (Part 8, question 1).
 
-A file is settled when two listings, 2 minutes or more apart, show the
-same size and time.
+    In these three cases, MediaLayer keeps the file on the Secondary and
+    shows the file as "not imported". After the first Sync of a
+    Secondary, when that Secondary has more than 100 files to import in
+    one day, MediaLayer stops the imports from that Secondary and asks
+    the user.
 
-### Recognising a file
+### Why the order is important
 
-- **The same file** has the same file hash.
-- **File history.** Each time the Primary's file at a library path
-  changes, MediaLayer keeps the old hashes in that file's history. So a
-  file on a Secondary with an older hash is a known old copy (rule 15),
-  even after several changes and a move.
-- **A deleted file** is a file whose hash is in the history of an entry
-  in the deletions log (rules 7 and 16).
-- **A move** (rule 8) is one of these: the file's current hash is at a
-  new path on the Primary; or exactly one file is gone and exactly one
-  new file has its audio hash (a move and a retag).
-- **Damage** (rule 10) is a FLAC or ALAC file that changed and does not
-  decode now.
-- **A different recording** (rule 17) is an audio file whose audio no
-  library file has, and no deleted file had.
+- Rule 1 is before all other rules. So a bad listing of the Primary
+  never looks like thousands of files that are gone from the Primary.
+- Rule 7 is before rules 8 and 9. So MediaLayer never copies back a file
+  that a Writer deleted.
+- Rule 8 is before rule 9. So MediaLayer does not treat a moved file as
+  a lost file, and does not copy the moved file back to its old path.
+- Rule 10 is before rule 11. So MediaLayer does not copy damage from
+  the Primary to the Secondaries.
+- Rule 13 is before rules 15 and 16. So when a Writer deletes one of
+  two identical files, MediaLayer never removes the file that the
+  Writer kept.
+- Rule 14 is before rule 17. So MediaLayer never replaces the only
+  file that has the audio of a Missing Track.
+- Rules 15 and 16 are before rule 18. So MediaLayer never imports an
+  old copy or a Deleted File again.
+
+## Part 3. How MediaLayer applies the sync rules
+
+This part gives the details of the steps in Part 2. A change to these
+details does not change the sync rules in Part 2.
+
+### Files that MediaLayer ignores
+
+MediaLayer ignores each top-level folder of a Source, if the name of the
+folder starts with `.medialayer`. MediaLayer also ignores
+operating-system files, for example `.DS_Store`.
+
+### How MediaLayer recognises a file
+
+- **The same file.** Two files are the same when the two files have the
+  same File Hash.
+- **File History.** Each time that the file at a Library Path on the
+  Primary changes, MediaLayer adds the older File Hash to the File
+  History of that Library file. So MediaLayer can recognise an old copy
+  on a Secondary (rule 15), even after many changes and a move.
+- **A Deleted File** (rules 7 and 16). A file is a Deleted File when its
+  File Hash is in the File History of an entry in the Deletions Log.
+- **A move** (rule 8). A file moved in two cases:
+  - The file is gone from its path on the Primary, and a file with the
+    File Hash that the Catalog has for the file is now at a different
+    path on the Primary.
+  - Exactly one file with a given Audio Hash is gone from the Primary,
+    and exactly one new file on the Primary has that Audio Hash. This
+    second case is a move and a retag together.
+- **Damage** (rule 10). A FLAC file or an ALAC file is damaged when the
+  file changed and MediaLayer cannot decode the file now.
+- **A different recording** (rule 17). An Audio File is a different
+  recording when no Library file has its Audio Hash, and no entry in the
+  Deletions Log has its Audio Hash.
 - **Fresh facts.** MediaLayer removes or replaces a file only because of
-  the source's own listing, or a hash made after the file last changed,
-  by MediaLayer or by a fresh helper scan. An empty or unknown hash
-  means "read the file".
+  one of two kinds of fact:
+  - the listing of the Source that MediaLayer made in this Sync;
+  - a hash that MediaLayer or the Host Helper made after the last change
+    of the file (R20).
 
-### Matching names
+  When a hash is empty or unknown, MediaLayer reads the file.
 
-MediaLayer compares paths in Unicode NFC form. On a source that ignores
-case, it also ignores case. When a Secondary has two files whose names
-differ only by case, and the Primary ignores case, the file whose name
-matches the library path exactly is at the library path. The other file
-is at a new path, and gets a suffix if it is imported.
+### How MediaLayer compares names
 
-When the Primary has two paths that a Secondary cannot hold at the same
-time (for example, `Track.flac` and `track.flac` on a case-sensitive
-Primary, with a Secondary that ignores case), MediaLayer asks the writer
-to rename one on the Primary. Until then, the Secondary shows
-"incomplete".
+Part 1, "The path model", tells how MediaLayer compares paths, and what
+MediaLayer does when a Source cannot hold a path.
 
-### Copying, importing and restoring
+### How MediaLayer copies, imports and restores
 
-- **To copy** a file to a Secondary (rules 11, 12, 18), MediaLayer
-  writes it under a temporary name and renames it when it is complete.
-- **To import** a file (rules 17, 18), MediaLayer copies it to the
-  Primary at the same path (or with a suffix such as `Track (2).flac`),
-  adds it to the catalog, and copies it to each other Secondary.
-- **To restore** a file (rules 9, 10, 14), MediaLayer copies it to the
-  Primary from the fastest source, with the same file id. When the copy
-  is an older version, MediaLayer says so.
-- **Check.** After MediaLayer copies a file to the Primary, the hash
-  pass reads it back and checks its hash. Until it passes, MediaLayer
-  does not use it to replace a different file on a Secondary.
+- **Copy.** To copy a file to a Secondary (rules 11, 12, 15, 17 and
+  18),
+  MediaLayer writes the file with a temporary name. When the copy is
+  complete, MediaLayer gives the file the name in its Library Path.
+  Before MediaLayer copies a Library file to a Secondary, MediaLayer
+  looks on that Secondary for a file with the same File Hash that is
+  not at the Library Path of a Library file with that File Hash. If
+  MediaLayer finds such a file, MediaLayer moves that file to the
+  Library Path (rule 15) and copies nothing.
+- **Import.** To import a file from a Secondary (rules 17 and 18),
+  MediaLayer copies the file to the Primary at the same Relative Path.
+  If the Primary already has that path, MediaLayer adds a suffix to the
+  name of the imported file on the Primary, for example
+  `Track (2).flac`. Then MediaLayer adds the file to the Catalog, and
+  copies the file to each other Secondary.
+- **Restore.** To restore a file (rules 9, 10 and 14), MediaLayer copies
+  the file to the Primary from the fastest Secondary or Trash that has
+  the file. The track keeps its file id. When the copy is an older
+  version of the file, MediaLayer tells the user.
+- **Check.** After MediaLayer copies a file to the Primary, MediaLayer
+  reads the file back from the Primary. MediaLayer compares the File
+  Hash of that file with the File Hash of the file that MediaLayer
+  copied. MediaLayer does this check in the Hash Pass. Until the file
+  passes the check, MediaLayer does not use the file to replace a
+  different file on a Secondary.
 
-### Pauses
+### When the Primary looks wrong (rule 1)
 
-- **The first sync of a new Secondary.** MediaLayer shows what each rule
-  will do (counts and size), and the writer starts the sync or cancels.
-- **Changes on the Primary (rule 11).** When more than 30 files (or 5%
-  of the library, if that is smaller) change their audio outside
-  MediaLayer in 24 hours, or become damaged, MediaLayer pauses before it
-  changes the Secondaries. The writer chooses "Accept the changes" or
-  "Restore the old files". Changes made in MediaLayer and retags do not
-  count. Other files continue to sync.
-- **Imports (rule 18).** After the first sync, when one Secondary has
-  more than 100 files to import in one day (rules 17 and 18 together),
-  MediaLayer pauses that Secondary's imports and asks.
+MediaLayer shows the problem, and shows the action "Restore the Library
+to the Primary" for each Complete Secondary. MediaLayer starts the
+restore only when the user selects that action. Then MediaLayer copies
+each Library file from the Secondary that the user selected to the
+Primary. MediaLayer also copies the newest Snapshot to the `.medialayer`
+folder of the Primary. For the case of far fewer files, MediaLayer also
+shows the action "This is correct, continue" (Part 8, question 2).
 
-### Files listed as "not imported"
+### Adding a Source
 
-A writer can act on each one: Import, or Move to trash.
+- **A folder inside a Source.** MediaLayer refuses to add a folder that
+  is inside a Source, or that holds a Source. Today, sync.md, "Checks
+  before anything is written", makes this check for the Primary only.
+- **A folder of a different Library.** Sometimes the folder that the
+  user adds has a
+  `.medialayer` folder with a different Library id. Then MediaLayer
+  tells the user. If a Writer did a Sync of that different Library in
+  the last 30 days, MediaLayer also tells the user that another Writer
+  can still use that different Library. If the user continues,
+  MediaLayer renames the `.medialayer` folder to
+  `.medialayer-old-<library id>`. MediaLayer never deletes that renamed
+  folder. MediaLayer does not import the Catalog or the shared playlists
+  of the different Library.
+- **The first Sync of a new Secondary.** Before the first Sync,
+  MediaLayer shows what each sync rule will do to the new Secondary:
+  the number of files, and the size of the data to copy. The user starts
+  the Sync or cancels the Sync.
 
-### Missing tracks (rules 9 and 14)
+### When MediaLayer pauses
 
-MediaLayer keeps the entry of a missing track, with its file id, and
-never removes it because of time. When any source or trash has a file
-whose hash is in the track's history, MediaLayer restores it. Until
-then, a writer can:
-- **Relink** the entry to another library file. The catalog records
-  that the old file id now means the other file, so each personal
-  database follows it.
-- **Delete** the entry. This writes the deletions log.
+- **The first Sync of a new Secondary.** See "Adding a Source".
+- **Many changes on the Primary (rules 10 and 11).** Sometimes the
+  audio of many files on the Primary changes outside MediaLayer, or
+  many files on the Primary become damaged. When more than 30 files
+  change or become damaged in this way in 24 hours, MediaLayer does not
+  copy these files to the Secondaries, and does not replace these
+  files, until the user selects an action. When the Library has fewer
+  than 600 files, the limit is 5% of the files. MediaLayer shows the
+  files, and the user selects one of two actions:
+  - **Accept the changes.** MediaLayer copies the changed files to the
+    Secondaries.
+  - **Restore the old files.** MediaLayer copies the old files from a
+    Secondary back to the Primary, and moves the changed files to the
+    Trash of the Primary.
 
-When another library file has the same audio hash, MediaLayer offers to
-relink the missing entry to it. It always asks first.
+  MediaLayer does not count changes that a Writer made in MediaLayer.
+  MediaLayer does not count retags. During the pause, MediaLayer
+  continues to sync the files that did not change.
+- **Many imports (rules 17 and 18).** After the first Sync of a
+  Secondary, sometimes that Secondary has more than 100 files to import
+  in one day. Then MediaLayer stops the imports from that Secondary, and
+  asks the user whether to continue the imports.
 
-### Trash (rule 4)
+### Files that are "not imported"
 
-After 30 days, MediaLayer deletes a file from trash. This is the only
-time that MediaLayer deletes a file permanently. It does not delete a
-file from trash when the device clock does not agree with the source's
-own time, or when the file's hash is in the history of a missing track.
+For each file that MediaLayer shows as "not imported", the user of a
+Writer can select "Import" or "Move to Trash".
 
-### One writer at a time (rule 5)
+### Missing Tracks (rules 9 and 14)
 
-A writer holds the sync lock (sync.md) while it changes the library.
-Before each change, it takes the newest snapshot from the Primary. A
-reader opens each source through a wrapper that refuses every write,
-also when the storage service allows the write.
+MediaLayer keeps the Catalog entry of a Missing Track, with its file
+id. MediaLayer does not remove the entry because the entry is old. When
+a Secondary or a Trash has a file whose File Hash is in the File History
+of the Missing Track, MediaLayer restores the file. Until that occurs,
+the user of a Writer can do one of two things:
 
-## Part 4. Other rules
+- **Relink.** The user connects the entry to a different Library file.
+  MediaLayer records in the Catalog that the old file id now identifies
+  the other Library file. So each Personal Database finds the other
+  Library file.
+- **Delete.** The user deletes the entry. MediaLayer adds the entry to
+  the Deletions Log.
 
-These rules do not depend on order.
+When a different Library file has the same Audio Hash as the Missing
+Track, MediaLayer tells the user, and offers to relink the entry to
+that Library file. MediaLayer always asks before MediaLayer relinks an
+entry.
+
+### The Deletions Log and Undo Delete (rules 7 and 16)
+
+When the user of a Writer deletes a track in MediaLayer, MediaLayer
+moves the file on the Primary to the Trash of the Primary. MediaLayer
+adds the path, the file id, the File History and the Audio Hash of the
+track to the Deletions Log.
+
+MediaLayer does not remove an entry from the Deletions Log because the
+entry is old. MediaLayer removes an entry only in two cases:
+
+- The user selects "Undo Delete" for the entry. MediaLayer copies the
+  file from a Trash back to the Primary, with the same file id.
+- A person puts a file with a File Hash from that entry on the Primary
+  again. MediaLayer adds the file to the Catalog as a new Library file
+  (rule 12).
+
+### The Trash (rule 4)
+
+After 30 days, MediaLayer deletes a file from the Trash permanently.
+MediaLayer deletes a file permanently only in this case. MediaLayer
+does not delete a file from the Trash in two cases:
+
+- The clock of the device of the Writer does not agree with the clock of
+  the storage service of the Source.
+- The File Hash of the file is in the File History of a Missing Track.
+
+### One Writer at a time (rule 5)
+
+A Writer holds the sync lock (sync.md) while the Writer changes the
+Library. Before each change, the Writer gets the newest Snapshot from
+the Primary. Sometimes the newest Snapshot shows that a track changed
+after the Writer read the track. Then the Writer shows the two versions
+to the user, and asks the user which version to keep.
+
+A Reader opens each Source through a layer that refuses each write. The
+layer refuses each write even when the storage service lets the Reader
+write.
+
+## Part 4. General rules
+
+The general rules R1 to R22 do not have an order.
 
 ### Sources and the Primary
 
-**R1. The first source is the Primary.** When a writer makes a new
-library, the first source that it adds becomes the Primary. MediaLayer
-does not move or remove anything in it. Each later source becomes a
-Secondary.
+**R1. The first Source is the Primary.** When a Writer makes a new
+Library, the first Source that the Writer adds becomes the Primary.
+When MediaLayer makes that Source the Primary, MediaLayer does not move,
+rename or remove any file on that Source. Each
+Source that the Writer adds after that becomes a Secondary.
 
-**R2. Write each change to the Primary first.** A tag edit, an import,
-a restore or a delete starts on the Primary. Then the sync makes the
-Secondaries match.
+**R2. Each change starts on the Primary.** A Writer makes each tag edit,
+import, restore and delete on the Primary first. Then the Sync makes
+each Secondary the same as the Primary.
 
-**R3. Make Primary.** A writer can make a complete Secondary the
-Primary (sync.md, "Promoting a Secondary"). The old Primary becomes a
-Secondary. Its first sync as a Secondary pauses before any removal or
-replacement, as today.
-- MediaLayer refuses when the Secondary is incomplete.
-- When the Secondary has files listed as "not imported", MediaLayer
-  shows them first. The writer imports each group or moves it to trash.
-  Files that stay would become library files on the new Primary.
-- MediaLayer warns before it continues in two cases: other people can
-  write to the new Primary (for example, a shared folder), or another
-  writer has no sign-in for it. That writer becomes a reader of the
-  library until it signs in.
-- The switch succeeds only when the old Primary takes the new
-  `repo.json`. If it cannot, MediaLayer undoes the switch, and the old
-  Primary stays the Primary. This differs from sync.md step 12 today,
-  which continues. Other writers follow a switch when they read the old
-  Primary's `repo.json`.
+**R3. "Make Primary".** A Writer can make a Complete Secondary the
+Primary (sync.md, "Promoting a secondary"). Then the old Primary becomes
+a Secondary. In the first Sync of the old Primary as a Secondary,
+MediaLayer pauses before MediaLayer removes or replaces a file, as
+MediaLayer does today.
+- MediaLayer refuses to make a Secondary the Primary when that
+  Secondary is not Complete.
+- When the Secondary has files that are "not imported", MediaLayer
+  shows these files first. For each file, the Writer selects
+  "Import" or "Move to Trash". When the Writer selects "Import", the
+  files become Library files on the new Primary.
+- MediaLayer warns the Writer in two cases. In the first case, other
+  people can write to the new Primary, for example in a shared folder.
+  In the second case, a different Writer has no sign-in for the new
+  Primary. That different Writer becomes a Reader until that Writer
+  signs in to the new Primary.
+- MediaLayer completes the change only when the old Primary accepts the
+  new `repo.json`. If the old Primary does not accept the new
+  `repo.json`, MediaLayer cancels the change, and the old Primary stays
+  the Primary. Today, step 12 in sync.md logs the error and continues.
+  This spec replaces that behaviour. Each other Writer finds the change
+  when that Writer reads the `repo.json` of the old Primary.
 
-**R4. Replace a lost Primary.** When the Primary is lost (the account
-is closed, the disk failed), a writer can choose "Replace the lost
-Primary" and pick a complete Secondary. MediaLayer raises the
-generation and writes the new `repo.json` to each source that it can
-reach. Another writer that finds a newer generation on a Secondary, and
-cannot reach the old Primary, asks its user before it follows. If the
-old Primary comes back, MediaLayer handles it as a Secondary whose
-first sync pauses before any removal or replacement.
+**R4. Replace a lost Primary.** Sometimes no Writer can reach the
+Primary again, for example when the storage service closes the account
+or a disk fails. Then the Writer can select "Replace the lost Primary"
+and select a Complete Secondary. MediaLayer makes that Secondary the
+Primary. MediaLayer increases the Generation. MediaLayer writes the new
+`repo.json` to each Source that MediaLayer can reach. Sometimes another
+Writer finds the newer Generation on a Secondary, and cannot reach the
+old Primary. That
+Writer asks its user before that Writer uses the new Primary. If the
+old Primary comes back, MediaLayer makes the old Primary a Secondary.
+In the first Sync of the old Primary as a Secondary, MediaLayer pauses
+before MediaLayer removes or replaces a file.
 
-**R5. Remove a source.** When a writer removes a Secondary, MediaLayer
-stops syncing it and takes it off the list of sources. It does not
-remove any file from it.
+**R5. Remove a Secondary.** When a Writer removes a Secondary from the
+Library, MediaLayer stops the Sync of that Secondary and removes that
+Secondary from the list of Sources. MediaLayer does not remove any file
+from that Secondary.
 
 ### Access
 
-**R6. Write access to the Primary makes a writer.** An installation
-that can write to the Primary is a writer. Any device can be a writer.
-All other installations are readers.
+**R6. Write access to the Primary makes a Writer.** An Installation
+that can write to the Primary is a Writer. An Installation on any
+device can be a Writer. All other Installations are Readers.
 
-**R7. Only writers change the library.** Only a writer can add or
-remove sources, edit tags, delete, import, share playlists, make a
-source the Primary, or resolve duplicates and missing tracks.
+**R7. Only Writers change the Library.** Only a Writer can do these
+things:
+- add or remove Sources;
+- edit tags;
+- delete tracks;
+- import files;
+- share playlists;
+- make a Source the Primary;
+- pick a keeper for Duplicates;
+- relink or delete Missing Tracks.
 
-**R8. A writer syncs only the Secondaries it can write to.** When a
-writer cannot reach a Secondary, or has no sign-in for it, it skips the
-Secondary. Another writer that can reach it syncs it.
+**R8. A Writer does a Sync only of the Secondaries that the Writer can
+write to.** When a Writer cannot reach a Secondary, or has no sign-in for the
+Secondary, the Writer skips that Secondary. A different Writer that can
+reach that Secondary does the Sync of that Secondary.
 
-**R9. Readers get every other feature.** A reader can browse, search,
+**R9. Readers get all other functions.** A Reader can browse, search,
 play, keep music offline, make playlists, rate tracks, and count plays.
-It keeps these in its personal database on its own device.
+The Reader keeps the playlists, the ratings and the play counts in its
+Personal Database on its own device.
 
-**R10. A writer that cannot reach the Primary acts as a reader.** It
-plays from any source it can reach. It does not edit, import or delete
-until it can reach the Primary.
+**R10. A Writer that cannot reach the Primary acts as a Reader.** That
+Writer plays music from each Source that the Writer can reach. That
+Writer does not edit, import or delete until the Writer can reach the
+Primary again.
 
-**R11. Long jobs share the lock.** A long job, for example a first
-import of 483 GB, checks every 10 minutes for another writer that waits
-for the lock. When one waits, the job releases the lock, waits until
-the other writer is done, takes the lock again, takes the newest
-snapshot, and continues.
+**R11. Long jobs share the sync lock.** A long job, for example a first
+import of 483 GB, looks every 10 minutes for another Writer that waits
+for the sync lock. When another Writer waits, the long job releases the
+sync lock. The long job waits until the other Writer finishes. Then the
+long job takes the sync lock again. The long job gets the newest
+Snapshot, and then continues.
 
 ### Data
 
-**R12. Keep the library's data in three kinds of database.**
-- The **catalog** describes the library. Only a writer that holds the
-  sync lock changes it. MediaLayer copies each snapshot to every
-  source.
-- An **inventory** describes the files in one folder. The host helper,
-  or an installation that can read the folder directly, writes it.
-- A **personal database** holds the playlists, ratings and play counts
-  of one installation. Only that installation changes it. It stays on
-  the device.
+**R12. Three kinds of database.**
+- The **Catalog** describes the Library. Only the Writer that holds the
+  sync lock changes the Catalog. MediaLayer copies each Snapshot of the
+  Catalog to each Source.
+- An **Inventory** describes the files in one folder. The Host Helper
+  writes the Inventory. An Installation that can read the folder
+  directly can also write the Inventory.
+- A **Personal Database** holds the playlists, ratings and play counts
+  of one Installation. Only that Installation changes its Personal
+  Database. The Personal Database stays on the device of that
+  Installation.
 
-Part 5 gives the contents of each.
+Part 5 tells what each database holds.
 
-**R13. Never delete personal data.** MediaLayer does not remove a
-playlist, a rating or a play count unless the user removes it. When a
-track leaves the library, each reference to it stays, and shows the
-track as not available.
+**R13. MediaLayer never deletes personal data.** MediaLayer does not
+remove a playlist, a rating or a play count unless the user removes that
+data. When a Writer deletes a track, or a track becomes a Missing
+Track, MediaLayer keeps each reference to that track, and shows the track as "not available".
 
 ### Duplicates and tags
 
-**R14. Keep duplicates apart.** MediaLayer never joins two duplicates
-on its own. It shows them together, with the action "Pick a keeper".
-When a writer picks one, MediaLayer deletes the others. A writer can
-mark two files as "Not duplicates", for example an album track and the
-same recording on a compilation. Then MediaLayer stops asking.
+**R14. MediaLayer keeps Duplicates apart.** MediaLayer never deletes one
+of two Duplicates without a request from the user of a Writer. MediaLayer shows
+Duplicates together, with the action "Pick a keeper". When the Writer
+picks one Duplicate, MediaLayer deletes the other Duplicates as in
+rule 7, and adds these files to the Deletions Log. The
+Writer can mark two files as "Not duplicates", for example an album
+track and the same recording on a compilation. Then MediaLayer does
+not show these two files as Duplicates again.
 
-**R15. Carry a tag edit field by field.** When a writer edits a tag,
-MediaLayer writes the edit to that file. For each other library file
-with the same audio hash, MediaLayer changes a field only if that field
-had the same value as in the edited file before the edit. MediaLayer
-asks before it changes another file. The default answer is yes for
-duplicates on the same album. For other albums, MediaLayer asks with no
-default.
+**R15. MediaLayer copies a tag edit one field at a time.** When a
+Writer edits a tag, MediaLayer writes the edit to the file that the
+Writer edited, on the Primary. MediaLayer
+then looks at each other Library file with the same Audio Hash. In each
+of these Library files, MediaLayer changes a field only if, before the
+edit, that field had the same value in both files. MediaLayer
+asks the Writer before MediaLayer changes another Library file. For a
+Duplicate on the same album, the default answer is "Yes". For a
+Duplicate on a different album, MediaLayer gives no default answer.
 
 ### References
 
-**R16. Find a track by its id first.** Each reference to a track (a
-playlist item, a rating, a play count) keeps the library id, the file
-id, the file hash, the audio hash and the path. MediaLayer finds the
-track in this order:
-1. The file id, or the file id that the catalog relinked it to.
-2. The file hash, in the file history of each library file.
-3. The audio hash, when only one library file has it.
-4. The audio hash and the path, when more than one file has the audio
-   hash.
+**R16. MediaLayer finds a track by its file id first.** A reference is
+a playlist item, a rating or a play count. Each reference holds the
+Library id, the file id, the File Hash, the Audio Hash and the path of
+its track. MediaLayer finds the track in this order:
+1. The file id, or the file id to which a Writer relinked the old file
+   id.
+2. The File Hash, in the File History of each Library file.
+3. The Audio Hash, when only one Library file has that Audio Hash.
+4. The Audio Hash and the path, when more than one Library file has
+   that Audio Hash.
 5. The path, only when the reference has no hash.
 
-After step 1 or 2, MediaLayer updates the reference with the track's
-current id, hashes and path. After step 3, 4 or 5, MediaLayer shows the
-match as a guess, and updates the reference only when the user accepts
-it. When no step finds the track, MediaLayer asks the user, or shows the
-track as not available.
+After step 1 or step 2, MediaLayer updates the reference with the
+current file id, hashes and path of the track. After step 3, 4 or 5,
+MediaLayer shows the match as a possible match. MediaLayer updates the
+reference only when the user accepts the match. When no step finds the
+track, MediaLayer shows the track as "not available". The user can
+then select a different track for the reference.
 
-### The inventory helper
+### The Host Helper
 
-**R17. The helper gives facts, not decisions.** An inventory makes work
-faster. MediaLayer never removes or replaces a file only because of an
-inventory row (Part 3, "Fresh facts").
+**R17. The Host Helper gives facts, not decisions.** An Inventory makes
+the work of MediaLayer faster. MediaLayer uses a row of an Inventory
+only as R20 allows. A hash in a current row is a fresh fact (Part 3,
+"Fresh facts"). The Host Helper never decides what MediaLayer copies,
+replaces or removes.
 
-**R18. The helper writes only its own folder.** It writes only
-`.medialayer/host/` in the folder that it scans. It never writes music.
+**R18. The Host Helper writes only its own folder.** The Host Helper
+writes only in `.medialayer/host/` in the folder that the Host Helper
+scans. The Host Helper never writes to an Audio File or a Companion
+File.
 
-**R19. The helper can prime a folder.** It can scan a folder before the
-folder is a source of a library. A folder that has only
-`.medialayer/host/` is not a library.
+**R19. The Host Helper can prime a folder.** The Host Helper can scan a
+folder before the folder is a Source of a Library. A folder that has
+only `.medialayer/host/` is not a Source of a Library.
 
-**R20. Use an inventory row only when it is current.** MediaLayer uses a
-row only when the path, size and time match its own listing, and the
-helper used the same parser and hash versions as MediaLayer.
+**R20. MediaLayer uses only a current Inventory row.** A row is current
+when the path, the size and the modification time in the row are the
+same as in the listing that MediaLayer made. MediaLayer uses only
+current rows. MediaLayer uses the tags and art of a row only when the
+Host Helper used the same parser version as MediaLayer. MediaLayer uses
+the hashes of a row only when the Host Helper used the same hash
+version as MediaLayer (Part 5, "Inventories").
 
 ### Sync times and reports
 
-**R21. Sync on its own.** A writer syncs:
-- one minute after the last change made in MediaLayer;
-- when a Secondary disk is connected;
-- when the app starts;
-- every hour, to find changes made outside MediaLayer.
+**R21. Writers sync automatically.** A Writer starts a Sync at these
+times:
+- one minute after the last change that a person made in MediaLayer;
+- when a person connects a disk that holds a Secondary;
+- when MediaLayer starts;
+- each hour, to find changes that a person made outside MediaLayer.
 
-Readers do not sync. They load a new snapshot when the app starts and
-on Update Library.
+Readers do not do a Sync. A Reader gets a new Snapshot when MediaLayer
+starts,
+and when the user selects "Update Library".
 
-**R22. Report each change.** The activity list shows each import,
-restore, replacement, move and removal that MediaLayer made without a
-request, with the source and the reason. Each source shows its state:
-synced, syncing, paused, offline, incomplete, or not reachable from this
-device.
+**R22. MediaLayer reports each change.** The activity list shows each
+import, restore, replacement, move and removal that MediaLayer made
+without a request from the user. For each change, the activity list shows the Source
+and the reason. For each Source, MediaLayer shows the state of the
+Source: "copying", "synced", "paused", "offline", "incomplete", or "not
+reachable from this device".
 
 ## Part 5. The data
 
-### The catalog
+### The Catalog
 
-The catalog is a SQLite database on the Primary. Each change makes a
-new snapshot, with a new id. MediaLayer copies each snapshot to
-`.medialayer/snapshots/` on each source (sync.md).
+The Catalog is a SQLite database. The Primary holds the newest Snapshot
+of the Catalog. For each change, the
+Writer makes a new Snapshot with a new id. MediaLayer copies each
+Snapshot to `.medialayer/snapshots/` on each Source (sync.md).
 
 | Contents | Notes |
 |---|---|
-| Files: file id, path, size, time, file hashes (SHA-256, SHA-1, MD5), audio hash, format, duration | SHA-1 and MD5 let MediaLayer match a file on Proton or Google Drive from the listing, without reading it. A Proton SHA-1 was recorded by the uploading app, so MediaLayer trusts it only for files that it uploaded and checked (Part 3, "Check"). An empty hash means "read the file". |
-| File history: each past set of file hashes, by file id | Rules 8, 15 and 16, R16 |
+| Files: file id, path, size, modification time, File Hash (SHA-256), SHA-1, MD5, Audio Hash, format, duration | MediaLayer uses the SHA-1 and the MD5 to match a file on a Proton Drive Source or a Google Drive Source from the listing. So MediaLayer does not read the file. On Proton Drive, the program that uploaded a file recorded the SHA-1 of that file. So MediaLayer trusts a Proton SHA-1 only for a file that MediaLayer uploaded and checked (Part 3, "Check"). |
+| File History: each old File Hash, by file id | Rules 8, 15 and 16, R16 |
 | Tags and art references | |
-| Missing marks | Rule 9 |
-| Relinks: old file id to new file id | Missing tracks |
-| The deletions log: path, file id, file history, audio hash, time, device | Never shortened |
+| Missing Track marks | Rule 9 |
+| Relinks: an old file id and its new file id | Part 3, "Missing Tracks" |
+| Deletions Log: path, file id, File History, Audio Hash, time of the delete, device | Part 3, "The Deletions Log and Undo Delete" |
 | "Not duplicates" marks | R14 |
 
-The catalog does not hold playlists, ratings, play counts, or facts
-about one device. The file hash is known after the hash pass reads the
-file. Until then, MediaLayer uses the SHA-1 or MD5 from the listing, or reads the file
-when it must decide (Part 3, "Fresh facts").
+The Catalog does not hold playlists, ratings, play counts, or facts
+about one device. MediaLayer knows the SHA-256 of a file after the Hash
+Pass reads the file. Until then, MediaLayer uses the SHA-1 or the MD5
+from the listing. When MediaLayer must decide whether to remove or
+replace a file, and has no hash, MediaLayer reads the file (Part 3, "Fresh facts").
 
-Shared playlists are in a separate file,
-`.medialayer/playlists/shared.sqlite`. A writer changes it under the
-sync lock. MediaLayer copies it to each source.
+A separate file, `.medialayer/playlists/shared.sqlite`, holds the
+shared playlists (Part 8, question 4). A Writer changes this file only while the Writer
+holds the sync lock. MediaLayer copies this file to each Source.
 
 ### Records
 
-- `repo.json` on each source: the library id, the Primary, the
-  generation, and the list of sources. Writers change the list under
-  the sync lock.
-- `member.json` on each Secondary: its state (copying, synced, paused,
-  incomplete), the snapshot it holds, and how far into the deletions
-  log it is.
-- `settings.json` on each device: that device's sign-ins and choices.
+- `repo.json` on each Source holds the Library id, the name of the
+  Primary, the generation, and the list of Sources. A Writer changes the
+  list only while the Writer holds the sync lock.
+- `member.json` on each Secondary holds three things:
+  - the state of that Secondary: "copying", "synced", "paused" or
+    "incomplete";
+  - the Snapshot that the Secondary holds;
+  - the last entry of the Deletions Log that MediaLayer applied to the
+    Secondary.
+- `settings.json` on each device holds the sign-ins and the choices of
+  that device.
 
-Readers can read the catalog and `repo.json`. So a reader can see the
-list of sources, the deletions log and the names of the writers'
-devices. A reader cannot see sign-ins, personal databases, or anything
-that only a writer's device holds.
+A Reader can read the Catalog and `repo.json`. So a Reader can see the
+list of Sources, the Deletions Log and the names of the devices of the
+Writers. A Reader cannot see sign-ins, Personal Databases, or other data
+that only the device of a Writer holds.
 
 ### Inventories
 
-An inventory is the file `.medialayer/host/inventory.json.gz` in a
-folder. Each row is one file: path, size, time, the helper's change
-marker, file hashes (SHA-256, SHA-1, MD5), audio hash, and the parsed
-tags and art. Art is in `.medialayer/host/art/`.
+An Inventory is the file `.medialayer/host/inventory.json.gz` in a
+folder. Each row of the Inventory describes one file. Each row holds the
+path, the size, the modification time, the inode, the change time, the
+File Hash (SHA-256), the SHA-1, the MD5, the Audio Hash, the tags and
+the art references. The folder `.medialayer/host/art/` holds the art.
 
-### Personal databases
+The Inventory also holds two version numbers:
+- The **parser version** is the version of the code that reads tags and
+  art.
+- The **hash version** is the version of the code that makes the Audio
+  Hash (today, `audio_hash_version` 3).
 
-A personal database is a SQLite file on the device. MediaLayer attaches
-it to the catalog, so the app can show both together. One personal
-database can hold data for more than one library.
+### Personal Databases
+
+A Personal Database is a SQLite file on the device of its Installation.
+MediaLayer connects the Personal Database to the Catalog, so MediaLayer
+can show the data of
+both databases together. One Personal Database can hold data for more
+than one Library.
 
 | Contents | Notes |
 |---|---|
 | Playlists and their items | Each item is a reference (R16) |
-| Ratings, play counts, last played | Each is a reference |
-| `updated_at` on each playlist and rating, and a mark for each removed playlist | So a later sync between a person's devices can join them |
+| Ratings, play counts, and the time of the last play | Each is a reference |
+| An `updated_at` time on each playlist and each rating, and a mark for each removed playlist | A later copy between the devices of one person uses these times and marks to join the data |
 
-Syncing a personal database to a cloud that the user chooses is a
-later milestone.
+A later milestone will let a user copy a Personal Database to a cloud
+service that the user selects, and join the data from more than one
+device.
 
-## Part 6. The inventory helper
+## Part 6. The Host Helper
 
-`mlhost` runs on the computer that holds a folder: a Linux server with
-systemd, a NAS in Docker, or a Mac with launchd. It reads the folder at
-disk speed. It is the same program for SMB and NFS shares, because it
-reads its own disk.
+The Host Helper runs on the computer that holds a folder. Examples are
+a Linux server with systemd, a NAS that runs Docker, and a Mac with
+launchd.
+The Host Helper reads the folder at the speed of the disk. The Host
+Helper is the same program for SMB shares and NFS shares, because the
+Host Helper reads its own disk.
 
-What it does:
-1. It scans the folder when it starts, and then every 10 minutes. It
-   reads only the files whose size, time, inode or change time changed.
-2. For each media file, it writes the parsed tags and art, the audio
-   hash, and the file hashes. It reads each file one time for all of
-   them.
-3. When the change time of a file moves, it removes the file hashes of
-   that file until it reads the file again.
-4. When MediaLayer asks for a fresh scan, it scans, and writes an
-   inventory that is newer than the request.
+The Host Helper does these things:
+1. The Host Helper scans the folder when the Host Helper starts, and
+   then every 10 minutes. In each scan, the Host Helper reads only the
+   files whose size, modification time, inode or change time changed.
+2. For each Audio File, the Host Helper writes the tags, the art, the
+   Audio Hash and the File Hash to the Inventory. The Host Helper reads each file one
+   time to make all of these facts.
+3. When the change time of a file changes, the Host Helper removes the
+   File Hash of that file from the Inventory. The Host Helper adds the
+   File Hash again after the Host Helper reads the file again.
+4. When MediaLayer asks for a fresh scan, the Host Helper scans the
+   folder and writes an Inventory that is newer than the request.
 
-What it does not do:
-- It does not write music, or any file outside `.medialayer/host/`.
-- It does not decide what to copy, replace or remove.
-- It does not need a network port or a password.
+The Host Helper does not do these things:
+- The Host Helper does not write to an Audio File or a Companion File.
+  The Host Helper writes no file outside `.medialayer/host/`.
+- The Host Helper does not decide which files to copy, replace or
+  remove.
+- The Host Helper does not need a network port or a password.
 
-Why it matters: Dean's server has 483 GB and sends at 1.5 MB/s. To read
-each file over the network takes about 90 hours. The helper reads them
-on the server in one or two hours. When Dean adds the server as a
-source, MediaLayer compares it with the library from the inventory. It
-copies over the network only the files that it must.
+Why the Host Helper is important: the Server in Part 7 holds 483 GB,
+and sends data at 1.5 MB/s. To read all the files over the network
+takes about 90 hours. The Host Helper reads all the files on the server
+in one or two hours. When Dean adds the Server as a Source, MediaLayer
+uses the Inventory to compare the Server with the Library. Then MediaLayer copies over
+the network only the files that MediaLayer must copy.
 
 ## Part 7. Scenarios
 
-Each scenario gives the situation, what MediaLayer does, and the rules
-that apply. "Dean's setup" is: Proton is the Primary, an external SSD
-and a Linux server are Secondaries, his Mac is the writer, and a Google
-Drive Secondary is shared with his daughters.
+### The names in the scenarios
 
-### Setting up
+Dean is the example user. Dean is the owner of the Library. Most
+scenarios use Dean's setup. Dean's setup has these Sources and
+Installations:
 
-**S1. An empty folder as the first source.** Dean adds an empty Proton
-folder first.
-- MediaLayer makes Proton the Primary and makes an empty catalog.
-- R1.
+| Name | What it is |
+|---|---|
+| **Proton** | The Proton Drive folder `Music`. Proton is the Primary. |
+| **SSD** | The folder `/Volumes/SSD/Music` on Dean's external SSD. SSD is a Secondary. In this part, "Dean connects the SSD" means that Dean connects the external SSD to Mac 1. |
+| **Server** | The folder `/srv/media/music` on Dean's Linux server, 2,000 km away. Server is a Secondary. The Host Helper runs on the server. |
+| **Drive** | The Google Drive folder `Family Music`. Drive is a Secondary. Dean shares Drive view-only with his daughters. |
+| **Mac 1** | MediaLayer on Dean's Mac. Mac 1 is a Writer. |
+| **Mac 2** | MediaLayer on Dean's second Mac. Mac 2 is a Writer when Dean signs in to Proton Drive on Mac 2. |
+| **iPhone D** | MediaLayer on the iPhone of one of Dean's daughters. iPhone D is a Reader. |
 
-**S2. A full folder as the first source.** A different user adds a
-server folder with 10,000 tracks first.
-- The folder becomes the Primary. MediaLayer indexes it. It does not
-  move, rename or remove any file in it.
-- R1.
+In Dean's setup, these statements are true unless a scenario says
+something different:
+- The external SSD is connected to Mac 1.
+- Mac 2 is not signed in to Proton Drive, so Mac 2 is not a Writer.
+- Each Secondary is Complete.
 
-**S3. A full disk as the second source.** Dean adds the SSD (483 GB) to
-the empty Proton library.
-- MediaLayer reads the SSD on the Mac. It shows: "16,800 files to
-  import, 483 GB." Dean starts the sync.
-- MediaLayer uploads each file to Proton. It reads the tags during the
-  upload, so it does not read the files from Proton again.
-- After each upload, the SSD already has the file at its library path.
-  Nothing is copied to the SSD.
-- The upload takes as long as the home upload speed allows (about
-  11 hours at 100 Mbit/s). It continues after an interruption.
-- The hash pass then reads the files back from Proton and checks them.
-- Rules 18 and 13, R11, Part 3 "Check".
+Each scenario has three parts: the setup (what is true before), the
+event, and the result (what MediaLayer does). The last line of each
+scenario gives the rules that apply. A scenario with two cases gives a
+setup and a result for each case.
 
-**S4. The server, primed by the helper.** Dean runs `mlhost` on the
-server before he adds it. The server has most of the same music. Some
-albums have other tags. Some albums are in other folders. 200 albums
-are only on the server. Some tracks at the same name are a different
-rip.
-- MediaLayer asks the helper for a fresh scan, and compares the server
-  with the catalog. It shows the counts for each rule.
-- Same path, same bytes: nothing (rule 13).
-- Same bytes at another path: MediaLayer moves the file on the server
-  to the library path. Nothing crosses the network (rule 15).
-- Same path, other tags: MediaLayer replaces the server's file with
-  the library's file. The server's file goes to the server's trash
-  (rule 17). These copies go into the server, which is its fast
-  direction.
-- Same path, a different rip (different audio): MediaLayer imports the
-  server's rip as `Track (2).flac`, and then replaces the file at the
-  library path (rule 17). No recording is lost.
-- New path, new audio: MediaLayer imports the file, at 1.5 MB/s
-  (rule 18).
-- New path, audio that the library has, other tags: MediaLayer imports
-  it as a duplicate (rule 18).
-- MediaLayer replaces files on the server only with files that passed
-  Part 3, "Check".
-- Rules 13, 15, 17 and 18, R19.
+### Setting up a Library
 
-The order matters. The files of the first full source become the
-library's files at each path. Dean should add the source with the
-better tags first.
+**S1. An empty folder is the first Source.**
+- Setup: Mac 1 has no Library.
+- Event: On Mac 1, Dean adds the empty Proton Drive folder `Music` as a
+  Source.
+- Result: MediaLayer makes Proton the Primary. MediaLayer makes an empty
+  Catalog on Proton.
+- Rules: R1.
 
-**S5. A folder that holds another library.** Dean adds a folder that
-has its own `.medialayer` for another library.
-- MediaLayer tells Dean that the folder belongs to another library. If
-  that library synced in the last 30 days, MediaLayer says so, because
-  another writer may still use it.
-- If Dean continues, MediaLayer renames the old folder to
-  `.medialayer-old-<library id>`. It never empties it. Then it handles
-  the folder as in S4.
-- MediaLayer does not import the other library's catalog or shared
-  playlists.
-- Rules 4 and 6.
+**S2. A full folder is the first Source.**
+- Setup: Sam is a different user. MediaLayer on Sam's Mac has no
+  Library. Sam's server has the folder `/srv/music`, with 10,000
+  tracks.
+- Event: On Sam's Mac, Sam adds the server folder `/srv/music` as a
+  Source.
+- Result:
+  - MediaLayer makes the server folder `/srv/music` the Primary.
+  - MediaLayer adds each file in `/srv/music` to a new Catalog.
+  - MediaLayer does not move, rename or remove any file in
+    `/srv/music`.
+- Rules: R1.
 
-**S6. A folder inside the Primary.** Dean adds a folder that is the
-Primary, is inside it, or holds it.
-- MediaLayer refuses, and says why (sync.md, "Checks before anything is
-  written").
+**S3. A full disk is the second Source.**
+- Setup: Proton is the Primary, and Proton is empty. The SSD has 16,800
+  tracks (483 GB). The SSD is not a Source yet.
+- Event: On Mac 1, Dean adds the SSD as a Source.
+- Result:
+  1. MediaLayer on Mac 1 reads the SSD. MediaLayer shows: "16,800 files
+     to import, 483 GB." Dean starts the Sync.
+  2. MediaLayer uploads each file from the SSD to Proton (rule 18).
+     MediaLayer reads the tags of each file during the upload. So
+     MediaLayer does not read the files from Proton again for the tags.
+  3. After MediaLayer uploads a file, the SSD already has that file at
+     its Library Path. MediaLayer copies nothing to the SSD (rule 13).
+  4. The upload time depends on the upload speed of Dean's home
+     connection: about 11 hours at 100 Mbit/s. If the upload stops,
+     MediaLayer continues the upload in the next Sync.
+  5. The hash pass reads each file back from Proton and checks the File
+     Hash of the file.
+- Rules: 13 and 18, Part 3 "Adding a Source" and "Check".
+
+**S4. Dean adds the Server after the Host Helper primed the Server.**
+- Setup: Proton is the Primary, and holds the 16,800 tracks from the
+  SSD. The Server is not a Source yet. Dean ran the Host Helper on the
+  Server before this event. The Server has most of the music that Proton
+  holds, with these differences:
+  - Some albums on the Server have different tags.
+  - Some albums on the Server are in different folders.
+  - 200 albums are only on the Server.
+  - Some tracks on the Server have the same path as a Library file, but
+    are a different rip.
+- Event: On Mac 1, Dean adds the Server as a Source.
+- Result:
+  1. MediaLayer asks the Host Helper for a fresh scan. MediaLayer
+     compares the Inventory of the Server with the Catalog. MediaLayer
+     shows the number of files for each rule. Dean starts the Sync.
+  2. A Server file with the same path and the same bytes as a Library
+     file: MediaLayer does nothing (rule 13).
+  3. A Server file with the same bytes as a Library file, at a different
+     path: MediaLayer moves the Server file to the Library Path. No data
+     goes over the network (rule 15).
+  4. A Server file with the same path and the same audio as a Library
+     file, and different tags: MediaLayer moves the Server file to the
+     Trash of the Server. Then MediaLayer copies the Library file to the
+     Server (rule 17). This copy goes into the Server, which is the fast
+     direction for the Server.
+  5. A Server file with the same path as a Library file, and a
+     different rip: MediaLayer imports the Server file to Proton as
+     `Track (2).flac`. Then MediaLayer replaces the Server file at the
+     Library Path with the Library file (rule 17). MediaLayer loses no
+     recording.
+  6. A Server file at a New Path, with new audio: MediaLayer imports the
+     Server file to Proton at 1.5 MB/s (rule 18).
+  7. A Server file at a New Path, with the audio of a Library file and
+     different tags: MediaLayer imports the Server file. The Server
+     file and the Library file are Duplicates (rule 18).
+  8. MediaLayer replaces a Server file only with a Library file that
+     passed the check (Part 3, "Check").
+- Rules: 13, 15, 17 and 18, R19.
+
+The order in which Dean adds Sources is important. The files of the
+first Source that has files become the Library files. So Dean must add
+the Source with the better tags first.
+
+**S5. Dean adds a folder of a different Library.**
+- Setup: Proton is the Primary. The external disk folder
+  `/Volumes/Old/Music` has its own `.medialayer` folder, for a different
+  Library.
+- Event: On Mac 1, Dean adds `/Volumes/Old/Music` as a Source.
+- Result:
+  1. MediaLayer tells Dean that `/Volumes/Old/Music` holds a different
+     Library. If a Writer did a Sync of that different Library in the
+     last 30 days, MediaLayer also tells Dean that another Writer can
+     still use that different Library.
+  2. If Dean continues, MediaLayer renames the folder
+     `/Volumes/Old/Music/.medialayer` to
+     `/Volumes/Old/Music/.medialayer-old-<library id>`. MediaLayer never
+     deletes that renamed folder.
+  3. MediaLayer then adds `/Volumes/Old/Music` as a Secondary, as in
+     scenario S4.
+  4. MediaLayer does not import the Catalog or the shared playlists of
+     the different Library.
+- Rules: 4, Part 3 "Adding a Source".
+
+**S6. Dean adds a folder inside the Primary.**
+- Setup: Proton is the Primary.
+- Event: On Mac 1, Dean adds the Proton Drive folder `Music/Jazz` as a
+  Source. That folder is inside Proton.
+- Result: MediaLayer refuses to add the folder, and tells Dean why.
+- Rules: Part 3 "Adding a Source".
 
 ### Adding music
 
 **S7. Dean adds an album in MediaLayer.**
-- MediaLayer uploads the files to Proton and adds them to the catalog.
-- One minute later, the sync copies them to the SSD and the server from
-  the Mac's copy, not from Proton.
-- R2, R21.
+- Setup: Dean's setup.
+- Event: In MediaLayer on Mac 1, Dean adds the album `Blue` from a
+  folder on Mac 1.
+- Result:
+  1. MediaLayer uploads the files of `Blue` to Proton, and adds the
+     files to the Catalog.
+  2. One minute later, MediaLayer starts a Sync. MediaLayer copies the
+     files to the SSD and the Server from the folder on Mac 1, not from
+     Proton. MediaLayer also copies the files to Drive.
+- Rules: R2, R21.
 
-**S8. Dean adds an album with Proton's own app.**
-- At the next hourly sync, MediaLayer finds the new files on Proton.
-  When they are settled, it adds them to the catalog and copies them to
-  the Secondaries.
-- Rules 3 and 12, R21.
+**S8. Dean adds an album with the Proton Drive app.**
+- Setup: Dean's setup.
+- Event: Dean uploads the album `Blue` to Proton with the Proton Drive
+  web app, not with MediaLayer.
+- Result: In the next hourly Sync, MediaLayer finds the new files on
+  Proton. When the files are Settled, MediaLayer adds the files to the
+  Catalog, and copies the files to the SSD, the Server and Drive.
+- Rules: 3 and 12, R21.
 
-**S9. A program on the server saves an album into the server's
-folder.**
-- At the next sync, MediaLayer finds files at new paths on the server.
-  It waits until they are settled. Then it imports them to Proton and
-  copies them to the SSD.
-- The activity list shows: "12 files imported from Server."
-- Rules 3 and 18, R22.
+**S9. A program on the server saves an album into the Server.**
+- Setup: Dean's setup.
+- Event: A download program on Dean's server saves 12 files into the
+  folder `/srv/media/music/New Album/`.
+- Result:
+  1. In the next Sync, MediaLayer finds 12 files at New Paths on the
+     Server.
+  2. MediaLayer waits until the 12 files are Settled.
+  3. MediaLayer imports the 12 files to Proton, and copies the 12 files
+     to the SSD and Drive.
+  4. The activity list shows: "12 files imported from Server."
+- Rules: 3 and 18, R22.
 
-**S10. A copy to the server is still running, or stopped halfway.**
-- The file is not settled, so MediaLayer leaves it.
-- If the copy stopped and the file stays the same for 2 minutes, it is
-  settled. A truncated FLAC does not decode, so MediaLayer does not
-  import it (rule 18). A truncated MP3 is imported as a new file. It does
-  not replace any file, so no data is lost, and Dean can delete it.
-- Rules 3 and 18.
+**S10. A copy into the Server is not complete.**
+- Setup: Dean's setup.
+- Event: Dean copies the album `Live` into the Server with `cp` in a
+  shell on the server. Two cases follow: the copy is running, or the
+  copy stopped halfway.
+- Result:
+  1. While the copy runs, the files of `Live` are not Settled.
+     MediaLayer does nothing with these files.
+  2. If the copy stopped, the files become Settled after 2 minutes.
+  3. MediaLayer cannot decode a FLAC file that is not complete. So that
+     FLAC file is not an Audio File. MediaLayer does not import that FLAC file,
+     and shows the file as "not imported" (rule 18).
+  4. MediaLayer can still read an MP3 file that is not complete.
+     MediaLayer imports that MP3 file as a new Library file. That MP3
+     file does not replace a Library file, so MediaLayer loses no data. Dean can delete the MP3
+     file in MediaLayer.
+- Rules: 3 and 18.
 
 ### Editing tags
 
 **S11. Dean retags an album in MediaLayer.**
-- MediaLayer writes the new tags to the files on Proton and updates the
-  catalog. The old hash of each file goes into its file history.
-- At the next sync, each Secondary has the old file at each path.
-  MediaLayer replaces it. The old file goes to trash.
-- Rule 11, R2.
+- Setup: Dean's setup.
+- Event: In MediaLayer on Mac 1, Dean changes the album artist of the
+  album `Blue`.
+- Result:
+  1. MediaLayer writes the new tags to the files of `Blue` on Proton,
+     and updates the Catalog. MediaLayer adds the old File Hash of each
+     file to the File History of that file.
+  2. In the next Sync, the SSD, the Server and Drive each have the old
+     files at the Library Paths. On each of these Secondaries,
+     MediaLayer moves each old file to the Trash of that Secondary.
+     Then MediaLayer copies the new file to that Secondary.
+- Rules: 11, R2.
 
 **S12. Dean fixes a title on a track that is also on a compilation.**
-- The compilation's track has the same audio hash and the same old
-  title.
-- MediaLayer asks: "Also change the title on 1 other track with this
-  audio?" There is no default, because the albums are different.
-- The album name, track number and cover of the compilation do not
-  change, because they were different before the edit.
-- R15.
+- Setup: The track `Song` is on the album `Blue`. The same recording is
+  on the compilation `Best Of`. The two files have the same Audio Hash
+  and the same wrong title, `Sogn`.
+- Event: In MediaLayer on Mac 1, Dean changes the title of the track on
+  `Blue` from `Sogn` to `Song`.
+- Result:
+  1. MediaLayer asks: "Also change the title on 1 other track with this
+     audio?" MediaLayer gives no default answer, because the two tracks
+     are on different albums.
+  2. If Dean selects "Yes", MediaLayer changes the title of the track on
+     `Best Of` to `Song`. MediaLayer does not change the album name, the
+     track number or the cover of `Best Of`, because those fields were
+     different from the fields of `Blue` before the edit.
+- Rules: R15.
 
-**S13. Dean retags files on the server with a program in a shell.**
-- At the next sync, the server has different files at library paths,
-  with the same audio. MediaLayer replaces them with the library's
-  files. The retagged files go to the server's trash for 30 days.
-- The activity list shows: "Server: 14 files that changed outside
-  MediaLayer were replaced. The changed files are in Server's trash."
-- To keep new tags, Dean must make the edit in MediaLayer or on the
-  Primary.
-- Rule 17, R22.
+**S13. Dean retags files on the Server with a shell program.**
+- Setup: Dean's setup.
+- Event: Dean changes the tags of 14 files directly on the Server, with
+  a tag program in a shell on the server.
+- Result:
+  1. In the next Sync, the Server has 14 files that are not the same as
+     the Library files at those paths. The 14 files have the same audio
+     as the Library files.
+  2. MediaLayer moves the 14 Server files to the Trash of the Server,
+     and copies the 14 Library files to the Server.
+  3. The activity list shows: "Server: MediaLayer replaced 14 files that
+     changed outside MediaLayer. MediaLayer moved the changed files to
+     the Trash of Server."
+  4. To keep the new tags, Dean must make the change in MediaLayer or on
+     Proton.
+- Rules: 17, R22.
 
-**S14. A tagger on the Mac renames and retags files in the Proton
-folder.**
-- At the next sync, 20 paths are gone and 20 new files are on Proton.
-  Each new file has the audio hash of exactly one gone file.
-- MediaLayer treats each pair as a move and a retag. It keeps the file
-  ids, so playlists and ratings stay. It moves and replaces the copies
-  on the Secondaries. The library does not get duplicates.
-- Rule 8.
+**S14. A tag program on Mac 1 renames and retags files on Proton.**
+- Setup: Dean's setup. Mac 1 shows Proton as a folder in the Finder.
+- Event: A tag program on Mac 1 renames and retags 20 files on Proton.
+- Result:
+  1. In the next Sync, 20 paths are gone from Proton, and Proton has 20
+     new files. Each new file has the Audio Hash of exactly one file that
+     is gone.
+  2. MediaLayer treats each pair of files as a move and a retag. Each
+     track keeps its file id, so the playlists and ratings of the track
+     stay.
+  3. On each Secondary, MediaLayer moves each copy to its new path, and
+     replaces each copy with the new file.
+  4. The Library does not get Duplicates.
+- Rules: 8.
 
-**S15. Files on Proton change outside MediaLayer, and their audio
-changes.** A program rewrites 40 files.
-- MediaLayer counts 40 files with changed audio in one day. This is
-  more than 30, so it pauses before it changes the Secondaries.
-- It shows the 40 files. Dean picks "Accept the changes" or "Restore
-  the old files".
-- Rule 11, Part 3 "Pauses".
+**S15. Many files on Proton change outside MediaLayer.**
+- Setup: Dean's setup.
+- Event: A program rewrites 40 files on Proton, and the audio of the 40
+  files changes.
+- Result:
+  1. MediaLayer counts 40 files with changed audio in 24 hours. The
+     limit is 30 files, so MediaLayer pauses before MediaLayer changes
+     the Secondaries.
+  2. MediaLayer shows the 40 files. Dean selects "Accept the changes" or
+     "Restore the old files".
+- Rules: 11, Part 3 "When MediaLayer pauses".
 
 ### Deleting and losing files
 
-**S16. Dean deletes an album in MediaLayer while the SSD is
-disconnected.**
-- MediaLayer moves the files to the trash on Proton. It writes them in
-  the deletions log. It moves the server's copies to the server's trash.
-- The SSD shows as offline.
-- A month later, Dean connects the SSD. MediaLayer moves each deleted
-  file to the SSD's trash, because its hash is in the deleted file's
-  history.
-- Rules 2, 7 and 16.
+**S16. Dean deletes an album in MediaLayer while the SSD is not
+connected.**
+- Setup: Dean's setup. The SSD is not connected to Mac 1.
+- Event: In MediaLayer on Mac 1, Dean deletes the album `Live`.
+- Result:
+  1. MediaLayer moves the files of `Live` on Proton to the Trash of
+     Proton. MediaLayer adds the files to the Deletions Log.
+  2. MediaLayer moves the copies on the Server to the Trash of the
+     Server, and the copies on Drive to the Trash of Drive.
+  3. MediaLayer shows the SSD as offline.
+  4. One month later, Dean connects the SSD. MediaLayer moves each file
+     of `Live` on the SSD to the Trash of the SSD, because each of
+     these files is a Deleted File.
+- Rules: 2, 7 and 16.
 
-**S17. Dean deletes one of two identical files.** Proton has the same
-bytes at `A/x.flac` and `B/x.flac`. Dean deletes `B/x.flac` in
-MediaLayer.
-- MediaLayer moves `B/x.flac` to the trash on Proton, and writes the
-  deletions log.
-- On each Secondary, `A/x.flac` matches rule 13 and stays.
-- On each Secondary, `B/x.flac` has the current hash of library file
-  `A/x.flac`, and the Secondary already has `A/x.flac`. So rule 15
-  moves `B/x.flac` to trash. Rule 13 comes before rule 16, so the keeper is
-  never at risk.
-- Rules 13 and 15.
+**S17. Dean deletes one of two identical files.**
+- Setup: Proton has the same bytes at `A/x.flac` and at `B/x.flac`.
+  Each Secondary has both files.
+- Event: In MediaLayer on Mac 1, Dean deletes `B/x.flac`.
+- Result:
+  1. MediaLayer moves `B/x.flac` on Proton to the Trash of Proton, and
+     adds `B/x.flac` to the Deletions Log.
+  2. On each Secondary, `A/x.flac` is the same as the Library file at
+     that path. MediaLayer does nothing to `A/x.flac` (rule 13).
+  3. On each Secondary, MediaLayer moves `B/x.flac` to the Trash of that
+     Secondary (rule 7). Rule 7 looks only at the path `B/x.flac`.
+  4. When a Secondary was offline during the delete, MediaLayer finds
+     `B/x.flac` there later. `B/x.flac` is a copy of the Library file
+     `A/x.flac` at a different path, and the Secondary already has
+     `A/x.flac`. So MediaLayer moves `B/x.flac` to the Trash of that
+     Secondary (rule 15).
+  5. Rule 13 is before rule 16. So MediaLayer never removes `A/x.flac`,
+     although `A/x.flac` has the same File Hash as a Deleted File.
+- Rules: 7, 13, 15 and 16.
 
-**S18. Dean deletes a file in Proton's web app.**
-- At the next sync, the file is gone from Proton, and the deletions log
-  does not name it.
-- MediaLayer finds the file on the SSD with the same hash. It copies the
-  file back to Proton.
-- The activity list shows: "1 file restored to Proton from SSD."
-- To delete a file, Dean must delete it in MediaLayer.
-- Rule 9.
+**S18. Dean deletes a file in the Proton Drive web app.**
+- Setup: Dean's setup.
+- Event: Dean deletes the file `Blue/01 Song.flac` in the Proton Drive
+  web app, not in MediaLayer.
+- Result:
+  1. In the next Sync, the file is gone from Proton, and the file is not
+     in the Deletions Log.
+  2. MediaLayer finds a file with the same File Hash on the SSD.
+     MediaLayer copies that file back to Proton.
+  3. The activity list shows: "1 file restored to Proton from SSD."
+  4. To delete a file, Dean must delete the file in MediaLayer.
+- Rules: 9.
 
-**S19. Dean reorganizes folders in Proton's app.**
-- At the next sync, the old paths are gone, and the same hashes are at
-  new paths.
-- MediaLayer sees moves. It keeps each file id, and moves the files on
-  each Secondary. Nothing crosses the network.
-- Rule 8.
+**S19. Dean moves a folder in the Proton Drive web app.**
+- Setup: Dean's setup.
+- Event: Dean moves the folder `Blue` into the folder `Jazz` in the
+  Proton Drive web app.
+- Result:
+  1. In the next Sync, the old paths are gone from Proton, and the same
+     File Hashes are at new paths on Proton.
+  2. MediaLayer treats these changes as moves. Each track keeps its file
+     id.
+  3. MediaLayer moves the files on each Secondary to the new paths. No
+     data goes over the network.
+- Rules: 8.
 
-**S20. The Proton folder is emptied by mistake.**
-- The listing shows 0 files. The catalog has 16,800.
-- MediaLayer stops the sync. It shows: "Proton has far fewer files than
-  the library. Nothing was changed." It offers "Restore the library to
-  Proton from SSD".
-- MediaLayer does not start the restore on its own, because the cause
-  can be a wrong folder or a bad listing.
-- Rule 1.
+**S20. A person empties Proton by mistake.**
+- Setup: Dean's setup. The Catalog has 16,800 files.
+- Event: A person removes all the files from the Proton Drive folder
+  `Music`.
+- Result:
+  1. The listing of Proton has 0 files.
+  2. MediaLayer stops the Sync and shows: "Proton has far fewer files
+     than the Library. MediaLayer changed nothing." MediaLayer shows
+     the action "Restore the Library to the Primary" for the SSD, the
+     Server and Drive.
+  3. MediaLayer does not start the restore until Dean selects that
+     action, because the cause can be a wrong folder or a bad listing.
+- Rules: 1, Part 3 "When the Primary looks wrong".
 
-**S21. Proton has an outage, and its listing stops halfway.**
-- MediaLayer stops the sync and changes nothing. The next sync tries
-  again.
-- Rule 1.
+**S21. Proton has an outage during a listing.**
+- Setup: Dean's setup.
+- Event: The listing of Proton stops halfway because of an outage.
+- Result: MediaLayer stops the Sync and changes nothing. The next Sync
+  tries again.
+- Rules: 1.
 
-**S22. A file is lost from Proton, and the only copy is on the SSD,
-which is disconnected.**
-- MediaLayer looks on the server and in each trash. It does not find
-  the file. The track becomes a missing track. Its playlists and
-  ratings stay.
-- A week later, Dean connects the SSD. MediaLayer finds the hash and
-  restores the file to Proton, with the same file id.
-- Rules 9 and 14, Part 3 "Missing tracks".
+**S22. A file is gone from Proton, and only the SSD has a copy.**
+- Setup: Dean's setup. The SSD is not connected.
+- Event: The file `Blue/02 Rain.flac` is gone from Proton. The Server,
+  Drive, and the Trashes of Proton, the Server and Drive do not have the
+  file.
+- Result:
+  1. MediaLayer looks on the Server, on Drive and in each Trash that
+     MediaLayer can reach. MediaLayer does not find the file.
+  2. MediaLayer makes the track a Missing Track. The playlists and
+     ratings of the track stay.
+  3. One week later, Dean connects the SSD. MediaLayer finds a file with
+     that File Hash on the SSD, and restores the file to Proton with the same file
+     id.
+- Rules: 9 and 14, Part 3 "Missing Tracks".
 
-**S23. A file is lost from Proton, and the server has a retagged copy at
-the same path.**
-- The server's copy is not in the track's file history. MediaLayer
-  does not replace it or remove it (rule 14).
-- MediaLayer offers it to Dean: "Server has a file with this track's
-  audio at the same path. Restore it?"
-- Rule 14.
+**S23. A file is gone from Proton, and the Server has a retagged copy
+at the same path.**
+- Setup: Dean's setup. The file `Blue/02 Rain.flac` is gone from Proton
+  and from all other Sources and Trashes, with one exception. The
+  Server has a file `Blue/02 Rain.flac` with the same audio and
+  different tags.
+- Event: A Sync runs.
+- Result:
+  1. The File Hash of the Server file is not in the File History of the
+     Missing Track. MediaLayer does not replace or remove the Server
+     file (rule 14).
+  2. MediaLayer asks Dean: "Server has a file with the audio of this
+     track at the same path. Restore that file?"
+- Rules: 14.
 
-**S24. The only copy of a missing track is in the SSD's trash, and its
-30 days end.**
-- MediaLayer does not empty it from the trash, because a missing track
-  needs it. When Dean connects the SSD, MediaLayer restores it.
-- Rule 4, Part 3 "Trash".
+**S24. The 30 days end for the only copy of a Missing Track.**
+- Setup: The track `Rain` is a Missing Track. The only copy of `Rain`
+  is in the Trash of the SSD. The SSD is not connected.
+- Event: The 30 days of that copy in the Trash end.
+- Result: MediaLayer does not delete the copy from the Trash of the SSD,
+  because the File Hash of the copy is in the File History of a Missing
+  Track. When Dean connects the
+  SSD, MediaLayer restores the copy to Proton.
+- Rules: 4, Part 3 "The Trash".
 
-**S25. A missing track has a duplicate in the library.**
-- MediaLayer shows: "This track is missing. Another file has the same
-  audio. Relink the missing track to it?" Dean decides.
-- "Missing tracks".
+**S25. A Library file has the Audio Hash of a Missing Track.**
+- Setup: The track `Rain` on the album `Blue` is a Missing Track. The
+  Library has the track `Rain` on the compilation `Best Of`, with the
+  same Audio Hash.
+- Event: A Sync runs.
+- Result: MediaLayer shows: "This track is missing. Another file has the
+  same audio. Relink the missing track to that file?" Dean decides.
+- Rules: Part 3 "Missing Tracks".
 
-**S26. Dean picks a keeper.** Version A and version B are duplicates.
-Dean keeps A and deletes B. Later, an old folder on the server has a
-third copy with B's exact bytes, at a new path.
-- The third copy's hash is in B's history, and no library file has that
-  hash. MediaLayer moves it to the server's trash, with the reason
-  "Deleted in MediaLayer".
-- If the third copy had other bytes, MediaLayer would import it as a
-  duplicate of A (rule 18), and show "Pick a keeper" again.
-- Rules 16 and 18.
+**S26. Dean picks a keeper, and an old copy appears later.**
+- Setup: The Library has two Duplicates of `Rain`: file A and file B.
+  Dean picks file A as the keeper, so MediaLayer deletes file B.
+- Event: One month later, Dean copies an old folder into the Server.
+  The old folder has a file with the same bytes as file B, at a New
+  Path.
+- Result:
+  1. The File Hash of that file is in the File History of file B, and
+     file B is in the Deletions Log. So that file is a Deleted File.
+  2. MediaLayer moves that file to the Trash of the Server, with the
+     reason "Deleted in MediaLayer" (rule 16).
+  3. A file with different bytes and the same audio as file B is not a
+     Deleted File. MediaLayer imports such a file, as a Duplicate of
+     file A (rule 18). Then MediaLayer shows "Pick a keeper" again.
+- Rules: 16 and 18.
 
-**S27. Dean moves a deleted file back into the server's folder by
-hand.**
-- Its hash is in the history of a deleted file, so MediaLayer moves it
-  to trash again. It shows: "This file was deleted in MediaLayer on
-  2026-12-01. To get it back, use Undo Delete."
-- Undo Delete copies the file from a trash back to Proton, and takes it
-  off the deletions log.
-- If Dean puts the file on Proton instead, it is a new library file
-  (rule 12), and MediaLayer takes it off the deletions log.
-- Rule 16.
+**S27. Dean puts a Deleted File back into the Server by hand.**
+- Setup: Dean deleted the file `Live/01 Intro.flac` in MediaLayer on
+  1 December 2026.
+- Event: Dean copies `Live/01 Intro.flac` from a backup into the Server
+  folder by hand.
+- Result:
+  1. The file is a Deleted File. MediaLayer moves the file to the Trash
+     of the Server again.
+  2. MediaLayer shows: "You deleted this file in MediaLayer on
+     2026-12-01. To get the file back, select Undo Delete."
+  3. Undo Delete copies the file from a Trash back to Proton, and
+     removes the file from the Deletions Log.
+  4. If Dean copies the file to Proton instead of the Server, the file
+     is a new Library file (rule 12). MediaLayer removes the file from
+     the Deletions Log.
+- Rules: 12 and 16, Part 3 "The Deletions Log and Undo Delete".
 
-**S28. The SSD comes back after two retags and a move.** While the SSD
-was offline, Dean retagged a track twice and moved it in MediaLayer.
-- The SSD's file is at the old path, with the oldest hash. That hash is
-  in the track's file history.
-- MediaLayer moves the file to the new library path and replaces it
-  with the current file. It does not import it, and the library does
-  not get a duplicate.
-- Rule 15.
+**S28. The SSD comes back after two retags and a move.**
+- Setup: The SSD has the file `Blue/02 Rain.flac`. The SSD is not
+  connected.
+- Event: While the SSD is not connected, Dean retags the track `Rain`
+  (`Blue/02 Rain.flac`) two times in MediaLayer on Mac 1. Then Dean
+  moves the track to `Jazz/Blue/02 Rain.flac` in MediaLayer.
+  Then Dean connects the SSD.
+- Result:
+  1. The SSD file is at the old path, with the oldest File Hash. That
+     File Hash is in the File History of `Rain`.
+  2. MediaLayer moves the SSD file to `Jazz/Blue/02 Rain.flac`, and
+     replaces the SSD file with the current Library file.
+  3. MediaLayer does not import the SSD file. The Library does not get a
+     Duplicate.
+- Rules: 15.
 
 ### Damage and attacks
 
-**S29. Ransomware encrypts and renames the server's music.** Each file
-becomes `<name>.flac.locked`.
-- The library paths are now empty on the server. MediaLayer copies the
-  library's files back to them.
-- The `.locked` files are at new paths, and are not media that
-  MediaLayer can read. MediaLayer leaves them and lists them as "not
-  imported" (rule 18). It does not import them.
-- If the ransomware keeps the names, the files at library paths do not
-  decode or have other content. MediaLayer replaces them (rule 17). The
-  encrypted files go to trash.
-- Rules 17 and 18.
+**S29. Ransomware encrypts and renames the music on the Server.**
+- Setup: Dean's setup.
+- Event: Ransomware on the server encrypts each file in the Server, and renames each file to `<name>.flac.locked`.
+- Result:
+  1. The Library Paths on the Server are now empty. MediaLayer copies
+     the Library files back to the Server (rule 12).
+  2. The `.locked` files are at New Paths, and are not Audio Files.
+     MediaLayer does not import the `.locked` files, and shows the
+     `.locked` files as "not imported" (rule 18).
+  3. If the ransomware keeps the names, the encrypted files at the
+     Library Paths are different files. MediaLayer moves the encrypted
+     files to the Trash of the Server, and copies the Library files to
+     the Server (rule 17).
+- Rules: 12, 17 and 18.
 
-**S30. A program writes 2,000 new music files to the server in one
+**S30. A program writes 2,000 new Audio Files into the Server in one
 day.**
-- MediaLayer pauses the imports from the server at 100 files, and asks
-  Dean.
-- Rule 18, Part 3 "Pauses".
+- Setup: Dean's setup. The first Sync of the Server is complete.
+- Event: A program writes 2,000 new Audio Files into the Server in one
+  day.
+- Result: MediaLayer imports 100 files. Then MediaLayer stops the
+  imports from the Server and asks Dean.
+- Rules: 18, Part 3 "When MediaLayer pauses".
 
-**S31. A FLAC file on Proton is damaged.**
-- The file changed and does not decode. MediaLayer moves it to Proton's
-  trash and restores the last good file from the SSD.
-- Rule 10.
+**S31. A FLAC file on Proton becomes damaged.**
+- Setup: Dean's setup.
+- Event: The file `Blue/03 Sun.flac` on Proton changes, and the file
+  does not decode now.
+- Result: MediaLayer moves the damaged file to the Trash of Proton, and
+  restores a good copy to Proton from the SSD.
+- Rules: 10.
 
-### More than one writer
+**S32. A FLAC file on Proton becomes damaged, and no Secondary has a
+good copy.**
+- Setup: Only Proton has the file `Blue/04 Moon.flac`.
+- Event: The file `Blue/04 Moon.flac` on Proton changes, and the file
+  does not decode now.
+- Result: MediaLayer keeps the damaged file on Proton, and marks the
+  track as damaged. MediaLayer does not move the only copy to the Trash.
+- Rules: 10.
 
-**S32. Dean's second Mac.** Dean installs MediaLayer on a second Mac and
-signs in to Proton.
-- The second Mac opens the library from Proton and is a writer. It
-  reads the list of sources from `repo.json` and asks for each sign-in.
-- If Dean does not sign in to the server on the second Mac, the second
-  Mac skips the server. The first Mac syncs it. On the second Mac, the
-  server shows "not reachable from this Mac".
-- R6, R8.
+**S33. A person changes a cover image on Drive.**
+- Setup: Dean's setup. A person has edit access to Drive by mistake.
+- Event: The person replaces `Blue/cover.jpg` on Drive with a different
+  image.
+- Result: The file at the Library Path `Blue/cover.jpg` on Drive is a
+  different file. MediaLayer moves that file to the Trash of Drive, and
+  copies the Library file `Blue/cover.jpg` to Drive.
+- Rules: 17.
 
-**S33. Both Macs make changes at the same time.**
-- The Mac that holds the sync lock writes. The other Mac waits. Then it
-  takes the newest snapshot before it writes.
-- When the second Mac's tag edit is for a file that the first Mac
-  changed in the meantime, the second Mac shows both sets of tags
-  and asks again.
-- Rule 5.
+### More than one Writer
 
-**S34. One Mac does a long import while the other Mac edits a tag.**
-- The import releases the lock every 10 minutes. The tag edit goes in
-  then.
-- R11.
+**S34. Dean sets up Mac 2.**
+- Setup: Dean's setup. Dean's second Mac does not have MediaLayer.
+- Event: Dean installs MediaLayer on the second Mac, and signs in to
+  Proton Drive on Mac 2.
+- Result:
+  1. Mac 2 opens the Library from Proton. Mac 2 is a Writer.
+  2. Mac 2 reads the list of Sources from `repo.json`, and asks Dean to
+     sign in to each Source that needs a sign-in.
+  3. If Dean does not sign in to the Server on Mac 2, Mac 2 skips the
+     Server. Mac 1 does the Sync of the Server. Mac 2 shows the Server as "not
+     reachable from this device".
+- Rules: R6, R8.
 
-**S35. Dean makes the SSD the Primary while the second Mac is off.**
-- MediaLayer syncs first. Then it makes the SSD the Primary, and writes
-  the new `repo.json` to the SSD and to Proton.
-- When the second Mac starts, it reads Proton's `repo.json`, sees the
-  move, and follows it. It has no access to the SSD (a disk on the first
-  Mac), so it becomes a reader. MediaLayer warned Dean about this before
-  the move.
-- R3.
+**S35. Mac 1 and Mac 2 make changes at the same time.**
+- Setup: Dean's setup. Mac 2 is a second Writer.
+- Event: Dean retags the album `Blue` on Mac 1. At the same time, Dean
+  retags the track `Blue/01 Song.flac` on Mac 2.
+- Result:
+  1. Mac 1 holds the sync lock, and writes the change from Mac 1. Mac 2
+     waits.
+  2. Mac 2 gets the newest Snapshot. The track `Blue/01 Song.flac`
+     changed after Mac 2 read the track. Mac 2 shows the two sets of
+     tags, and asks Dean which set to keep.
+- Rules: 5, Part 3 "One Writer at a time".
 
-**S36. Dean's Mac is lost.**
-- Each source holds the full library and catalog.
-- Dean installs MediaLayer on a new Mac, opens the library from any
-  source, and signs in to Proton. The new Mac is a writer.
-- His playlists, ratings and play counts were in the lost Mac's
-  personal database. They are lost, except the playlists that he
-  shared. Personal database sync, a later milestone, removes this risk.
-- R6, R12, R13.
+**S36. Mac 1 imports for a long time while Dean edits a tag on Mac 2.**
+- Setup: Mac 2 is a second Writer. Mac 1 does the first import of the
+  SSD (scenario S3). The import takes 11 hours.
+- Event: Dean edits a tag on Mac 2.
+- Result: Within 10 minutes, Mac 1 releases the sync lock. Mac 2 writes
+  the change from Mac 2. Then Mac 1 takes the sync lock again and
+  continues the import.
+- Rules: R11.
 
-**S37. Proton is not reachable.**
-- Dean's Mac plays from the SSD or the server. It does not edit, import
-  or delete. Each source shows its state.
-- When Proton is reachable again, MediaLayer syncs.
-- R10.
+**S37. Dean makes the SSD the Primary while Mac 2 is off.**
+- Setup: Dean's setup. Mac 2 is a second Writer. Mac 2 is off.
+- Event: On Mac 1, Dean selects "Make Primary" for the SSD.
+- Result:
+  1. Before the change, MediaLayer warns Dean: "Mac 2 has no access to
+     SSD. Mac 2 will become a Reader."
+  2. MediaLayer does a Sync. Then MediaLayer makes the SSD the Primary, and
+     writes the new `repo.json` to the SSD and to Proton.
+  3. When Mac 2 starts, Mac 2 reads the `repo.json` of Proton and finds
+     the change. Mac 2 cannot reach the SSD, because the SSD is connected
+     to Mac 1 only. So Mac 2 becomes a Reader.
+- Rules: R3.
+
+**S38. "Make Primary" fails because the old Primary is full.**
+- Setup: Dean's setup. Proton is full.
+- Event: On Mac 1, Dean selects "Make Primary" for the Server.
+- Result: Proton refuses the new `repo.json`. MediaLayer cancels the
+  change, and Proton stays the Primary. MediaLayer tells Dean to make
+  space on Proton and try again. So two Writers never use two different
+  Primaries.
+- Rules: R3.
+
+**S39. The Proton Drive service closes Dean's account.**
+- Setup: Dean's setup. Mac 2 is a second Writer.
+- Event: The Proton Drive service closes Dean's account. MediaLayer
+  cannot list Proton.
+- Result:
+  1. MediaLayer stops each Sync (rule 1).
+  2. Dean selects "Replace the lost Primary" on Mac 1, and selects the
+     SSD. The SSD is Complete. MediaLayer makes the SSD the Primary,
+     increases the Generation, and writes the new `repo.json` to the
+     SSD, the Server and Drive.
+  3. Mac 2 cannot reach Proton. Mac 2 finds the newer Generation on the
+     Server, and asks Dean before Mac 2 uses the new Primary.
+- Rules: 1, R4.
+
+**S40. Dean loses Mac 1.**
+- Setup: Dean's setup. Each Source holds the full Library and the
+  Catalog.
+- Event: Dean loses Mac 1. Dean installs MediaLayer on a new Mac. Dean
+  connects the external SSD to the new Mac, opens the Library from the
+  SSD, and signs in to Proton Drive on the new Mac.
+- Result:
+  1. MediaLayer on the new Mac is a Writer.
+  2. The playlists, ratings and play counts of Mac 1 were in the
+     Personal Database of Mac 1. Dean loses that data. The playlists that
+     Dean shared stay in the Library. A later milestone (sync of
+     Personal Databases) removes this risk.
+- Rules: R6, R12, R13.
+
+**S41. Mac 1 cannot reach Proton.**
+- Setup: Dean's setup.
+- Event: Mac 1 cannot reach Proton.
+- Result:
+  1. Mac 1 plays music from the SSD or the Server. Mac 1 does not edit,
+     import or delete.
+  2. Mac 1 shows the state of each Source.
+  3. When Mac 1 can reach Proton again, Mac 1 starts a Sync.
+- Rules: R10.
 
 ### Readers
 
-**S38. Dean's daughter opens the shared copy.** Dean adds a Google Drive
-folder as a Secondary and shares it view-only with his daughter. She
-opens it in MediaLayer on her iPhone.
-- She cannot write to the Primary, so her installation is a reader.
-- She browses, plays and keeps albums offline. She makes playlists and
-  rates tracks, and her play counts go up. All of this is in her
-  personal database on her phone.
-- She sees Dean's shared playlists, read-only. She does not see his
-  ratings or play counts.
-- Nothing she does writes to the Drive folder.
-- Rule 5, R9.
+**S42. Dean's daughter opens Drive.**
+- Setup: Dean's setup. Dean shares Drive view-only with his daughters.
+- Event: Dean's daughter opens Drive in MediaLayer on iPhone D.
+- Result:
+  1. iPhone D cannot write to Proton, so iPhone D is a Reader.
+  2. On iPhone D, Dean's daughter can browse, play and keep albums
+     offline. Dean's daughter can make playlists and rate tracks.
+     MediaLayer on iPhone D counts the plays. iPhone D keeps all this
+     data in its Personal Database.
+  3. iPhone D shows the playlists that Dean shared, read-only. iPhone D
+     does not show the ratings or the play counts of Dean.
+  4. iPhone D writes nothing to Drive.
+- Rules: 5, R9.
 
-**S39. Dean deletes a track that is in his daughter's playlist.**
-- Her next snapshot does not have the track. Her playlist keeps the
-  item and shows it as not available.
-- If Dean uses Undo Delete, her playlist finds the track again by its
-  file id.
-- R16, R13.
+**S43. Dean deletes a track that is in a playlist on iPhone D.**
+- Setup: The playlist `Road Trip` on iPhone D has the track `Rain`.
+- Event: Dean deletes `Rain` in MediaLayer on Mac 1.
+- Result:
+  1. The next Snapshot on iPhone D does not have `Rain`. The playlist
+     `Road Trip` keeps the item, and shows the item as "not available".
+  2. If Dean uses Undo Delete, iPhone D finds `Rain` again by its file
+     id.
+- Rules: R13, R16.
 
-**S40. Dean retags a track that his daughter rated.**
-- The file id stays the same, so her rating stays on the track. Her
-  reference gets the new hash and path.
-- R16.
+**S44. Dean retags a track that has a rating on iPhone D.**
+- Setup: Dean's daughter gave the track `Rain` five stars on iPhone D.
+- Event: Dean retags `Rain` in MediaLayer on Mac 1.
+- Result: The file id of `Rain` does not change, so the rating stays on
+  `Rain`. iPhone D updates the reference with the new File Hash and
+  path.
+- Rules: R16.
 
-**S41. Dean's daughter has edit access to the Drive folder by
-mistake.**
-- Her installation is still a reader, because she cannot write to the
-  Primary. MediaLayer refuses every write.
-- If she adds a file with Google's web site, the file is at a new path
-  on a Secondary. "Import new files" is off for a shared Secondary
-  (question 1 in Part 6), so MediaLayer lists it as "not imported".
-- If Dean tries to make the Drive folder the Primary, MediaLayer warns
-  him that other people can write to it.
-- Rules 5 and 18, R3.
+**S45. Dean's daughter has edit access to Drive by mistake.**
+- Setup: Dean shared Drive with edit access by mistake.
+- Event: Dean's daughter adds the file `My Song.mp3` to Drive on the
+  Google Drive web site.
+- Result:
+  1. iPhone D is still a Reader, because iPhone D cannot write to
+     Proton. MediaLayer on iPhone D refuses each write.
+  2. In the next Sync on Mac 1, `My Song.mp3` is at a New Path on Drive.
+     MediaLayer turned off imports for Drive, because Dean shares Drive
+     (Part 8, question 1). So MediaLayer shows `My Song.mp3` as "not imported".
+  3. If Dean selects "Make Primary" for Drive, MediaLayer warns Dean that
+     other people can write to Drive.
+- Rules: 5 and 18, R3.
 
-**S42. Dean's sync is copying to the Drive folder while his daughter
-opens it.**
-- Her installation sees that the folder's `member.json` says copying.
-  It keeps her current snapshot and tries again later.
-- Rule 5.
+**S46. Mac 1 copies to Drive while Dean's daughter opens Drive.**
+- Setup: Dean's setup.
+- Event: Mac 1 does a Sync and copies files to Drive. At that time,
+  Dean's daughter opens Drive on iPhone D.
+- Result: iPhone D finds the state "copying" in the `member.json` of
+  Drive. iPhone D keeps its current Snapshot, and tries again later.
+- Rules: 5, Part 5 "Records".
 
-**S43. Dean stops sharing the folder.**
-- Her installation cannot open the library. It keeps her personal
-  database, and shows that the library is not available.
-- R13.
+**S47. Dean stops the share of Drive.**
+- Setup: Dean's setup.
+- Event: Dean stops the share of Drive with his daughters.
+- Result: iPhone D cannot open the Library. iPhone D keeps its Personal
+  Database, and shows that the Library is not available.
+- Rules: R13.
 
-**S44. Dean's daughter opens two libraries.**
-- Her personal database keeps the library id in each reference, so the
-  playlists of each library stay apart.
-- R16.
+**S48. Dean's daughter opens a second Library.**
+- Setup: iPhone D has the Library on Drive. A friend shares a second
+  Library with Dean's daughter.
+- Event: Dean's daughter opens the second Library on iPhone D.
+- Result: Each reference in the Personal Database of iPhone D holds its
+  Library id. So the playlists of the two Libraries stay apart.
+- Rules: R16.
 
-### The helper
+### The Host Helper
 
-**S45. The helper is stopped, or its inventory is old.**
-- MediaLayer uses only the rows that match its own listing. For other
-  files, it reads the server over the network. The sync is slower.
-  Nothing else changes.
-- R17, R20.
+**S49. The Host Helper stops, and the Inventory becomes old.**
+- Setup: Dean's setup. The Host Helper on the server stopped two days
+  ago.
+- Event: A Sync runs.
+- Result: MediaLayer uses only the Inventory rows that match the
+  listing that MediaLayer made of the Server. For the other files,
+  MediaLayer reads the files on the Server over the network. The Sync
+  is slower. MediaLayer makes no other change.
+- Rules: R17, R20.
 
-**S46. The helper has a different parser version.**
-- MediaLayer does not use its tags and art. It reads the headers
-  itself. It still uses the hashes if the hash version matches.
-- R20.
+**S50. The Host Helper has a different parser version.**
+- Setup: Dean's setup. The Host Helper on the server is an older
+  version, with a different parser version.
+- Event: A Sync runs.
+- Result: MediaLayer does not use the tags and art from the Inventory.
+  MediaLayer reads the headers of the files over the network. If the
+  hash version is the same, MediaLayer still uses the hashes from the
+  Inventory.
+- Rules: R20.
 
-### Names and sources
+### Names and Sources
 
-**S47. Names that differ only by case.**
-- Case 1: the server is the Primary, and it is case-sensitive. It has
-  `Track.flac` and `track.flac`. The SSD ignores case and cannot hold
-  both. MediaLayer asks Dean to rename one of them on the server. Until
-  he does, the SSD shows "incomplete".
-- Case 2: Proton is the Primary, and it ignores case. The library has
-  `Track.flac`. The server is case-sensitive, and has `Track.flac` and
-  `track.flac`. The server's `Track.flac` is at the library path. Its
-  `track.flac` is at a new path. Rules 13 to 18 handle it like any other file, and
-  an import gets a suffix.
-- Part 3, "Matching names".
+**S51. Two names are different only in the case of letters.**
+- Case 1:
+  - Setup: Sam's server folder `/srv/music` is the Primary. Sam's
+    server does not ignore case. `/srv/music` has `Track.flac` and
+    `track.flac`. The folder `/Volumes/Sam/Music` on Sam's external disk
+    is a Secondary. The external disk ignores case.
+  - Result: MediaLayer asks Sam to rename one of the two files in
+    `/srv/music`. Until Sam renames the file, MediaLayer shows
+    `/Volumes/Sam/Music` as "incomplete".
+- Case 2:
+  - Setup: Dean's setup. Proton ignores case. The Library has
+    `Track.flac`. The Server does not ignore case. The Server has
+    `Track.flac` and `track.flac`.
+  - Result: The Server file `Track.flac` is at the Library Path. The
+    Server file `track.flac` is at a New Path. MediaLayer applies rules
+    13 to 18 to `track.flac`, as to any other file. If MediaLayer
+    imports `track.flac`, MediaLayer gives the imported file on Proton a
+    name with a suffix.
+- Rules: Part 1 "The path model", statements 6 and 7.
 
-**S48. Proton has the same bytes at two paths.**
-- Both are library files (rule 12). MediaLayer shows them together. It does
-  not remove either one. Dean can pick a keeper.
-- R14.
+**S52. Proton has the same bytes at two paths.**
+- Setup: Proton has the same bytes at `A/x.flac` and `B/x.flac`.
+- Event: A Sync runs.
+- Result: Both files are Library files (rule 12). MediaLayer shows the
+  two files together as Duplicates. MediaLayer does not remove either
+  file. Dean can pick a keeper.
+- Rules: 12, R14.
 
-**S49. Dean removes the server as a source.**
-- MediaLayer stops syncing the server, and takes it off the list of
-  sources. It does not remove any file from the server.
-- If Dean adds the server again later, MediaLayer handles it as a new
-  source (S4).
-- R5.
+**S53. Dean removes the Server as a Source.**
+- Setup: Dean's setup.
+- Event: On Mac 1, Dean removes the Server from the Library.
+- Result:
+  1. MediaLayer stops the Sync of the Server, and removes the Server from
+     the list of Sources. MediaLayer does not remove any file from the
+     Server.
+  2. If Dean adds the Server again later, MediaLayer handles the Server
+     as a new Source (scenario S4).
+- Rules: R5.
 
-**S50. The Primary's `.medialayer` folder is deleted.**
-- MediaLayer stops the sync (rule 1). It offers to rebuild `.medialayer` on
-  the Primary from the newest snapshot on a Secondary.
-- Rule 1.
+**S54. A person deletes the `.medialayer` folder on Proton.**
+- Setup: Dean's setup.
+- Event: A person deletes the folder `Music/.medialayer` on Proton.
+- Result: MediaLayer stops the Sync (rule 1). MediaLayer offers to make
+  the folder `Music/.medialayer` on Proton again from the newest
+  Snapshot on a Secondary.
+- Rules: 1.
 
-**S51. Proton closes Dean's account, and the Primary is lost.**
-- Each sync stops, because MediaLayer cannot list the Primary (rule 1).
-- Dean chooses "Replace the lost Primary" and picks the SSD, which is
-  complete. MediaLayer raises the generation and writes the new
-  `repo.json` to the SSD, the server and the Drive folder.
-- Dean's second Mac cannot reach Proton. It finds the newer generation
-  on the server, and asks Dean before it follows.
-- R4.
+### Paths
 
-**S52. Make Primary, and the old Primary cannot take the record.** Dean
-makes the server the Primary, but Proton refuses the write of the new
-`repo.json`, because Proton is full.
-- MediaLayer undoes the switch. Proton stays the Primary. MediaLayer
-  tells Dean to free space on Proton and try again.
-- So two writers never use two different primaries.
-- R3.
+**S55. Dean copies a file into the SSD, and Proton already has the
+file at a different path.**
+- Setup: Dean's setup. Proton has the file `Blue/01 Song.flac`. The SSD
+  has the same file at `Blue/01 Song.flac`.
+- Event: Dean copies the same file, with the same bytes, into the SSD
+  at `Favourites/Song.flac`, with the Finder.
+- Result:
+  1. In the next Sync, `Favourites/Song.flac` is at a New Path on the
+     SSD. The File Hash of `Favourites/Song.flac` is the File Hash of the
+     Library file `Blue/01 Song.flac`.
+  2. MediaLayer does not import `Favourites/Song.flac`. Proton does not
+     get a second copy at `Favourites/Song.flac` (rule 15, before rule
+     18).
+  3. The SSD already has the Library file at `Blue/01 Song.flac`. So
+     MediaLayer moves `Favourites/Song.flac` to the Trash of the SSD.
+  4. The activity list shows: "SSD: `Favourites/Song.flac` is already in
+     the Library at `Blue/01 Song.flac`. MediaLayer moved the copy to the
+     Trash of SSD."
+  5. To keep the file at two paths, Dean must copy the file to
+     `Favourites/Song.flac` on Proton. To group tracks without a second
+     copy, Dean can make a playlist.
+- Rules: 15, Part 1 "The path model", statement 4.
 
-**S53. A FLAC file on Proton is damaged, and no Secondary has a good
-copy.**
-- MediaLayer leaves the file on Proton, and marks the track as damaged.
-  It does not move the only copy to trash.
-- Rule 10.
+**S56. Dean copies a file into the SSD that has the same audio as a
+Library file, and different tags.**
+- Setup: Dean's setup. Proton has the file `Blue/01 Song.flac`.
+- Event: Dean copies a retagged copy of `Blue/01 Song.flac` into the SSD
+  at `Favourites/Song.flac`. The retagged copy has the same Audio Hash
+  as `Blue/01 Song.flac`, and a different File Hash. Then a Sync runs.
+- Result:
+  1. The File Hash of `Favourites/Song.flac` is not in the File History
+     of a Library file, so rule 15 does not match.
+     `Favourites/Song.flac` is at a New Path (rule 18).
+  2. MediaLayer imports `Favourites/Song.flac` to Proton at
+     `Favourites/Song.flac`, and copies the file to the Server and Drive.
+  3. `Favourites/Song.flac` and `Blue/01 Song.flac` are Duplicates.
+     MediaLayer shows "Pick a keeper".
+- Rules: 18, R14.
 
-**S54. Dean's daughter's copy of the Drive folder has a changed cover
-image.** Someone with edit access replaced `cover.jpg` in an album
-folder.
-- The cover is at a library path with other content. MediaLayer
-  replaces it with the library's cover. The changed cover goes to
-  trash.
-- Rule 17.
+**S57. Dean reorganises the folders on the SSD.**
+- Setup: Dean's setup. The SSD has each Library file at its Library
+  Path.
+- Event: Dean renames the folder `Blue` on the SSD to `Joni Mitchell -
+  Blue`, with the Finder. Then a Sync runs.
+- Result:
+  1. The files in `Joni Mitchell - Blue` on the SSD have the File Hashes
+     of the Library files in `Blue`. The SSD does not have these Library
+     files at their Library Paths.
+  2. MediaLayer moves each file back to its Library Path in `Blue` on
+     the SSD (rule 15). No data goes over the network.
+  3. To keep the new name, Dean must rename the folder on Proton or in
+     MediaLayer. Then MediaLayer moves the files on each Secondary
+     (rule 8).
+- Rules: 15, Part 1 "The path model", statement 5.
+
+**S58. A tool writes a name on the Server in a different Unicode form.**
+- Setup: Dean's setup. Proton has the file `Café/01 Intro.flac`, with
+  the one character `é`. The Server has a copy at the same path.
+- Event: A tool on Dean's server renames the folder `Café` on the
+  Server to the form with `e` and a separate accent. Then a Sync runs.
+- Result: The two names are the same path in NFC form. MediaLayer treats
+  the Server file as the file at the Library Path (rule 13). MediaLayer
+  does not rename the file, and does not copy the file again.
+- Rules: 13, Part 1 "The path model", statement 6.
+
+**S59. The Server cannot hold a Library Path.**
+- Setup: Dean's setup. Proton has the file `AC:DC/Back in Black.flac`.
+  In this scenario, Mac 1 reaches the Server through an SMB share. The
+  SMB share refuses the character `:`.
+- Event: A Sync runs.
+- Result:
+  1. MediaLayer cannot write `AC:DC/Back in Black.flac` to the Server.
+     MediaLayer does not write the file to the Server with a different
+     name.
+  2. MediaLayer shows the Server as "incomplete", and shows: "Server
+     cannot hold 1 path. Rename `AC:DC` in the Library."
+  3. Dean renames the folder to `AC-DC` in MediaLayer. In the next Sync,
+     MediaLayer moves the copies on the SSD and Drive to `AC-DC` (rule
+     8). MediaLayer copies the file to the Server at
+     `AC-DC/Back in Black.flac` (rule 12). Then MediaLayer shows the
+     Server as "synced".
+- Rules: 8 and 12, Part 1 "The path model", statement 7.
+
+**S60. Proton cannot hold the path of a file that MediaLayer imports.**
+- Setup: Dean's setup. The Server has the file `What?/01 Intro.flac` at
+  a New Path. No Library file has the File Hash of that file. Proton
+  refuses the character `?`.
+- Event: A Sync runs.
+- Result:
+  1. MediaLayer imports the file to Proton at `What_/01 Intro.flac`.
+     MediaLayer shows the two paths to Dean.
+  2. The Server file `What?/01 Intro.flac` is now a copy of a Library
+     file, at a different path. The Server does not have the file at
+     `What_/01 Intro.flac`. So MediaLayer moves the Server file to
+     `What_/01 Intro.flac` (rule 15).
+- Rules: 15 and 18, Part 1 "The path model", statement 7.
+
+**S61. Dean changes only the case of a folder name on Proton.**
+- Setup: Dean's setup. The Library has the folder `blue`. The SSD
+  ignores case. The Server and Drive do not ignore case.
+- Event: Dean renames the folder `blue` to `Blue` in the Proton Drive
+  web app. Then a Sync runs.
+- Result:
+  1. On the Primary, `blue` and `Blue` are different names. So the
+     files moved from `blue` to `Blue`.
+  2. MediaLayer renames the folder to `Blue` on the SSD, on the Server
+     and on Drive (rule 8). No data goes over the network.
+- Rules: 8, Part 1 "The path model", statement 7.
 
 ## Part 8. Open questions
 
-1. **Imports from a shared Secondary.** I recommend: "Import new files"
-   is off by default for a Secondary that is shared with readers, and on
-   for the others. A writer can change it for each Secondary.
-2. **"Far fewer files".** I recommend: MediaLayer stops when the
-   Primary's listing has 10% fewer files than the catalog, or 500 fewer,
-   whichever is smaller. For a small library, the writer can choose
-   "This is correct, continue", which handles each gone file by rule 9.
-3. **Edits while the Primary is not reachable.** I recommend: refuse
-   them (R10). The alternative is a queue of edits that MediaLayer
-   writes later. A queue needs conflict handling.
-4. **Shared playlists.** I recommend: any writer can edit a shared
-   playlist. When a writer shares a playlist, MediaLayer copies it into
-   the library. The copy in the writer's personal database stays.
-5. **Import limit.** I recommend 100 files a day per Secondary, after
-   its first sync.
-6. **Trash and storage quotas.** Trash uses space on each source for 30
-   days. I recommend: show the size of each trash, and offer "Empty
-   trash now" to a writer. A full source stops its sync with a message.
-7. **What readers can see.** Readers can read the list of sources, the
-   deletions log and the names of the writers' devices. I recommend: accept
-   this. To hide it, the catalog for a shared Secondary would need to
-   be a reduced copy.
-8. **The order of the principles.** "No surprises" is last, below
-   "every copy is complete", because MediaLayer undoes changes made on
-   a Secondary even when that surprises the user. I recommend this
-   order. The other choice is to put "no surprises" second, and to ask
-   before MediaLayer undoes a change on a Secondary.
+1. **Imports from a shared Secondary.** Recommendation: imports are off
+   for a Secondary that a Writer shares with Readers. Imports are on for
+   all other Secondaries. A Writer can change this setting for each
+   Secondary.
+2. **"Far fewer files".** Recommendation: MediaLayer stops when the
+   listing of the Primary has at least 10% fewer files than the Catalog,
+   or at least 500 fewer files. MediaLayer uses the smaller of the two
+   numbers. When MediaLayer stops, the user can select "This is correct,
+   continue".
+   Then MediaLayer applies rule 9 to each file that is gone.
+3. **Edits while the Primary is not reachable.** Recommendation:
+   MediaLayer refuses these edits (R10). The other choice is a queue of
+   edits that MediaLayer writes later. A queue needs rules for
+   conflicts.
+4. **Shared playlists.** Recommendation: each Writer can edit a shared
+   playlist. When a Writer shares a playlist, MediaLayer copies the
+   playlist into the Library. The playlist also stays in the Personal
+   Database of that Writer.
+5. **Import limit.** Recommendation: 100 files in one day for each
+   Secondary, after the first Sync of that Secondary.
+6. **Trash and storage space.** The Trash of each Source uses space on
+   that Source for 30 days. Recommendation: MediaLayer shows the size of
+   each Trash, and gives the Writer the action "Empty Trash now". When a
+   Source is full, MediaLayer stops the Sync of that Source and shows a
+   message.
+7. **What Readers can see.** A Reader can read the list of Sources, the
+   Deletions Log and the names of the devices of the Writers.
+   Recommendation: Dean accepts that a Reader can read this data. To hide this data, MediaLayer must put a
+   smaller copy of the Catalog on a shared Secondary.
+8. **The order of the principles.** "No surprises" is the last
+   principle, after "The Primary is the Library". So MediaLayer replaces
+   a changed file on a Secondary, even when the replacement surprises
+   the user. Recommendation: keep this order. The other choice is to put
+   "No surprises" second. Then MediaLayer asks before MediaLayer
+   replaces a changed file on a Secondary.
