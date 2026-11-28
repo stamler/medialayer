@@ -20,7 +20,7 @@ This spec has eight parts:
 2. Part 2 gives the 18 sync rules. MediaLayer applies the sync rules
    in their order.
 3. Part 3 tells how MediaLayer does the steps in the rules.
-4. Part 4 gives the general rules R1 to R23. The general rules do not
+4. Part 4 gives the general rules R1 to R24. The general rules do not
    have an order.
 5. Part 5 tells what each database holds, and how the databases relate.
 6. Part 6 tells what the Host Helper does.
@@ -111,6 +111,8 @@ This spec uses each term below with this meaning only.
 | **Audio File** | A FLAC, ALAC, MP3 or AAC file that MediaLayer can read. MediaLayer must also be able to decode a FLAC file or an ALAC file. |
 | **Companion File** | An image file, a `.cue` file, a `.log` file or a `.txt` file in a folder that holds Audio Files. |
 | **Trash** | The folder `.medialayer/trash` in a Source. Each Source has its own Trash. |
+| **Trash view** | The view of a Writer that shows each deleted track that a Trash still holds (R24). |
+| **Restore from Trash** | The action "Restore" in the Trash view. "Restore from Trash" puts a deleted track back in the Library (Part 3). It is different from a restore by rules 9, 10 and 14. |
 | **Deletions Log** | A list in the Catalog. The list has each file that a Writer deleted in MediaLayer. |
 | **Deleted File** | A file whose File Hash is in the File History of an entry in the Deletions Log. |
 | **Sync** | A job that a Writer does. In a Sync, the Writer updates the Catalog from the Primary, and makes each Secondary the same as the Primary. |
@@ -389,14 +391,15 @@ MediaLayer does when a Source cannot hold a path.
 ### How MediaLayer copies, imports and restores
 
 - **Copy.** To copy a file to a Secondary (rules 11, 12, 15, 17 and
-  18),
-  MediaLayer writes the file with a temporary name. When the copy is
+  18), MediaLayer writes the file with a temporary name. When the copy is
   complete, MediaLayer gives the file the name in its Library Path.
   Before MediaLayer copies a Library file to a Secondary, MediaLayer
   looks on that Secondary for a file with the same File Hash that is
   not at the Library Path of a Library file with that File Hash. If
   MediaLayer finds such a file, MediaLayer moves that file to the
-  Library Path (rule 15) and copies nothing.
+  Library Path (rule 15) and copies nothing. After "Restore from Trash",
+  MediaLayer also looks in the Trash of that Secondary (Part 3, "Delete,
+  the Trash view and Restore from Trash").
 - **Import.** To import a file from a Secondary (rules 17 and 18),
   MediaLayer copies the file to the Primary at the same Relative Path.
   If the Primary already has that path, MediaLayer adds a suffix to the
@@ -494,31 +497,114 @@ Track, MediaLayer tells the user, and offers to relink the entry to
 that Library file. MediaLayer always asks before MediaLayer relinks an
 entry.
 
-### The Deletions Log and Undo Delete (rules 7 and 16)
+### Delete, the Trash view and Restore from Trash (rules 4, 7 and 16)
 
-When the user of a Writer deletes a track in MediaLayer, MediaLayer
-moves the file on the Primary to the Trash of the Primary. MediaLayer
-adds the path, the file id, the File History and the Audio Hash of the
-track to the Deletions Log.
+MediaLayer does not have the action "Delete" today. This section tells
+how the action works.
 
-MediaLayer does not remove an entry from the Deletions Log because the
-entry is old. MediaLayer removes an entry only in two cases:
+**Delete.** The user of a Writer selects one or more tracks, albums or
+artists, and selects "Delete". MediaLayer does not ask for a
+confirmation, because the user can use "Restore from Trash". For each
+track, MediaLayer does these steps:
+1. MediaLayer moves the file on the Primary to the Trash of the Primary.
+2. MediaLayer adds an entry to the Deletions Log. The entry holds the
+   path, the file id, the File History, the Audio Hash, the tags, the
+   art references, the time of the delete and the name of the device.
+3. MediaLayer removes the track from the Catalog. The Library views do
+   not show the track.
+4. In the next Sync, MediaLayer moves the copy on each Secondary to the
+   Trash of that Secondary (rule 7).
 
-- The user selects "Undo Delete" for the entry. MediaLayer copies the
-  file from a Trash back to the Primary, with the same file id.
-- A person puts a file with a File Hash from that entry on the Primary
-  again. MediaLayer adds the file to the Catalog as a new Library file
-  (rule 12).
+**Where a Trash keeps a file.** A Trash keeps each file at
+`.medialayer/trash/<time>/<Relative Path>` (sync.md). A copy in a Trash
+belongs to the entry in the Deletions Log that has the File Hash and the
+Relative Path of that copy. When two entries have the same File Hash,
+one copy can serve each entry. For the second "Restore from Trash",
+MediaLayer copies the file.
 
-### The Trash (rule 4)
+**The 30-day limit.** For each file in a Trash, the 30 days start when
+MediaLayer moved that file to that Trash. So a copy that MediaLayer
+moves to the Trash of an offline Secondary later (scenario S16) also
+stays in that Trash for 30 days. In the first Sync of a Source after
+the 30 days of a file end, MediaLayer deletes that file from the Trash
+of that Source permanently. The activity list shows each permanent
+delete (R22).
 
-After 30 days, MediaLayer deletes a file from the Trash permanently.
-MediaLayer deletes a file permanently only in this case. MediaLayer
-does not delete a file from the Trash in two cases:
+**The Trash view.** On a Writer, the sidebar shows the item "Trash"
+above the item "Sources". The Trash view shows each deleted track that
+MediaLayer found in a Trash in the last listing of each Source. The
+user can browse the Trash view by genre, artist, composer and album, as
+in the Library views. MediaLayer uses the tags in the Deletions Log for
+these views. For each track, the Trash view shows the date of the
+delete and the days left. The days left are the days of the copy that
+MediaLayer keeps longest. When each Source that has a copy is offline,
+the Trash view shows the track with "Source offline", and "Restore from
+Trash" is not available. A track that no Trash holds is not in the Trash
+view. The entry of that track stays in the Deletions Log (rule 16).
 
-- The clock of the device of the Writer does not agree with the clock of
-  the storage service of the Source.
+**Restore from Trash.** The user selects one or more tracks, albums or
+artists in the Trash view, and selects "Restore". For each track,
+MediaLayer does these steps:
+1. MediaLayer moves the file from the Trash of the Primary back to the
+   path in the Deletions Log entry. When the Trash of the Primary does
+   not have the file, MediaLayer copies the file to the Primary from the
+   fastest Trash that has the file.
+2. When the Primary already has a file at that path, MediaLayer adds a
+   suffix to the name of the restored file, and tells the user the new
+   path.
+3. MediaLayer adds the track to the Catalog again, with the file id, the
+   File History, the tags and the art references from the entry. So
+   each reference in each Personal Database finds the track again
+   (R16).
+4. MediaLayer removes the entry from the Deletions Log.
+5. In the next Sync, rule 12 applies to the restored file. Before
+   MediaLayer copies the file to a Secondary, MediaLayer looks in the
+   Trash of that Secondary for a copy whose File Hash is in the File
+   History of the track. If MediaLayer finds such a copy, MediaLayer
+   moves the copy to the Library Path of the track. If the copy is an
+   older version, MediaLayer then replaces the copy with the current
+   Library file. If MediaLayer finds no such copy, MediaLayer copies the
+   file from the Primary. When a Secondary cannot hold the Library Path,
+   statement 7 of the path model applies.
+
+**Empty Trash.** The user of a Writer can select "Empty Trash" in the
+Trash view. "Empty Trash" applies only to the tracks in the Trash view.
+Other files in a Trash, for example a file that MediaLayer replaced in a
+Sync, stay for their 30 days. MediaLayer does these steps:
+1. MediaLayer lists the Primary and applies rules 1 and 9. If rule 1
+   stops the Sync, MediaLayer does not empty the Trashes. So MediaLayer
+   never deletes the only copy of a file that is gone from the Primary.
+2. MediaLayer asks for a confirmation: "Delete <number> tracks
+   permanently from each Source? You cannot undo this."
+3. When the user confirms, MediaLayer records the time of "Empty Trash"
+   in each entry of these tracks in the Deletions Log.
+4. MediaLayer deletes each copy of these tracks in the Trash of each
+   Source that MediaLayer can reach. In the next Sync of each other
+   Source, MediaLayer deletes each copy that MediaLayer moved to that
+   Trash before the time of "Empty Trash". Any Writer can do this
+   Sync.
+5. The Trash view does not show a copy that MediaLayer moved to a Trash
+   before the time of "Empty Trash". A copy that MediaLayer moves to a
+   Trash after that time starts a new 30 days, and shows in the Trash
+   view.
+
+"Empty Trash" and the 30-day limit are the only two ways in which
+MediaLayer deletes a file permanently.
+
+**Files that MediaLayer keeps in a Trash.** In two cases, MediaLayer
+keeps a file in a Trash. These cases apply to the 30-day limit and to
+"Empty Trash":
+- The clock of the device of the Writer does not agree with the clock
+  of the storage service of the Source.
 - The File Hash of the file is in the File History of a Missing Track.
+
+**When MediaLayer removes an entry from the Deletions Log.** MediaLayer
+does not remove an entry from the Deletions Log because the entry is
+old, or because of "Empty Trash". MediaLayer removes an entry only in
+two cases: the user uses "Restore from Trash" for the track, or a person
+puts a file with a File Hash from that entry on the Primary again. In
+the second case, MediaLayer adds the file to the Catalog as a new
+Library file (rule 12).
 
 ### One Writer at a time (rule 5)
 
@@ -534,7 +620,7 @@ write.
 
 ## Part 4. General rules
 
-The general rules R1 to R23 do not have an order.
+The general rules R1 to R24 do not have an order.
 
 ### Sources and the Primary
 
@@ -604,7 +690,7 @@ device can be a Writer. All other Installations are Readers.
 things:
 - add or remove Sources;
 - edit tags;
-- delete tracks;
+- delete tracks, use "Restore from Trash", and use "Empty Trash";
 - import files;
 - make a Source the Primary;
 - pick a keeper for Duplicates;
@@ -789,6 +875,13 @@ has a Personal Folder.
   other Installation starts again later, the other Installation
   continues with its own file.
 
+### The Trash view
+
+**R24. Only Writers have the Trash view.** A Writer shows the item
+"Trash" in the sidebar, above the item "Sources". A Reader does not
+show the item "Trash", because a Reader cannot use "Restore from Trash"
+or "Empty Trash" (Part 3, "Delete, the Trash view and Restore from Trash").
+
 ## Part 5. The data
 
 ### The Catalog
@@ -805,7 +898,7 @@ Snapshot to `.medialayer/snapshots/` on each Source (sync.md).
 | Tags and art references | |
 | Missing Track marks | Rule 9 |
 | Relinks: an old file id and its new file id | Part 3, "Missing Tracks" |
-| Deletions Log: path, file id, File History, Audio Hash, time of the delete, device | Part 3, "The Deletions Log and Undo Delete" |
+| Deletions Log: path, file id, File History, Audio Hash, tags, art references, time of the delete, device, time of "Empty Trash" | Part 3, "Delete, the Trash view and Restore from Trash" |
 | "Not duplicates" marks | R14 |
 
 The Catalog does not hold playlists, ratings, play counts, or facts
@@ -1220,7 +1313,8 @@ connected.**
   3. MediaLayer shows the SSD as offline.
   4. One month later, Dean connects the SSD. MediaLayer moves each file
      of `Live` on the SSD to the Trash of the SSD, because each of
-     these files is a Deleted File.
+     these files is a Deleted File. Each copy stays in the Trash of the
+     SSD for 30 days, and the Trash view shows the album again.
 - Rules: 2, 7 and 16.
 
 **S17. Dean deletes one of two identical files.**
@@ -1328,7 +1422,7 @@ at the same path.**
   because the File Hash of the copy is in the File History of a Missing
   Track. When Dean connects the
   SSD, MediaLayer restores the copy to Proton.
-- Rules: 4, Part 3 "The Trash".
+- Rules: 4, Part 3 "Delete, the Trash view and Restore from Trash".
 
 **S25. A Library file has the Audio Hash of a Missing Track.**
 - Setup: The track `Rain` on the album `Blue` is a Missing Track. The
@@ -1364,13 +1458,13 @@ at the same path.**
   1. The file is a Deleted File. MediaLayer moves the file to the Trash
      of the Server again.
   2. MediaLayer shows: "You deleted this file in MediaLayer on
-     2026-12-01. To get the file back, select Undo Delete."
-  3. Undo Delete copies the file from a Trash back to Proton, and
-     removes the file from the Deletions Log.
+     2026-12-01. To get the file back, use Restore in the Trash view."
+  3. "Restore from Trash" puts the file back on Proton from a Trash that
+     has the file, and removes the file from the Deletions Log.
   4. If Dean copies the file to Proton instead of the Server, the file
      is a new Library file (rule 12). MediaLayer removes the file from
      the Deletions Log.
-- Rules: 12 and 16, Part 3 "The Deletions Log and Undo Delete".
+- Rules: 12 and 16, Part 3 "Delete, the Trash view and Restore from Trash".
 
 **S28. The SSD comes back after two retags and a move.**
 - Setup: The SSD has the file `Blue/02 Rain.flac`. The SSD is not
@@ -1574,7 +1668,7 @@ good copy.**
 - Result:
   1. The next Snapshot on iPhone D does not have `Rain`. The playlist
      `Road Trip` keeps the item, and shows the item as "not available".
-  2. If Dean uses Undo Delete, iPhone D finds `Rain` again by its file
+  2. If Dean uses "Restore from Trash" for `Rain`, iPhone D finds `Rain` again by its file
      id.
 - Rules: R13, R16.
 
@@ -1805,6 +1899,94 @@ Library file, and different tags.**
      and on Drive (rule 8). No data goes over the network.
 - Rules: 8, Part 1 "The path model", statement 7.
 
+### Delete and the Trash view
+
+**S62. Dean deletes an album, and finds the album in the Trash view.**
+- Setup: Dean's setup. The Library has the album `Live` by the artist
+  `The Band`, with 10 tracks.
+- Event: On Mac 1, Dean selects the album `Live`, and selects "Delete".
+- Result:
+  1. MediaLayer does not ask for a confirmation. MediaLayer moves the 10
+     files on Proton to the Trash of Proton, removes the 10 tracks from
+     the Catalog, and adds 10 entries to the Deletions Log.
+  2. The Library views do not show the album `Live`.
+  3. Dean selects "Trash" in the sidebar, and then the artist
+     `The Band`. The Trash view shows the album `Live`, with "Deleted
+     2026-11-28, 30 days left".
+  4. In the next Sync, MediaLayer moves the copies on the SSD, the
+     Server and Drive to the Trash of each Secondary.
+- Rules: 7, Part 3 "Delete, the Trash view and Restore from Trash".
+
+**S63. Dean restores an album after one Secondary was offline.**
+- Setup: Dean deleted the album `Live` 10 days ago. The SSD was not
+  connected then. The Server and Drive have the files of `Live` in
+  their Trashes. The SSD has the files of `Live` at the old paths.
+- Event: Dean connects the SSD. The connection starts a Sync (R21).
+  After that Sync, Dean selects the album `Live` in the Trash view, and
+  selects "Restore".
+- Result:
+  1. In the Sync, MediaLayer moves the files of `Live` on the SSD to the
+     Trash of the SSD (rule 16).
+  2. "Restore from Trash" moves the 10 files from the Trash of Proton
+     back to the old paths on Proton. MediaLayer adds the 10 tracks to
+     the Catalog again with the same file ids, and removes the 10
+     entries from the Deletions Log.
+  3. In the next Sync, MediaLayer moves the files from the Trash of the
+     SSD, the Server and Drive back to the old paths on each of these
+     Secondaries (rule 12). No data goes over the network.
+  4. The playlist `Road Trip` on iPhone D shows the tracks of `Live`
+     again (R16).
+- Rules: 12 and 16, R16, R21, Part 3 "Delete, the Trash view and
+  Restore from Trash".
+
+**S64. Dean restores a track, and the path is not free now.**
+- Setup: Dean deleted `Blue/01 Song.flac`. Later, Dean added a
+  different file at `Blue/01 Song.flac`.
+- Event: Dean selects the deleted track in the Trash view, and selects
+  "Restore".
+- Result: MediaLayer restores the file to `Blue/01 Song (2).flac` on
+  Proton. MediaLayer tells Dean the new path. In the next Sync,
+  MediaLayer puts the file at `Blue/01 Song (2).flac` on each Secondary.
+- Rules: 12, Part 3 "Delete, the Trash view and Restore from Trash".
+
+**S65. Dean uses "Empty Trash" while the SSD is offline.**
+- Setup: Dean's setup. The Trash view shows 40 tracks. The Trash of the
+  SSD has copies of these tracks. The SSD is not connected.
+- Event: Dean selects "Empty Trash".
+- Result:
+  1. MediaLayer lists Proton and applies rules 1 and 9. Nothing is
+     wrong.
+  2. MediaLayer asks: "Delete 40 tracks permanently from each Source?
+     You cannot undo this." Dean confirms.
+  3. MediaLayer records the time of "Empty Trash" in the 40 entries.
+     MediaLayer deletes the copies in the Trashes of Proton, the Server
+     and Drive permanently. The Trash view is empty.
+  4. When Dean connects the SSD, MediaLayer deletes the copies in the
+     Trash of the SSD permanently, because MediaLayer moved these
+     copies to that Trash before the time of "Empty Trash".
+  5. The 40 entries stay in the Deletions Log. So a copy of one of these
+     files that appears later goes to a Trash again (rule 16).
+- Rules: 1, 9 and 16, Part 3 "Delete, the Trash view and Restore from
+  Trash".
+
+**S66. The 30 days end for a deleted album.**
+- Setup: Dean deleted the album `Live` 30 days ago. Each Source was
+  online at that time. The Trash view shows "0 days left".
+- Event: A Sync runs.
+- Result: MediaLayer deletes the files of `Live` from the Trash of each
+  Source permanently. The activity list shows the deletes. The Trash
+  view does not show the album `Live`. MediaLayer does not delete a file
+  whose File Hash is in the File History of a Missing Track.
+- Rules: 4, R22, Part 3 "Delete, the Trash view and Restore from
+  Trash".
+
+**S67. Dean's daughter does not see the Trash view.**
+- Setup: Dean's setup. Dean deleted the album `Live`.
+- Event: Dean's daughter opens MediaLayer on iPhone D.
+- Result: iPhone D is a Reader, so iPhone D does not show the item
+  "Trash" in the sidebar. iPhone D does not show the album `Live`.
+- Rules: R24.
+
 ## Part 8. Open questions and decisions
 
 1. **Imports from a shared Secondary.** Recommendation: imports are off
@@ -1827,7 +2009,9 @@ Library file, and different tags.**
    Secondary, after the first Sync of that Secondary.
 6. **Trash and storage space.** The Trash of each Source uses space on
    that Source for 30 days. Recommendation: MediaLayer shows the size of
-   each Trash, and gives the Writer the action "Empty Trash now". When a
+   each Trash in the Trash view. "Empty Trash" (Part 3, "Delete, the
+   Trash view and Restore from Trash") frees the space of the deleted
+   tracks. Other files in a Trash stay for their 30 days. When a
    Source is full, MediaLayer stops the Sync of that Source and shows a
    message.
 7. **What Readers can see.** A Reader can read the list of Sources, the
