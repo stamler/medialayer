@@ -2135,7 +2135,8 @@ something more exact than the text. Each one is tested.
     the Library id. After that, a folder with no `.medialayer` (an empty
     mount point, another disk with the same name) or with the
     `.medialayer` of another Library is offline: MediaLayer reads nothing
-    from it and writes nothing to it.
+    from it (no restore, no copy, no Trash copy in the Trash view) and
+    writes nothing to it (no purge).
 
 **Matching files**
 5. Rules 15 and 16 match an older version of a track only when it has
@@ -2152,11 +2153,17 @@ something more exact than the text. Each one is tested.
 8. A Missing Track does not own its path. A new file at that path is a
    new track, unless it is the Missing Track's own file (then the track
    comes back). When rule 9 finds a copy of the Missing Track, the copy
-   never goes over a file on the Primary, Settled or not: it takes the
-   path with a suffix.
+   never goes over a file on the Primary: it takes the path with a
+   suffix. When the file at the Missing Track's path is not Settled,
+   rule 9 waits, because the file may be the track's own file put back;
+   a copy of the Missing Track on a Secondary is kept, never imported.
+   A copy that is byte for byte the track's current version is restored
+   even when it does not decode; an older version must decode.
 8a. Rule 7 does not trash a file whose bytes are a Library file at
     another path that the Secondary lacks; rule 15 moves it there, so no
-    data goes over the network. The result is the same.
+    data goes over the network. The result is the same. When a copy
+    moves to a Library Path, the other file there goes to the Trash
+    first, and nothing is copied over it.
 8b. A copy from another Secondary uses the place where that Secondary's
     own actions in the same Sync put the file, and never a file they
     trash or replace. The executor compares the hash of each copy with
@@ -2197,8 +2204,12 @@ something more exact than the text. Each one is tested.
     when the clock went back since the last Sync.
 16. Empty Trash refuses while a restore on the Primary is pending (rules
     9, 10 and 14), because that restore may need a Trash copy. For the
-    same reason no Sync purges while a Library file on the Primary waits
-    (rule 3) or must be read first.
+    same reason no Sync purges, and Empty Trash refuses, while a Library
+    file on the Primary waits (rule 3), must be read first, or is paused
+    for the user; a Trash copy of a paused track is kept.
+16a. Each file that goes to a Trash gets its own Trash folder, and
+    MediaLayer never writes over a file in a Trash, so one path trashed
+    twice in one Sync keeps both files.
 17. A Restore from Trash on the Primary is a move inside the Primary's
     Trash when the Primary has the copy (no data over the network); the
     restored track is Verified at once. A restore from a Secondary is a
