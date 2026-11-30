@@ -101,7 +101,7 @@ func SaveCatalog(p string, c *Catalog) error {
 		}
 		defer func() { _ = tx.Rollback() }()
 		for k, v := range map[string]string{"schema": CatalogSchema, "library_id": c.LibraryID,
-			"next_deletion": fmt.Sprint(c.nextDeletion)} {
+			"next_deletion": fmt.Sprint(c.nextDeletion), "saves": fmt.Sprint(c.Saves)} {
 			if _, err := tx.Exec(`INSERT INTO meta VALUES (?, ?)`, k, v); err != nil {
 				return err
 			}
@@ -188,6 +188,7 @@ func LoadCatalog(p string) (*Catalog, error) {
 	}
 	c := NewCatalog(meta["library_id"])
 	_, _ = fmt.Sscan(meta["next_deletion"], &c.nextDeletion)
+	_, _ = fmt.Sscan(meta["saves"], &c.Saves)
 	ns := func(s sql.NullString) string { return s.String }
 	rows, err = db.Query(`SELECT file_id, path, size, sha256, sha1, md5, audio_hash, format, state, verified,
 		from_trash, tags, art, added_at FROM files`)

@@ -514,3 +514,17 @@ func TestUnusableMissingCopyIsReplaced(t *testing.T) {
 	pl := MakePlan(input(c, primaryOf(file("B/02.flac", "b1", "b")), secondaryOf("s1", PosixRules, 1, bad)))
 	expectActs(t, pl, []string{"17 copy s1:B/02.flac<-proton:B/02.flac"}, fileOps...)
 }
+
+// A Catalog made from an index has no File Hashes: the file on the
+// Primary is the track's first known version, and is copied to a
+// Secondary that lacks it; a Secondary's copy is matched once read.
+func TestTrackWithoutHashesTakesThePrimarysFile(t *testing.T) {
+	tr := track("T", "A/01.flac", "x", "a")
+	tr.Hashes = Hashes{}
+	c := catalog(tr)
+	pl := MakePlan(input(c, primaryOf(file("A/01.flac", "v1", "a")), secondaryOf("s1", PosixRules, 1)))
+	if got := pl.Catalog.Tracks["T"]; got.Hashes.SHA256 != "sha-v1" || len(got.History) != 0 {
+		t.Errorf("track %+v", got)
+	}
+	expectActs(t, pl, []string{"12 copy s1:A/01.flac<-proton:A/01.flac"}, fileOps...)
+}

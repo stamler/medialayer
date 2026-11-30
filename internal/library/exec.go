@@ -28,7 +28,16 @@ type Env struct {
 	Fs     map[string]fs.Fs // each Source, by id
 	Prober Prober
 	Now    func() time.Time
+	// Before, if set, runs before each action that changes a file; an
+	// error stops Apply (the caller lost its sync lock, say).
+	Before func(ctx context.Context, a Action) error
+	// Done, if set, runs after each action that changed a file, for
+	// progress.
+	Done func(a Action)
 }
+
+// ErrStopped wraps an error from Env.Before: Apply stopped everything.
+var ErrStopped = errors.New("stopped")
 
 // Result is what Apply did.
 type Result struct {
@@ -70,7 +79,20 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 		}
 		g := group
 		group = nil
-		return x.handle(x.moves(ctx, g), Action{Source: g[0].Source, Op: OpMove}, primary)
+		if env.Before != nil {
+			if err := env.Before(ctx, g[0]); err != nil {
+				return fmt.Errorf("%w: %w", ErrStopped, err)
+			}
+		}
+		if err := x.handle(x.moves(ctx, g), Action{Source: g[0].Source, Op: OpMove}, primary); err != nil {
+			return err
+		}
+		if env.Done != nil && res.Failed[g[0].Source] == nil {
+			for _, a := range g {
+				env.Done(a)
+			}
+		}
+		return nil
 	}
 	for _, a := range pl.Actions {
 		if len(group) > 0 && (a.Op != OpMove || group[0].Source != a.Source) {
@@ -85,8 +107,16 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 			group = append(group, a)
 			continue
 		}
+		if env.Before != nil && changesFiles(a.Op) {
+			if err := env.Before(ctx, a); err != nil {
+				return res, fmt.Errorf("%w: %w", ErrStopped, err)
+			}
+		}
 		if err := x.handle(x.do(ctx, a), a, primary); err != nil {
 			return res, err
+		}
+		if env.Done != nil && changesFiles(a.Op) && res.Failed[a.Source] == nil {
+			env.Done(a)
 		}
 	}
 	if err := flush(); err != nil {
@@ -352,4 +382,13 @@ func sameAs(ctx context.Context, o fs.Object, want Hashes) error {
 		return nil
 	}
 	return nil
+}
+
+// changesFiles reports the ops the executor does on a file system.
+func changesFiles(op Op) bool {
+	switch op {
+	case OpTrash, OpMove, OpCopy, OpImport, OpRestore, OpPurge, OpWriteRepo:
+		return true
+	}
+	return false
 }

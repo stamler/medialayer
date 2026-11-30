@@ -37,7 +37,12 @@ type Source struct {
 	// the planner.
 	notThis string
 	Files   []File
-	Trash   []TrashFile
+	// Leftovers are what a copy cut short left: files in the
+	// executor's .medialayer/tmp, and on a Secondary the partial uploads
+	// of rclone (name.<8 hex>.partial). No rule looks at them; the
+	// caller removes them.
+	Leftovers []string
+	Trash     []TrashFile
 	// Absent are paths of the Catalog that the listings have not shown
 	// to be gone for 2 minutes yet (rule 3 for a file that is gone).
 	Absent map[string]bool
@@ -399,6 +404,20 @@ func (p *planner) primaryPhase() int {
 			p.add(Action{Rule: 3, Op: OpWait, Source: pr.ID, Path: f.Path, FileID: t.FileID, Reason: "not Settled"})
 			continue
 		}
+		if !t.Hashes.Known() && f.Hashes.Known() {
+			// A Library file that MediaLayer has not read yet (a Catalog
+			// made from an index, which has no File Hashes): its file on
+			// the Primary is its first known version.
+			t.setVersion(f.version())
+			if t.Format == "" {
+				t.Format = f.Format
+			}
+			if t.Tags == nil && f.Tags != nil {
+				t.Tags = cloneMap(f.Tags)
+			}
+			t.Size = f.Size
+			continue
+		}
 		same, known := t.Hashes.Compare(f.Hashes)
 		if !known || (!same && f.Hashes.SHA256 == "" && t.Hashes.SHA256 != "") {
 			p.add(Action{Rule: 3, Op: OpNeedFacts, Source: pr.ID, Path: f.Path, FileID: t.FileID, Reason: "hash"})
@@ -406,6 +425,15 @@ func (p *planner) primaryPhase() int {
 		}
 		if same {
 			t.Hashes = t.Hashes.Merge(f.Hashes)
+			if t.AudioHash == "" && f.AudioHash != "" {
+				// The same file, read for the first time (a Catalog made
+				// from an index that had no Audio Hash yet): a later retag
+				// is then not counted as an outside change (rule 11).
+				t.AudioHash, t.Hashes.Audio = f.AudioHash, f.AudioHash
+				if t.Format == "" {
+					t.Format = f.Format
+				}
+			}
 			if !t.Verified && f.Fresh && f.Hashes.SHA256 != "" && f.Hashes.SHA256 == t.Hashes.SHA256 {
 				t.Verified = true // the Check of an earlier Sync did not run
 			}
@@ -1258,6 +1286,8 @@ func (sp *secPass) replace(rule int, f *File, t *Track, why string) {
 			reason = "no reachable Source has the current Library file"
 		case !f.Fresh:
 			reason = "needs a fresh hash before MediaLayer replaces it"
+			// The Syncer reads the file, and the next round replaces it.
+			sp.note(Action{Rule: 3, Op: OpNeedFacts, Source: sp.s.ID, Path: f.Path, FileID: t.FileID, Reason: "a fresh hash, before MediaLayer replaces the file"})
 		case sp.p.paused[t.FileID]:
 			reason = "the change of the Library file waits for the user"
 		}

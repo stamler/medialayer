@@ -189,7 +189,23 @@ func Ignored(p string) bool {
 			return true
 		}
 	}
-	return false
+	return PartialUpload(names[len(names)-1])
+}
+
+// PartialUpload reports a name rclone gives a file while it copies it to
+// a backend that writes in place (name.<8 hex>.partial): a copy cut
+// short, never a file of the Library.
+func PartialUpload(base string) bool {
+	rest, ok := strings.CutSuffix(base, ".partial")
+	if !ok || len(rest) < 10 || rest[len(rest)-9] != '.' {
+		return false
+	}
+	for _, r := range rest[len(rest)-8:] {
+		if !strings.ContainsRune("0123456789abcdef", r) {
+			return false
+		}
+	}
+	return true
 }
 
 // SystemName reports a name that an operating system keeps in folders.

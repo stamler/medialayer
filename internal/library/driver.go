@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -27,6 +28,16 @@ type Settle struct {
 	mu   sync.Mutex
 	Seen map[string]map[string]Seen      `json:"seen"` // source -> path -> when first seen as it is
 	Gone map[string]map[string]time.Time `json:"gone"`
+	// Window, when not 0, replaces SettleTime; a negative one settles
+	// every file at once (for tests of a caller).
+	Window time.Duration `json:"-"`
+}
+
+func (st *Settle) window() time.Duration {
+	if st.Window != 0 {
+		return st.Window
+	}
+	return SettleTime
 }
 
 // Seen is one file as the listings showed it.
@@ -52,7 +63,7 @@ func (st *Settle) observe(src string, files []File, now time.Time) {
 			s = Seen{Size: f.Size, MTime: f.ModTime, Since: now}
 		}
 		next[f.Path] = s
-		f.Settled = now.Sub(s.Since) >= SettleTime
+		f.Settled = now.Sub(s.Since) >= st.window()
 	}
 	st.Seen[src] = next
 }
@@ -81,7 +92,7 @@ func (st *Settle) absent(src string, c *Catalog, files []File, now time.Time) ma
 			since = now
 		}
 		next[t.Path] = since
-		if now.Sub(since) < SettleTime {
+		if now.Sub(since) < st.window() {
 			out[t.Path] = true
 		}
 	}
@@ -113,6 +124,10 @@ type SourceConfig struct {
 	// TrustListedSHA1 is false for Proton Drive, where the program that
 	// uploaded a file recorded its SHA-1 (Part 5, "The Catalog").
 	TrustListedSHA1 bool
+	// LibraryID, when set, is the Library this folder is a copy of, as
+	// the caller's own checks found (rule 2); the folder's repo.json is
+	// not needed then, and the Sync never writes one.
+	LibraryID string
 }
 
 // Syncer does Syncs of one Library.
@@ -129,6 +144,14 @@ type Syncer struct {
 	// passed to the plan (Input).
 	OutsideChanges                           int
 	AcceptChanges, RestoreOld, ContinueFewer bool
+	// ProbeBudget, when not 0, is how long one Sync may spend reading
+	// files for their facts; the files left wait for the next Sync.
+	ProbeBudget time.Duration
+	// OutOfTime is set when a plan left files unread for ProbeBudget.
+	OutOfTime bool
+	// Probed, if set, is told each file read, so the caller can keep its
+	// facts (an Inventory of its own) for later Syncs.
+	Probed func(src string, f File)
 }
 
 // maxFactRounds is how many times a Sync reads the files the plan asks
@@ -155,7 +178,16 @@ func (s *Syncer) Plan(ctx context.Context) (*Plan, Input, error) {
 	for _, sc := range s.Secondaries {
 		in.Secondaries = append(in.Secondaries, s.list(ctx, sc, false, in.Now))
 	}
+	return s.Decide(ctx, in)
+}
+
+// Decide plans from listings that Plan made, reading the files that the
+// plan needs facts of. A caller that changes the user's answers in in
+// (AcceptChanges, ContinueFewer) decides again without listing again.
+func (s *Syncer) Decide(ctx context.Context, in Input) (*Plan, Input, error) {
+	s.OutOfTime = false
 	var pl *Plan
+	start := time.Now()
 	for round := 0; ; round++ {
 		pl = MakePlan(in)
 		need := pl.Of(OpNeedFacts)
@@ -164,6 +196,13 @@ func (s *Syncer) Plan(ctx context.Context) (*Plan, Input, error) {
 		}
 		read := 0
 		for _, a := range need {
+			if s.ProbeBudget > 0 && time.Since(start) > s.ProbeBudget {
+				s.OutOfTime = true
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return nil, in, err
+			}
 			if s.probe(ctx, &in, a.Source, a.Path) {
 				read++
 			}
@@ -222,6 +261,10 @@ func (s *Syncer) probe(ctx context.Context, in *Input, src, p string) bool {
 	if err != nil {
 		fs.Errorf(o, "read: %v", err)
 		return false
+	}
+	if s.Probed != nil {
+		got.Path, got.Size, got.ModTime = p, o.Size(), o.ModTime(ctx)
+		s.Probed(src, got)
 	}
 	set := func(f *File) {
 		f.Hashes = f.Hashes.Merge(got.Hashes)
@@ -288,6 +331,12 @@ func (s *Syncer) list(ctx context.Context, sc SourceConfig, primary bool, now ti
 				}
 				f.Fresh = f.Hashes.Known()
 			}
+			if strings.HasPrefix(p, tmpDir+"/") ||
+				(!primary && sc.Fs.Features().PartialUploads && PartialUpload(path.Base(p))) {
+				// What a copy cut short left: the caller removes it.
+				src.Leftovers = append(src.Leftovers, p)
+				continue
+			}
 			if at, rel, ok := ParseTrashPath(p); ok {
 				src.Trash = append(src.Trash, TrashFile{File: f, Rel: rel, TrashedAt: at})
 				continue
@@ -316,23 +365,40 @@ func (s *Syncer) list(ctx context.Context, sc SourceConfig, primary bool, now ti
 		return src
 	}
 	src.Complete = true
+	if sc.LibraryID != "" {
+		src.HasRepo, src.LibraryID = true, sc.LibraryID
+	}
 	s.Settle.observe(sc.ID, src.Files, now)
 	// A Trash file is settled: only MediaLayer writes there.
 	for i := range src.Trash {
 		src.Trash[i].Settled = true
 	}
-	if s.Prober != nil {
-		// Trash files are read when the hash is not listed: they are few.
-		for i := range src.Trash {
-			tf := &src.Trash[i]
-			if tf.Hashes.SHA256 == "" {
-				if o, err := sc.Fs.NewObject(ctx, tf.Path); err == nil {
-					if got, err := s.Prober.Probe(ctx, o); err == nil {
-						tf.Hashes = tf.Hashes.Merge(got.Hashes)
-						tf.Format, tf.AudioHash, tf.Decodes, tf.Fresh = got.Format, got.AudioHash, got.Decodes, true
-					}
-				}
+	// Trash files are read when the hash is not listed or known: they are
+	// few.
+	for i := range src.Trash {
+		tf := &src.Trash[i]
+		if tf.Hashes.SHA256 == "" && sc.Inventory != nil {
+			if inv, _, ok := sc.Inventory.Lookup(tf.Path, tf.Size, tf.ModTime); ok && inv.Hashes.SHA256 != "" {
+				tf.Hashes = tf.Hashes.Merge(inv.Hashes)
+				tf.Format, tf.AudioHash, tf.Decodes, tf.Tags = inv.Format, inv.AudioHash, inv.Decodes, inv.Tags
 			}
+		}
+		if tf.Hashes.SHA256 != "" || s.Prober == nil {
+			continue
+		}
+		o, err := sc.Fs.NewObject(ctx, tf.Path)
+		if err != nil {
+			continue
+		}
+		got, err := s.Prober.Probe(ctx, o)
+		if err != nil {
+			continue
+		}
+		tf.Hashes = tf.Hashes.Merge(got.Hashes)
+		tf.Format, tf.AudioHash, tf.Decodes, tf.Fresh = got.Format, got.AudioHash, got.Decodes, true
+		if s.Probed != nil {
+			got.Path, got.Size, got.ModTime = tf.Path, o.Size(), o.ModTime(ctx)
+			s.Probed(sc.ID, got)
 		}
 	}
 	return src

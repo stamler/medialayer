@@ -277,7 +277,10 @@ type Catalog struct {
 	Relinks map[string]string
 	// NotDuplicates are pairs of file ids, the smaller first (R14).
 	NotDuplicates map[[2]string]bool
-	nextDeletion  int64
+	// Saves counts the saves of the Catalog: of two copies, the one with
+	// more is the newer. The caller adds one before each save.
+	Saves        int64
+	nextDeletion int64
 }
 
 // NewCatalog is an empty Catalog for the Library id.
@@ -289,7 +292,7 @@ func NewCatalog(libraryID string) *Catalog {
 // Clone is a deep copy of c.
 func (c *Catalog) Clone() *Catalog {
 	n := NewCatalog(c.LibraryID)
-	n.nextDeletion = c.nextDeletion
+	n.nextDeletion, n.Saves = c.nextDeletion, c.Saves
 	for id, t := range c.Tracks {
 		tt := *t
 		tt.History = append([]Hashes(nil), t.History...)
