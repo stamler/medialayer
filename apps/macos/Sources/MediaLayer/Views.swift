@@ -53,6 +53,10 @@ struct LibraryCommands: Commands {
                 .disabled(core.status.folder.isEmpty || core.status.isBusy)
             Button("Choose Music Folder…") { model.choosingFolder = true }
                 .disabled(!core.status.connected || core.status.isBusy)
+            Button("Choose Playlists Folder…") {
+                do { try model.choosePersonalFolder() } catch { model.playlistError = error.localizedDescription }
+            }
+            .disabled(!model.showsLibrary)
             Button("Add Source…") { model.addingSource = true }
                 .disabled(core.status.folder.isEmpty || core.status.isBusy)
             Divider()

@@ -133,7 +133,9 @@ the library (a folder in iCloud Drive keeps them on your other devices
 too; it can't be inside a music folder). The Go core saves each change
 there at once, in this Mac's own file; other devices' files in the same
 folder are shown too. The folder is saved in the app's `settings.json`
-(`personal_folder`).
+(`personal_folder`). Library > Choose Playlists Folder… picks another
+one: this Mac's file moves there, and is removed from the old folder
+once the new one holds it.
 
 A song whose file is moved or renamed stays in its playlists: the
 indexer matches the file at its new path by size and SHA-256 (or, with

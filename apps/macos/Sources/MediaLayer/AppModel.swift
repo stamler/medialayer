@@ -342,6 +342,9 @@ final class AppModel: ObservableObject {
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
         panel.prompt = "Use This Folder"
+        if let current = status.personalFolder, !current.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: current, isDirectory: true)
+        }
         panel.message = "Where should MediaLayer keep your playlists, play history and play counts? A folder in iCloud Drive keeps them on your other devices too. It can't be inside a music folder."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         try Core.setPersonalFolder(url.path)
