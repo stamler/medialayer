@@ -275,7 +275,18 @@ func (s *Syncer) readAll(ctx context.Context, in *Input, need []Action, start ti
 		return started - 1, true
 	}, func(i int) {
 		a := need[i]
-		got, ok := s.probe(ctx, a.Source, a.Path)
+		mu.Lock()
+		f := listed(in, a.Source, a.Path)
+		var size int64
+		var mt time.Time
+		if f != nil {
+			size, mt = f.Size, f.ModTime
+		}
+		mu.Unlock()
+		if f == nil {
+			return
+		}
+		got, ok := s.probe(ctx, a.Source, a.Path, size, mt)
 		if !ok {
 			return
 		}
@@ -292,7 +303,11 @@ func (s *Syncer) readAll(ctx context.Context, in *Input, need []Action, start ti
 }
 
 // probe reads one file. ok is false when it can't be read.
-func (s *Syncer) probe(ctx context.Context, src, p string) (got File, ok bool) {
+//
+// The facts are for the file as listed (size and modification time),
+// which is how a later listing looks them up: on Proton Drive, opening a
+// file changes the size and time its object reports.
+func (s *Syncer) probe(ctx context.Context, src, p string, size int64, mt time.Time) (got File, ok bool) {
 	sc := s.config(src)
 	if sc == nil || sc.Fs == nil {
 		return File{}, false
@@ -308,8 +323,23 @@ func (s *Syncer) probe(ctx context.Context, src, p string) (got File, ok bool) {
 		}
 		return File{}, false
 	}
-	got.Path, got.Size, got.ModTime = p, o.Size(), o.ModTime(ctx)
+	got.Path, got.Size, got.ModTime = p, size, mt
 	return got, true
+}
+
+// listed is a Source's file in the input, or nil.
+func listed(in *Input, src, p string) *File {
+	for _, sp := range append([]*Source{in.Primary}, in.Secondaries...) {
+		if sp.ID != src {
+			continue
+		}
+		for i := range sp.Files {
+			if sp.Files[i].Path == p {
+				return &sp.Files[i]
+			}
+		}
+	}
+	return nil
 }
 
 // fill gives a file of the input the facts read of it. It returns false
@@ -328,16 +358,9 @@ func (s *Syncer) fill(in *Input, src, p string, got File) bool {
 			f.Tags = got.Tags
 		}
 	}
-	for _, sp := range append([]*Source{in.Primary}, in.Secondaries...) {
-		if sp.ID != src {
-			continue
-		}
-		for i := range sp.Files {
-			if sp.Files[i].Path == p {
-				set(&sp.Files[i])
-				return true
-			}
-		}
+	if f := listed(in, src, p); f != nil {
+		set(f)
+		return true
 	}
 	return false
 }
@@ -458,7 +481,10 @@ func (s *Syncer) list(ctx context.Context, sc SourceConfig, primary bool, now ti
 		started++
 		return i, true
 	}, func(i int) {
-		got, ok := s.probe(ctx, sc.ID, src.Trash[i].Path)
+		mu.Lock()
+		was := src.Trash[i].File
+		mu.Unlock()
+		got, ok := s.probe(ctx, sc.ID, was.Path, was.Size, was.ModTime)
 		if !ok {
 			return
 		}

@@ -459,3 +459,83 @@ func TestReadingRunsInParallel(t *testing.T) {
 	}
 	expectFiles(t, w.files("ssd"), w.files("proton"))
 }
+
+// openedFs is a folder whose objects report another modification time
+// once opened, as Proton Drive's do (they take it from the file's own
+// attributes then).
+type openedFs struct{ fs.Fs }
+
+func (f openedFs) NewObject(ctx context.Context, p string) (fs.Object, error) {
+	o, err := f.Fs.NewObject(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return &openedObject{Object: o}, nil
+}
+
+type openedObject struct {
+	fs.Object
+	opened bool
+}
+
+func (o *openedObject) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadCloser, error) {
+	o.opened = true
+	return o.Object.Open(ctx, options...)
+}
+
+func (o *openedObject) ModTime(ctx context.Context) time.Time {
+	if o.opened {
+		return o.Object.ModTime(ctx).Add(time.Hour)
+	}
+	return o.Object.ModTime(ctx)
+}
+
+// countingProber counts reads.
+type countingProber struct {
+	mu sync.Mutex
+	n  int
+}
+
+func (p *countingProber) Probe(ctx context.Context, o fs.Object) (File, error) {
+	p.mu.Lock()
+	p.n++
+	p.mu.Unlock()
+	return fakeProber{}.Probe(ctx, o)
+}
+
+// What was read of a file is kept for the file as listed: a later
+// listing finds it even where opening the file changed what it reports.
+func TestFactsKeyedByTheListing(t *testing.T) {
+	w := newWorld(t)
+	for _, n := range []string{"a", "b", "c"} {
+		w.write("proton", "Artist/Album/"+n+".flac", song(n, n))
+	}
+	w.s.Primary.Fs = openedFs{w.s.Primary.Fs}
+	kept := map[string]File{}
+	w.s.Probed = func(src string, f File) { kept[f.Path] = f }
+	w.s.Primary.Inventory = factsMap(kept)
+	p := &countingProber{}
+	w.s.Prober = p
+	w.sync()
+	if p.n == 0 {
+		t.Fatal("nothing was read")
+	}
+	p.n = 0
+	if _, _, err := w.s.Plan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if p.n != 0 {
+		t.Errorf("%d files read again", p.n)
+	}
+}
+
+// factsMap is an Inventory of what Probed was told.
+type factsMap map[string]File
+
+func (m factsMap) Lookup(p string, size int64, mt time.Time) (File, bool, bool) {
+	f, ok := m[p]
+	if !ok || f.Size != size || !f.ModTime.Equal(mt) {
+		return File{}, false, false
+	}
+	return f, false, true
+}
