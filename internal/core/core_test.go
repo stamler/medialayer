@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -17,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 
@@ -711,5 +713,45 @@ func TestWAVLayoutPadsOddData(t *testing.T) {
 	src.Total = 1 << 40
 	if _, err := newWAVLayout(src); err == nil {
 		t.Fatal("a WAVE file over 4 GB")
+	}
+}
+
+// A folder's client is opened with a context the job's end doesn't
+// cancel: rclone renews a sign-in with it, and the library's client
+// outlives the job.
+func TestJobSourceOutlivesTheJob(t *testing.T) {
+	c := newTestCore(t, t.TempDir())
+	var opened context.Context
+	old := openSource
+	openSource = func(ctx context.Context, s source) (fs.Fs, error) {
+		opened = ctx
+		return old(ctx, s)
+	}
+	defer func() { openSource = old }()
+	ctx, cancel := context.WithCancel(context.Background())
+	if _, err := c.openJobSource(ctx, source{Folder: t.TempDir()}); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	if opened == nil || opened.Err() != nil {
+		t.Fatalf("the client's context ended with the job: %v", opened)
+	}
+}
+
+// A cancel ends an open that hangs.
+func TestJobSourceOpenEndsWithTheJob(t *testing.T) {
+	c := newTestCore(t, t.TempDir())
+	release := make(chan struct{})
+	defer close(release)
+	old := openSource
+	openSource = func(ctx context.Context, s source) (fs.Fs, error) {
+		<-release
+		return nil, errors.New("too late")
+	}
+	defer func() { openSource = old }()
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(20 * time.Millisecond); cancel() }()
+	if _, err := c.openJobSource(ctx, source{Folder: "x"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want canceled", err)
 	}
 }

@@ -350,9 +350,37 @@ func (c *Core) openJobSource(ctx context.Context, s source) (fs.Fs, error) {
 		return f, nil
 	}
 	c.mu.Unlock()
-	f, err := openSource(ctx, s)
-	if err != nil {
-		return nil, err
+	// The client outlives the job that opens it (the library's is kept),
+	// and rclone keeps the context it was opened with to renew its
+	// sign-in: a canceled one fails every renewal once the token expires.
+	// The open itself still ends with the job: a cancel returns at once,
+	// and a client that arrives later is dropped.
+	type opened struct {
+		f   fs.Fs
+		err error
+	}
+	ch := make(chan opened, 1)
+	open := openSource
+	go func() {
+		f, err := open(context.WithoutCancel(ctx), s)
+		ch <- opened{f, err}
+	}()
+	var f fs.Fs
+	select {
+	case <-ctx.Done():
+		go func() { // shut down, so a late Proton client doesn't renew the session too
+			if o := <-ch; o.err == nil {
+				if sh, ok := o.f.(fs.Shutdowner); ok {
+					_ = sh.Shutdown(context.Background())
+				}
+			}
+		}()
+		return nil, ctx.Err()
+	case o := <-ch:
+		if o.err != nil {
+			return nil, o.err
+		}
+		f = o.f
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
