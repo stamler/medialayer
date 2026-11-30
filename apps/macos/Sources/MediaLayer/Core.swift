@@ -9,6 +9,9 @@ struct CoreStatus: Decodable, Equatable {
         var total: Int64 = 0
         var failed: Int64 = 0
         var current: String?
+        /// While mirroring: listing, checking (reading files for their
+        /// hashes), copying, updating (moves and the Trash too) or saving.
+        var step: String?
         var error: String?
         var holder: String? // the device syncing, while this one waits
         var failures: [String]?
@@ -30,6 +33,9 @@ struct CoreStatus: Decodable, Equatable {
         var recent: Int? // when paused: files removed or replaced in the last day
         var limit: Int? // when paused: how many a day allows without asking
         var error: String?
+        /// While syncing, once a sync ended: what it waits for, settling
+        /// (files changed in the last minutes) or checking (files to read).
+        var activity: String?
         var synced: String?
         var version: Int? // the index version a synced secondary matches
         /// Sync matches this secondary's paths ignoring case.

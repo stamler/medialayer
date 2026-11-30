@@ -87,7 +87,8 @@ struct CloudState: Equatable {
                                   help: "Not kept on \(place): its path can't be told apart there from another track's")
             }
             let why = switch s.state {
-            case "syncing": "copying to \(place) now"
+            case "syncing" where s.activity == "settling": "waiting for changed files to settle before copying to \(place)"
+            case "syncing": "the sync to \(place) isn't done yet"
             case "paused": "the sync to \(place) is paused"
             case "error": "the last sync to \(place) failed"
             case "synced": "\(place) has an earlier version of the library; the next sync updates it"

@@ -852,11 +852,20 @@ struct StatusBar: View {
             case "promoting": Text("Switching the primary…")
             case "waiting": Text("Syncing on \(j.holder ?? "another device"). This Mac will sync after it.")
             case "mirroring":
-                let s = core.status.sources?.first { $0.state == "syncing" }
-                Text("Copying to \(s?.name ?? "secondaries")…" + (j.total > 0 ? " \(j.done) of \(j.total)" : ""))
+                let count = j.total > 0 ? " \(j.done) of \(j.total)" : ""
+                switch j.step {
+                case "checking": Text("Checking files…" + count).help(j.current ?? "")
+                case "copying" where j.total > 0: Text("Copying files…" + count).help(j.current ?? "")
+                case "updating" where j.total > 0: Text("Updating files…" + count).help(j.current ?? "")
+                case "saving": Text("Saving the library to each source…")
+                default: Text("Looking for changes…")
+                }
             case "error": Text("Update failed: \(j.error ?? "")").foregroundStyle(.red).help(j.error ?? "")
             case "done" where j.failed > 0:
                 Text("\(j.failed) files could not be read").help((j.failures ?? []).joined(separator: "\n"))
+            case _ where !core.status.isBusy && (core.status.sources ?? []).contains(where: { $0.state == "syncing" && $0.activity == "settling" }):
+                Text("Waiting for changed files to settle…").foregroundStyle(.secondary)
+                    .help("MediaLayer copies a file once it has stayed the same for a couple of minutes.")
             default: EmptyView()
             }
         }
@@ -981,6 +990,8 @@ struct SourcesList: View {
 
     @ViewBuilder private func badge(_ source: CoreStatus.Source) -> some View {
         switch source.state {
+        case "syncing" where !core.status.isBusy && source.activity == "settling":
+            Image(systemName: "clock").font(.caption).foregroundStyle(.secondary)
         case "syncing": ProgressView().controlSize(.mini)
         case "paused": Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
         case "error": Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
@@ -998,7 +1009,13 @@ struct SourcesList: View {
         switch s.state {
         case "paused": return "Paused: \(approvalMessage(s)) Click to review. \(place)"
         case "error": return "Couldn't sync: \(s.error ?? ""). \(place)"
-        case "syncing": return "Copying from the primary. \(place)"
+        case "syncing":
+            let why = (s.error ?? "").isEmpty ? "" : "\n\(s.error!)\n"
+            switch s.activity {
+            case "settling": return "Waiting for changed files to settle; MediaLayer copies them in a few minutes.\(why) \(place)"
+            case "checking": return "Some files are still to be read; the next sync goes on.\(why) \(place)"
+            default: return (core.status.isBusy ? "Syncing." : "Not up to date yet; the next sync goes on.") + "\(why) \(place)"
+            }
         case "synced": return "Copy of the primary, up to date. \(place)"
         default: return "Copy of the primary. \(place)"
         }
