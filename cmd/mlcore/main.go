@@ -500,8 +500,8 @@ func MLEmptyTrash(idsJSON *C.char) *C.char {
 
 // MLPlaylists returns the playlists of the Personal Folder as JSON:
 // {"on": true, "playlists": [{"id", "name", "items": [file ids]}]}, or
-// {"on": false} while the playlists are still in the index, which the app
-// reads itself, or {"on": true, "error": "..."}.
+// {"on": false} until a Personal Folder is picked, or
+// {"on": true, "error": "..."}.
 //
 //export MLPlaylists
 func MLPlaylists() *C.char {
@@ -527,8 +527,7 @@ func MLPlaylists() *C.char {
 	return jsonStr(reply{On: true, Playlists: lists})
 }
 
-// MLSetPersonalFolder picks the folder that keeps the playlists, and
-// moves them there.
+// MLSetPersonalFolder picks the folder that keeps the playlists.
 //
 //export MLSetPersonalFolder
 func MLSetPersonalFolder(dir *C.char) *C.char {

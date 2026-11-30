@@ -135,16 +135,8 @@ newer version, or another index under this device's number, or this
 device's index was restored from an older backup), the device takes the
 primary's snapshot, as a device new to the library does, and indexes on
 top of it. It never publishes over it, and refuses a primary that holds
-another library. Playlists carry over by path only from an index with
-playlist changes not yet saved (since its last version, or in a version
-the primary never took), and then only those the primary's index lacks:
-- From an index whose playlists were all saved, nothing carries, so a
-  playlist another device removed stays removed.
-- From one with unsaved changes, every playlist the primary lacks
-  carries, so one another device removed comes back along with the new
-  ones.
-- An unsaved edit here to a playlist both have gives way to the
-  primary's.
+another library. The index holds no playlists: they are in each
+device's Personal Folder.
 
 A cloud that gives no hash or size for the snapshot counts as holding
 this device's. An index from before versions had ids gets a new version

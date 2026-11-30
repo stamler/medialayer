@@ -36,8 +36,8 @@ type Core struct {
 	dataDir string
 
 	mu sync.Mutex
-	// playlistMu serialises playlist changes with restore; take it
-	// before mu.
+	// playlistMu serialises playlist changes, and keeps the index from
+	// being swapped (restore, SetFolder) during one; take it before mu.
 	playlistMu sync.Mutex
 	// pers is the Personal Database, once opened (personal.go); under
 	// playlistMu.
@@ -157,11 +157,9 @@ type settings struct {
 	ImportsRecent map[string][]recentChange `json:"imports_recent,omitempty"`
 	ImportsYes    map[string]time.Time      `json:"imports_yes,omitempty"`
 	// PersonalFolder keeps this Installation's playlists (personal.go),
-	// in the file named by InstallationID. PlaylistsMoved is set once the
-	// index's playlists were moved there.
+	// in the file named by InstallationID.
 	PersonalFolder string `json:"personal_folder,omitempty"`
 	InstallationID string `json:"installation_id,omitempty"`
-	PlaylistsMoved bool   `json:"playlists_moved,omitempty"`
 }
 
 // New opens the core with its files in dataDir and its sign-ins

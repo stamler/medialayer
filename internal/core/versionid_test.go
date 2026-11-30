@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 
@@ -88,23 +87,17 @@ func TestPromotableChecksVersionID(t *testing.T) {
 	}
 }
 
-func playlistNames(t *testing.T, c *Core) []string {
+// changed marks a device's index as changed, so its next sync makes a
+// version.
+func changed(t *testing.T, c *Core) {
 	t.Helper()
-	lists, err := c.currentDB().Playlists()
-	if err != nil {
+	if err := c.currentDB().SetMeta("dirty", "1"); err != nil {
 		t.Fatal(err)
 	}
-	var names []string
-	for _, p := range lists {
-		names = append(names, p.Name)
-	}
-	slices.Sort(names)
-	return names
 }
 
 // A device whose index is behind the primary's takes the primary's
-// version rather than publish over it: a clean index as it is, one with
-// playlists not yet saved with those carried on top.
+// version rather than publish over it.
 func TestPublishTakesANewerPrimary(t *testing.T) {
 	ctx := context.Background()
 	lib := writeLibrary(t, nil)
@@ -115,53 +108,29 @@ func TestPublishTakesANewerPrimary(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sync(c1)
-	sync(c2) // restores c1's version
-	if _, err := c2.CreatePlaylist("two"); err != nil {
-		t.Fatal(err)
-	}
-	sync(c2)
-	sync(c1) // clean, and behind
-	if got := playlistNames(t, c1); !slices.Equal(got, []string{"two"}) {
-		t.Fatalf("clean device behind: playlists %v, want [two]", got)
-	}
-	// Both make a playlist; c1 publishes first.
-	if _, err := c1.CreatePlaylist("one"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c2.CreatePlaylist("three"); err != nil {
-		t.Fatal(err)
-	}
-	sync(c1)
-	sync(c2)
-	if got := playlistNames(t, c2); !slices.Equal(got, []string{"one", "three", "two"}) {
-		t.Fatalf("device with unsaved playlists: %v, want one, three and two", got)
-	}
-	sync(c1)
-	if got := playlistNames(t, c1); !slices.Equal(got, []string{"one", "three", "two"}) {
-		t.Fatalf("first device after: %v", got)
-	}
-	// A removal on one device stays removed on the other.
-	lists, _ := c1.currentDB().Playlists()
-	for _, p := range lists {
-		if p.Name == "two" {
-			if err := c1.DeletePlaylist(p.ID); err != nil {
-				t.Fatal(err)
-			}
+	same := func(why string) {
+		t.Helper()
+		v1, _ := metaInt(c1.currentDB(), "version")
+		v2, _ := metaInt(c2.currentDB(), "version")
+		id1, _ := c1.currentDB().Meta("version_id")
+		id2, _ := c2.currentDB().Meta("version_id")
+		if v1 != v2 || id1 != id2 || id1 == "" {
+			t.Errorf("%s: devices at version %d %q and %d %q, want the same", why, v1, id1, v2, id2)
 		}
 	}
 	sync(c1)
+	sync(c2) // restores c1's version
+	changed(t, c2)
 	sync(c2)
-	if got := playlistNames(t, c2); !slices.Equal(got, []string{"one", "three"}) {
-		t.Fatalf("after a removal elsewhere: %v, want one and three", got)
-	}
-	v1, _ := metaInt(c1.currentDB(), "version")
-	v2, _ := metaInt(c2.currentDB(), "version")
-	id1, _ := c1.currentDB().Meta("version_id")
-	id2, _ := c2.currentDB().Meta("version_id")
-	if v1 != v2 || id1 != id2 || id1 == "" {
-		t.Errorf("devices at version %d %q and %d %q, want the same", v1, id1, v2, id2)
-	}
+	sync(c1) // clean, and behind
+	same("clean device behind")
+	// Both changed; c1 publishes first.
+	changed(t, c1)
+	changed(t, c2)
+	sync(c1)
+	sync(c2)
+	sync(c1)
+	same("both changed")
 }
 
 // Two devices that each made the same version number: the one that
@@ -177,18 +146,13 @@ func TestPublishTakesAnotherIndexOfTheSameNumber(t *testing.T) {
 		}
 	}
 	// Both at version 1. c2 makes version 2 locally but the primary
-	// never takes it (its playlist stays unsaved), then c1 publishes its
-	// own version 2.
-	if _, err := c2.CreatePlaylist("mine"); err != nil {
-		t.Fatal(err)
-	}
+	// never takes it, then c1 publishes its own version 2.
+	changed(t, c2)
 	v, _ := metaInt(c2.currentDB(), "version")
 	if _, _, err := c2.currentVersion(c2.currentDB(), v, 1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c1.CreatePlaylist("theirs"); err != nil {
-		t.Fatal(err)
-	}
+	changed(t, c1)
 	if err := c1.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -200,14 +164,8 @@ func TestPublishTakesAnotherIndexOfTheSameNumber(t *testing.T) {
 	if err := c2.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := playlistNames(t, c2); !slices.Equal(got, []string{"mine", "theirs"}) {
-		t.Fatalf("playlists %v, want mine and theirs", got)
-	}
 	if err := c1.sync(ctx); err != nil {
 		t.Fatal(err)
-	}
-	if got := playlistNames(t, c1); !slices.Equal(got, []string{"mine", "theirs"}) {
-		t.Fatalf("first device: playlists %v", got)
 	}
 	// Quiet now: no new version on either.
 	before, _ := c1.currentDB().Meta("version_id")

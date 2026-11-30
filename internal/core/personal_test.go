@@ -25,10 +25,9 @@ func personalList(t *testing.T, c *Core) map[string]PersonalPlaylist {
 	return out
 }
 
-// Picking a Personal Folder moves the index's playlists there once, with
-// their ids, names and order; later changes go to the folder's file, and
-// the index's playlists stay as they were.
-func TestPlaylistsMoveToThePersonalFolder(t *testing.T) {
+// Playlists are kept in this device's file in the Personal Folder, and
+// come back after a restart.
+func TestPersonalFolderKeepsPlaylists(t *testing.T) {
 	ctx := context.Background()
 	c, _, _ := newMirrorCore(t)
 	if err := c.sync(ctx); err != nil {
@@ -36,6 +35,13 @@ func TestPlaylistsMoveToThePersonalFolder(t *testing.T) {
 	}
 	ids := fileIDs(t, c)
 	one, two, three := ids["A/Album/01.flac"], ids["A/Album/02.flac"], ids["B/Other/01.flac"]
+	if _, err := c.PersonalPlaylists(); err == nil {
+		t.Fatal("playlists read from a Personal Folder before one was picked")
+	}
+	folder := t.TempDir()
+	if err := c.SetPersonalFolder(folder); err != nil {
+		t.Fatal(err)
+	}
 	mix, err := c.CreatePlaylist("Mix")
 	if err != nil {
 		t.Fatal(err)
@@ -43,24 +49,13 @@ func TestPlaylistsMoveToThePersonalFolder(t *testing.T) {
 	if err := c.AddToPlaylist(mix, []string{three, one, two}, -1); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.PersonalPlaylists(); err == nil {
-		t.Fatal("playlists read from a Personal Folder before one was picked")
-	}
-
-	folder := t.TempDir()
-	if err := c.SetPersonalFolder(folder); err != nil {
-		t.Fatal(err)
-	}
 	got := personalList(t, c)
 	if p := got["Mix"]; p.ID != mix || !slices.Equal(p.Items, []string{three, one, two}) {
-		t.Fatalf("moved playlist = %+v", got)
+		t.Fatalf("playlist = %+v", got)
 	}
 	c.mu.Lock()
-	inst, moved := c.settings.InstallationID, c.settings.PlaylistsMoved
+	inst := c.settings.InstallationID
 	c.mu.Unlock()
-	if !moved {
-		t.Error("the move isn't marked done")
-	}
 	if _, err := os.Stat(filepath.Join(folder, personal.FileName(inst))); err != nil {
 		t.Errorf("no file in the Personal Folder: %v", err)
 	}
@@ -95,12 +90,7 @@ func TestPlaylistsMoveToThePersonalFolder(t *testing.T) {
 	if _, ok := personalList(t, c)["Other"]; ok {
 		t.Error("a deleted playlist is still shown")
 	}
-	// The index's playlist is as it was before the move.
-	if items, err := c.currentDB().PlaylistItems(mix); err != nil || !slices.Equal(items, []string{three, one, two}) {
-		t.Errorf("index playlist = %v (%v)", items, err)
-	}
-
-	// A restart reads the folder's file; no second move.
+	// A restart reads the folder's file.
 	c.playlistMu.Lock()
 	c.pers = nil
 	c.playlistMu.Unlock()
@@ -183,95 +173,5 @@ func TestPersonalFolderPlace(t *testing.T) {
 	}
 	if _, ok := personalList(t, c)["Kept"]; !ok {
 		t.Error("the playlist didn't move with the folder")
-	}
-}
-
-// A second device that picks a folder another device already moved the
-// shared index's playlists to doesn't move its older copies: a later
-// change or delete on the first device stays.
-func TestPersonalFolderSecondDeviceKeepsTheFirstsChanges(t *testing.T) {
-	ctx := context.Background()
-	c, _, _ := newMirrorCore(t)
-	if err := c.sync(ctx); err != nil {
-		t.Fatal(err)
-	}
-	kept, err := c.CreatePlaylist("Kept")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gone, err := c.CreatePlaylist("Gone")
-	if err != nil {
-		t.Fatal(err)
-	}
-	folder := t.TempDir()
-	first := personal.New(library.NewID(), "Other Mac")
-	first.WrittenAt = time.Now()
-	first.Playlists[kept] = personal.Playlist{ID: kept, Name: "Renamed there", UpdatedAt: time.Now()}
-	first.Playlists[gone] = personal.Playlist{ID: gone, Name: "Gone", Removed: true, UpdatedAt: time.Now()}
-	if err := first.Write(filepath.Join(folder, personal.FileName(first.InstallationID))); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.SetPersonalFolder(folder); err != nil {
-		t.Fatal(err)
-	}
-	got := personalList(t, c)
-	if _, ok := got["Renamed there"]; !ok {
-		t.Errorf("the other device's rename was undone: %+v", got)
-	}
-	if _, ok := got["Gone"]; ok {
-		t.Errorf("a playlist deleted on the other device came back: %+v", got)
-	}
-}
-
-// Another device's file that can't be read yet (not downloaded) holds
-// the move back until it can be read.
-func TestPersonalFolderMoveWaitsForUnreadableFiles(t *testing.T) {
-	ctx := context.Background()
-	c, _, _ := newMirrorCore(t)
-	if err := c.sync(ctx); err != nil {
-		t.Fatal(err)
-	}
-	gone, err := c.CreatePlaylist("Gone")
-	if err != nil {
-		t.Fatal(err)
-	}
-	folder := t.TempDir()
-	first := personal.New(library.NewID(), "Other Mac")
-	p := filepath.Join(folder, personal.FileName(first.InstallationID))
-	write(t, p, []byte("not downloaded yet"))
-	if err := c.SetPersonalFolder(folder); err != nil {
-		t.Fatal(err)
-	}
-	if got := personalList(t, c); len(got) != 0 {
-		t.Errorf("moved while another device's file couldn't be read: %+v", got)
-	}
-	if c.PersonalOn() {
-		t.Error("the index's playlists aren't shown while the move waits")
-	}
-	c.mu.Lock()
-	moved := c.settings.PlaylistsMoved
-	c.mu.Unlock()
-	if moved {
-		t.Fatal("the move is marked done")
-	}
-	first.WrittenAt = time.Now()
-	first.Playlists[gone] = personal.Playlist{ID: gone, Name: "Gone", Removed: true, UpdatedAt: time.Now()}
-	if err := os.Remove(p); err != nil {
-		t.Fatal(err)
-	}
-	if err := first.Write(p); err != nil {
-		t.Fatal(err)
-	}
-	if !c.PersonalOn() {
-		t.Error("still on the index once the file could be read")
-	}
-	if got := personalList(t, c); len(got) != 0 {
-		t.Errorf("a playlist deleted on the other device came back: %+v", got)
-	}
-	c.mu.Lock()
-	moved = c.settings.PlaylistsMoved
-	c.mu.Unlock()
-	if !moved {
-		t.Error("the move wasn't done once the file could be read")
 	}
 }

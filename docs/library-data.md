@@ -51,14 +51,14 @@ Dean's three parts map onto this with two changes:
 | Table or key | Kind | Notes |
 |---|---|---|
 | `file`, `tag`, `art`, `file_art` | Catalog | Almost all of it, as Dean says. `file.sha256` is filled only where the cloud lists SHA-256, so never on Drive or Proton |
-| `playlist`, `playlist_item` | User data | Each edit marks the index dirty, so the next sync publishes a new version of the whole index to every replica |
 | `location` | Device bookkeeping | Each file's cloud id on the primary, under a replica name hard-coded `gdrive` (`indexer.go:32`) |
 | `meta`: `library_id`, `generation`, `version`, `version_id`, `version_parent`, `audio_hash_version`, `schema_version` | Catalog | They identify the version |
-| `meta`: `dirty`, `files_dirty`, `playlists_dirty`, `primary_version` | Device bookkeeping | The dirty flags are zeroed in each snapshot (`repo.go:383`); `primary_version` is this device's record of what the primary holds |
+| `meta`: `dirty`, `files_dirty`, `primary_version` | Device bookkeeping | The dirty flags are zeroed in each snapshot (`repo.go:383`); `primary_version` is this device's record of what the primary holds |
 
-So the index is already mostly catalog. The change is to move
-playlists out (and never put ratings or play counts in), and to move
-`primary_version` and `location` into a local file next to it.
+So the index is already mostly catalog. Playlists have moved out to
+the Personal Folder (the index drops its old `playlist` tables when it
+opens), ratings and play counts never go in, and what is left is to
+move `primary_version` and `location` into a local file next to it.
 
 ## Why the split pays
 
@@ -202,11 +202,9 @@ device and ATTACHed to the catalog so the app can join them (milestone
   missed is followed exactly. Rows are often saved before the hash pass
   reaches a file, so the indexer fills `audio_sha256` from an inventory
   where it can, and the next refresh adds it to the reference.
-- **Moving today's playlists.** The first release with this moves the
-  playlist tables from the index into the device's personal database.
-  For a new library on Proton (below), Dean's current playlists are
-  carried by path (`PathPlaylist`, `playlist.go`), then matched by audio
-  hash once the new catalog has hashes.
+- **Moving today's playlists.** Done: the playlists moved from the
+  index into the device's Personal Database once, and the move code is
+  gone. The Personal Folder is now required before the library opens.
 
 Until that later milestone, a playlist made on one Mac isn't on Dean's
 other Mac or his iPhone unless he shares it.
@@ -577,8 +575,8 @@ rating across Dean's retags, since its file id and audio hash stay.
    the owner's shared playlists are shown to readers read-only. No family
    playlist several people edit.
 8. **Importing another library's file ids and other data**
-   (consolidate.md step 6). Dean's existing playlists are carried by
-   path; nothing else.
+   (consolidate.md step 6). Nothing is carried; Dean's playlists are in
+   his Personal Folder already.
 9. **Filling a copy from another copy** (consolidate.md section 6). The
    order above doesn't need it.
 10. **The daily limit for removals and repairs.** Only deletes made in

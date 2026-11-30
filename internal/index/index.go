@@ -1,6 +1,7 @@
 // Package index is the library's SQLite index: the schema from the
-// architecture proposal (meta, file, tag, art, file_art, location and the
-// playlist tables) and the writes the indexer makes to it.
+// architecture proposal (meta, file, tag, art, file_art and location)
+// and the writes the indexer makes to it. Playlists are not here: they
+// are in each device's Personal Database (internal/personal).
 //
 // The local database is a cache. The cloud holds snapshots of it in
 // .medialayer/snapshots, made with Snapshot. The Mac app reads the same
@@ -94,18 +95,9 @@ CREATE INDEX IF NOT EXISTS tag_lookup ON tag (key, value);
 CREATE INDEX IF NOT EXISTS file_sha ON file (sha256);
 CREATE INDEX IF NOT EXISTS file_audio ON file (audio_sha256);
 
-CREATE TABLE IF NOT EXISTS playlist (
-  id         TEXT PRIMARY KEY,
-  name       TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS playlist_item (
-  playlist_id TEXT NOT NULL REFERENCES playlist(id),
-  pos         INTEGER NOT NULL,
-  file_id     TEXT NOT NULL REFERENCES file(id),
-  PRIMARY KEY (playlist_id, pos)
-);
+-- Playlists were kept here once; they are in the Personal Folder now.
+DROP TABLE IF EXISTS playlist_item;
+DROP TABLE IF EXISTS playlist;
 `
 
 // DB is an open index.
@@ -363,7 +355,7 @@ func (d *DB) PutFile(f File) (string, error) {
 
 // MarkFilesChanged records that file rows changed: meta "dirty" (a new
 // version is due) and "files_dirty" (the files differ from the last
-// version, as a playlist-only change does not).
+// version).
 func (d *DB) MarkFilesChanged() error {
 	_, err := d.db.Exec(`INSERT INTO meta (key, value) VALUES ('dirty', '1'), ('files_dirty', '1')
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value`)
@@ -371,7 +363,7 @@ func (d *DB) MarkFilesChanged() error {
 }
 
 // MoveFile gives a file row a new path, for a file that was moved or
-// renamed: it keeps its id, so playlists keep it. The path must not be
+// renamed: it keeps its id. The path must not be
 // indexed already. The row's modification time is cleared and its cloud
 // locations dropped, so the file counts as changed until indexing its new
 // path succeeds: a failed read is retried by the next sync, not skipped.
@@ -529,7 +521,7 @@ func (d *DB) Snapshot(dst string) error {
 	return err
 }
 
-// NewID makes a file or playlist id: a ULID, which any device can create
+// NewID makes a file id: a ULID, which any device can create
 // without asking another.
 func NewID() string {
 	return ulid.MustNew(ulid.Now(), rand.Reader).String()

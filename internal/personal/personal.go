@@ -708,13 +708,6 @@ func (j *Joined) playlistVersion(id string) (Playlist, bool) {
 	return p.pl, ok
 }
 
-// HasPlaylist reports whether any Installation has a version of the
-// playlist, a removed one too.
-func (j *Joined) HasPlaylist(id string) bool {
-	_, ok := j.playlists[id]
-	return ok
-}
-
 // Playlists are the playlists shown: the newest version of each, less
 // the removed ones, by name.
 func (j *Joined) Playlists() []Playlist {

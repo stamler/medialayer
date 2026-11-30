@@ -17,14 +17,12 @@ import (
 	"github.com/stamler/medialayer/internal/personal"
 )
 
-// Playlists live in this Installation's Personal Database once the user
-// has picked a Personal Folder (docs/library-spec.md, R12 and R23): the
+// Playlists live in this Installation's Personal Database, in the
+// Personal Folder the user picks (docs/library-spec.md, R12 and R23): the
 // file <installation id>.sqlite there, written whole after each change,
 // with a working copy in the data folder. Other Installations' files in
-// the folder are joined, read-only. Until a folder is picked, playlists
-// stay in the index (playlist.go), as before; picking one moves them
-// over once (settings.PlaylistsMoved), and the index's playlists are left
-// as they were, unused.
+// the folder are joined, read-only. Until a folder is picked there are
+// no playlists: the app asks for one before it shows the library.
 //
 // A playlist item is a reference (R16): the library id, the file id, the
 // hashes and the path of its track. The index's file ids are the file ids
@@ -36,44 +34,18 @@ const personalWork = "personal.sqlite"
 
 var errNoPersonalFolder = errors.New("pick a folder for your playlists first")
 
-// PersonalOn reports whether playlists live in the Personal Database.
-// While a picked folder waits to take them (movePlaylists), it tries the
-// move again first.
+// PersonalOn reports whether a Personal Folder is picked. The library
+// waits for one: the app asks before it shows the library.
 func (c *Core) PersonalOn() bool {
 	c.mu.Lock()
-	waiting := c.settings.PersonalFolder != "" && !c.settings.PlaylistsMoved
-	c.mu.Unlock()
-	if waiting {
-		c.playlistMu.Lock()
-		if _, err := c.openPersonal(); err != nil {
-			fs.Errorf(nil, "playlists: %v", err)
-		}
-		c.playlistMu.Unlock()
-	}
-	return c.personalOn()
-}
-
-// personalOn reports whether playlists live in the Personal Database: a
-// folder is picked and the index's playlists moved there. Until they
-// have, the index's playlists are shown and changed.
-func (c *Core) personalOn() bool {
-	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.settings.PersonalFolder != "" && c.settings.PlaylistsMoved
+	return c.settings.PersonalFolder != ""
 }
 
-// openPersonal opens the Personal Database, moving the index's playlists
-// into it the first time. The caller holds c.playlistMu.
+// openPersonal opens the Personal Database. The caller holds
+// c.playlistMu.
 func (c *Core) openPersonal() (*personal.Installation, error) {
 	if c.pers != nil {
-		c.mu.Lock()
-		moved := c.settings.PlaylistsMoved
-		c.mu.Unlock()
-		if !moved {
-			if err := c.movePlaylists(c.pers); err != nil {
-				return nil, err
-			}
-		}
 		return c.pers, nil
 	}
 	c.mu.Lock()
@@ -87,86 +59,15 @@ func (c *Core) openPersonal() (*personal.Installation, error) {
 		return nil, fmt.Errorf("open your playlists in %s: %w", folder, err)
 	}
 	c.mu.Lock()
-	changed := c.settings.InstallationID != newID
-	c.settings.InstallationID = newID
-	moved := c.settings.PlaylistsMoved
-	if changed {
-		if err := c.saveSettings(); err != nil {
-			c.mu.Unlock()
-			return nil, err
-		}
-	}
-	c.mu.Unlock()
-	c.pers = in
-	if !moved {
-		if err := c.movePlaylists(in); err != nil {
-			c.pers = nil
-			return nil, err
-		}
-	}
-	return in, nil
-}
-
-// movePlaylists copies the index's playlists into the Personal Database,
-// once, keeping their ids, names and order.
-func (c *Core) movePlaylists(in *personal.Installation) error {
-	db := c.currentDB()
-	if db == nil {
-		return nil // no library yet: nothing to move, and nothing marked
-	}
-	lib, err := db.Meta("library_id")
-	if err != nil {
-		return err
-	}
-	lists, err := db.Playlists()
-	if err != nil {
-		return err
-	}
-	// A playlist that any device's file has, removed or not, was moved
-	// already (by this device, in a try that couldn't finish, or by
-	// another device that shares the index): its copy in the index is
-	// older, and would undo later changes or bring back a deleted one.
-	// So a file that can't be read yet (iCloud hasn't downloaded it)
-	// waits: the move is tried again at the next open.
-	others, warn := in.Others()
-	if len(warn) > 0 {
-		for _, w := range warn {
-			fs.Errorf(nil, "playlists: %s", w)
-		}
-		c.mu.Lock()
-		c.notice = "Your playlists move to the playlists folder once another device's playlists there can be read (" + warn[0] + ")."
-		c.mu.Unlock()
-		return nil // PlaylistsMoved stays false: tried again at the next read
-	}
-	j := personal.Join(in.DB, others)
-	moved := 0
-	for _, p := range lists {
-		if j.HasPlaylist(p.ID) {
-			continue
-		}
-		ids, err := db.PlaylistItems(p.ID)
-		if err != nil {
-			return err
-		}
-		refs, err := refsOf(db, lib, ids)
-		if err != nil {
-			return err
-		}
-		in.SetPlaylist(j, p.ID, p.Name, refs, false)
-		moved++
-	}
-	if err := in.Save(); err != nil && !in.Pending {
-		return err
-	}
-	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.settings.PlaylistsMoved = true
-	if err := c.saveSettings(); err != nil {
-		c.settings.PlaylistsMoved = false
-		return err
+	if c.settings.InstallationID != newID {
+		c.settings.InstallationID = newID
+		if err := c.saveSettings(); err != nil {
+			return nil, err
+		}
 	}
-	fs.Logf(nil, "playlists: moved %d of %d to the Personal Folder", moved, len(lists))
-	return nil
+	c.pers = in
+	return in, nil
 }
 
 // refsOf are the references to files of the index, by id; an id the index
@@ -306,7 +207,7 @@ func (c *Core) editPersonal(id string, edit func(name string, items []library.Re
 			}
 		}
 		if !found {
-			return "", index.ErrNoPlaylist
+			return "", errNoPlaylist
 		}
 	}
 	lib := ""
@@ -338,9 +239,8 @@ func cleanPlaylistName(name string) (string, error) {
 }
 
 // SetPersonalFolder picks the folder that keeps this Installation's
-// playlists (R23), and moves the playlists there: the first time from the
-// index, later from the old folder (this Installation's own file; the
-// old file is removed).
+// playlists (R23). A change of folder moves this Installation's own file
+// there from the old folder (the old file is removed).
 func (c *Core) SetPersonalFolder(dir string) error {
 	dir = filepath.Clean(dir)
 	if st, err := os.Stat(dir); err != nil || !st.IsDir() {

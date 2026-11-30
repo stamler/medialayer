@@ -213,7 +213,8 @@ func (c *Core) setFolder(remote, folder string, sameRemote bool) error {
 			}
 		}
 	}
-	// No playlist change may land between the check below and the reset.
+	// No playlist change may use the index while it is reset
+	// (editPersonal reads it in several steps).
 	c.playlistMu.Lock()
 	defer c.playlistMu.Unlock()
 	c.mu.Lock()
@@ -226,12 +227,6 @@ func (c *Core) setFolder(remote, folder string, sameRemote bool) error {
 		want = remoteName
 	}
 	if folder != c.settings.Folder || (sameRemote && want != c.primaryRemote()) {
-		// The local index goes, so playlist changes only it holds would be
-		// lost.
-		if err := c.folderChangeBlocked(c.db, c.primaryFull); err != nil {
-			c.mu.Unlock()
-			return err
-		}
 		// The pass writes only to the index it started with, which closes
 		// here, so nothing of the old library reaches the new one.
 		c.stopHashPassLocked()
@@ -273,7 +268,7 @@ func (c *Core) folder() string {
 }
 
 // resetLocal deletes every local index file (including ones left by
-// restores), playlists waiting to be carried over, and the art packs.
+// restores), and the art packs.
 func resetLocal(dataDir, artDir string) error {
 	files, err := filepath.Glob(filepath.Join(dataDir, "library*.sqlite*"))
 	if err != nil {
@@ -283,9 +278,6 @@ func resetLocal(dataDir, artDir string) error {
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-	}
-	if err := os.Remove(filepath.Join(dataDir, carriedName)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
 	}
 	if err := os.RemoveAll(filepath.Join(dataDir, "snapshots")); err != nil {
 		return err

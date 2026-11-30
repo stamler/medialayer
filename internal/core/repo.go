@@ -258,46 +258,13 @@ func (c *Core) restore(ctx context.Context, f fs.Fs) error {
 		return err
 	}
 
-	// Playlists made in the index being replaced (one indexed from
-	// scratch while another device published first) carry over by path.
-	// They join the restored index now, with the items the snapshot
-	// knows, so they never vanish; the full lists wait to be applied
-	// after this sync's index pass (see applyCarried).
-	//
-	// An index replaced because the primary moved past it carries only
-	// if it has playlist changes not yet saved: changed since its last
-	// version, or a version the primary never took. One the primary
-	// already had all of carries nothing, so what another device removed
-	// stays removed. This is decided under playlistMu, so an edit made
-	// while the snapshot downloaded counts.
+	// No playlist change may use the index while it is swapped
+	// (editPersonal reads it in several steps).
 	c.playlistMu.Lock()
 	defer c.playlistMu.Unlock()
-	old := c.currentDB()
-	carry := old != nil
-	if take && old != nil {
-		carry, err = unsavedPlaylists(old)
-		if err != nil {
-			_ = sdb.Close()
-			return err
-		}
-	}
-	if carry {
-		lists, err := old.PlaylistsByPath()
-		if err == nil {
-			_, err = sdb.AddPlaylistsByPath(lists)
-		}
-		if err == nil {
-			err = c.carryPlaylists(lists)
-		}
-		if err != nil {
-			_ = sdb.Close()
-			return fmt.Errorf("carry over playlists: %w", err)
-		}
-	}
-
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	old = c.db
+	old := c.db
 	oldFile := c.settings.DBFile
 	c.db = sdb
 	c.dbEpoch++
@@ -338,9 +305,9 @@ func snapshotName(version int) string { return fmt.Sprintf("%06d.sqlite", versio
 
 // markAllDirty marks the index as changed in every way, for a version
 // that was made but not saved: so the next sync makes one again, and the
-// app treats its files and playlists as unsaved.
+// app treats its files as unsaved.
 func markAllDirty(db *index.DB) {
-	for _, k := range []string{"dirty", "files_dirty", "playlists_dirty"} {
+	for _, k := range []string{"dirty", "files_dirty"} {
 		_ = db.SetMeta(k, "1")
 	}
 }
@@ -380,7 +347,7 @@ func (c *Core) currentVersion(db *index.DB, newest int, generation int64) (int, 
 	for k, v := range map[string]string{
 		"version": strconv.Itoa(version), "generation": strconv.FormatInt(generation, 10),
 		"version_id": index.NewID(), "version_parent": id,
-		"dirty": "0", "files_dirty": "0", "playlists_dirty": "0",
+		"dirty": "0", "files_dirty": "0",
 	} {
 		if err := db.SetMeta(k, v); err != nil {
 			return 0, "", err
@@ -434,8 +401,7 @@ func (c *Core) publish(ctx context.Context, f fs.Fs) error {
 	}
 	// The primary's newest snapshot must be one this device made or
 	// took. Another device's newer version (or another index under this
-	// device's number) is taken, with the playlists not yet saved carried
-	// on top, rather than overwritten; so is the primary's when this
+	// device's number) is taken rather than overwritten; so is the primary's when this
 	// index was restored from a backup older than it.
 	var snaps map[string]fs.Object
 	if known, err := db.Meta("library_id"); err != nil {
