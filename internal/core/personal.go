@@ -261,6 +261,10 @@ func (c *Core) SetPersonalFolder(dir string) error {
 	defer c.playlistMu.Unlock()
 	c.mu.Lock()
 	old, id := c.settings.PersonalFolder, c.settings.InstallationID
+	if old != "" && sameDir(old, dir) {
+		c.mu.Unlock()
+		return nil // the folder it has, perhaps by another path (a link)
+	}
 	c.settings.PersonalFolder = dir
 	if err := c.saveSettings(); err != nil {
 		c.settings.PersonalFolder = old
@@ -268,9 +272,16 @@ func (c *Core) SetPersonalFolder(dir string) error {
 		return err
 	}
 	c.mu.Unlock()
+	keep := c.pers
 	c.pers = nil
 	in, err := c.openPersonal()
 	if err != nil {
+		// Back to the folder it had, which still holds this device's file.
+		c.mu.Lock()
+		c.settings.PersonalFolder = old
+		_ = c.saveSettings()
+		c.mu.Unlock()
+		c.pers = keep
 		return err
 	}
 	if old != "" && old != dir {
@@ -289,6 +300,13 @@ func (c *Core) SetPersonalFolder(dir string) error {
 		}
 	}
 	return nil
+}
+
+// sameDir reports whether two paths name one folder.
+func sameDir(a, b string) bool {
+	sa, err1 := os.Stat(a)
+	sb, err2 := os.Stat(b)
+	return err1 == nil && err2 == nil && os.SameFile(sa, sb)
 }
 
 // The playlist changes, on the Personal Database.

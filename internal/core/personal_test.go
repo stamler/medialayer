@@ -175,3 +175,33 @@ func TestPersonalFolderPlace(t *testing.T) {
 		t.Error("the playlist didn't move with the folder")
 	}
 }
+
+// Picking the same folder again, by another path, keeps this device's
+// file there.
+func TestPersonalFolderSameFolderByALink(t *testing.T) {
+	ctx := context.Background()
+	c, _, _ := newMirrorCore(t)
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	folder := t.TempDir()
+	if err := c.SetPersonalFolder(folder); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.CreatePlaylist("Kept"); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(folder, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.SetPersonalFolder(link); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	inst := c.settings.InstallationID
+	c.mu.Unlock()
+	if _, err := os.Stat(filepath.Join(folder, personal.FileName(inst))); err != nil {
+		t.Errorf("this device's file is gone from the folder: %v", err)
+	}
+}
