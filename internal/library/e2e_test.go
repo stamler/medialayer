@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -424,4 +425,37 @@ func TestReadingReportsProgress(t *testing.T) {
 			t.Errorf("reading %q", g)
 		}
 	}
+}
+
+// slowProber counts how many reads run at once.
+type slowProber struct {
+	mu        sync.Mutex
+	now, most int
+}
+
+func (p *slowProber) Probe(ctx context.Context, o fs.Object) (File, error) {
+	p.mu.Lock()
+	p.now++
+	p.most = max(p.most, p.now)
+	p.mu.Unlock()
+	time.Sleep(20 * time.Millisecond)
+	defer func() { p.mu.Lock(); p.now--; p.mu.Unlock() }()
+	return fakeProber{}.Probe(ctx, o)
+}
+
+// Files are read as many at once as rclone's --transfers, and each one's
+// facts reach the plan.
+func TestReadingRunsInParallel(t *testing.T) {
+	w := newWorld(t, "ssd")
+	for i := range 12 {
+		n := fmt.Sprintf("%02d", i)
+		w.write("proton", "Artist/Album/"+n+".flac", song(n, n))
+	}
+	p := &slowProber{}
+	w.s.Prober = p
+	w.sync()
+	if want := max(fs.GetConfig(context.Background()).Transfers, 1); p.most < 2 || p.most > want {
+		t.Errorf("at most %d reads at once, want 2 to %d", p.most, want)
+	}
+	expectFiles(t, w.files("ssd"), w.files("proton"))
 }

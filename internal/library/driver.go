@@ -197,21 +197,9 @@ func (s *Syncer) Decide(ctx context.Context, in Input) (*Plan, Input, error) {
 		if len(need) == 0 || round == maxFactRounds {
 			break
 		}
-		read := 0
-		for i, a := range need {
-			if s.ProbeBudget > 0 && time.Since(start) > s.ProbeBudget {
-				s.OutOfTime = true
-				break
-			}
-			if s.Reading != nil {
-				s.Reading(i, len(need), a.Path)
-			}
-			if err := ctx.Err(); err != nil {
-				return nil, in, err
-			}
-			if s.probe(ctx, &in, a.Source, a.Path) {
-				read++
-			}
+		read, err := s.readAll(ctx, &in, need, start)
+		if err != nil {
+			return nil, in, err
 		}
 		if read == 0 {
 			break
@@ -252,26 +240,87 @@ func (s *Syncer) config(id string) *SourceConfig {
 	return nil
 }
 
-// probe reads one file of the input, and fills in its facts. It returns
-// false when the file can't be read.
-func (s *Syncer) probe(ctx context.Context, in *Input, src, p string) bool {
+// readAll reads the files a plan needs facts of, as many at once as
+// rclone's --transfers (4 by default), and fills in their facts. It
+// returns how many it read; it stops starting reads once ProbeBudget is
+// spent.
+func (s *Syncer) readAll(ctx context.Context, in *Input, need []Action, start time.Time) (int, error) {
+	n := max(fs.GetConfig(ctx).Transfers, 1)
+	var (
+		mu      sync.Mutex // in, read, started and the callbacks
+		read    int
+		started int
+		wg      sync.WaitGroup
+	)
+	next := func() (Action, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if started == len(need) || ctx.Err() != nil {
+			return Action{}, false
+		}
+		if s.ProbeBudget > 0 && time.Since(start) > s.ProbeBudget {
+			s.OutOfTime = true
+			return Action{}, false
+		}
+		a := need[started]
+		if s.Reading != nil {
+			s.Reading(started, len(need), a.Path)
+		}
+		started++
+		return a, true
+	}
+	for range min(n, len(need)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				a, ok := next()
+				if !ok {
+					return
+				}
+				got, ok := s.probe(ctx, a.Source, a.Path)
+				if !ok {
+					continue
+				}
+				mu.Lock()
+				if s.Probed != nil {
+					s.Probed(a.Source, got)
+				}
+				if s.fill(in, a.Source, a.Path, got) {
+					read++
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return read, ctx.Err()
+}
+
+// probe reads one file. ok is false when it can't be read.
+func (s *Syncer) probe(ctx context.Context, src, p string) (got File, ok bool) {
 	sc := s.config(src)
 	if sc == nil || sc.Fs == nil {
-		return false
+		return File{}, false
 	}
 	o, err := sc.Fs.NewObject(ctx, p)
 	if err != nil {
-		return false
+		return File{}, false
 	}
-	got, err := s.Prober.Probe(ctx, o)
+	got, err = s.Prober.Probe(ctx, o)
 	if err != nil {
-		fs.Errorf(o, "read: %v", err)
-		return false
+		if ctx.Err() == nil {
+			fs.Errorf(o, "read: %v", err)
+		}
+		return File{}, false
 	}
-	if s.Probed != nil {
-		got.Path, got.Size, got.ModTime = p, o.Size(), o.ModTime(ctx)
-		s.Probed(src, got)
-	}
+	got.Path, got.Size, got.ModTime = p, o.Size(), o.ModTime(ctx)
+	return got, true
+}
+
+// fill gives a file of the input the facts read of it. It returns false
+// when the input has no such file.
+func (s *Syncer) fill(in *Input, src, p string, got File) bool {
 	set := func(f *File) {
 		f.Hashes = f.Hashes.Merge(got.Hashes)
 		if got.Hashes.SHA256 != "" {
