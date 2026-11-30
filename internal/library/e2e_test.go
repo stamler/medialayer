@@ -6,8 +6,10 @@ import (
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -400,6 +402,26 @@ func TestEndToEndSwapAndDifferentRecording(t *testing.T) {
 	for _, l := range w.trace {
 		if strings.Contains(l, "copy server:A.flac") || strings.Contains(l, "copy server:B.flac") {
 			t.Errorf("copied a swapped file: %s", l)
+		}
+	}
+}
+
+// Reading tells how far the reading of files for their facts is.
+func TestReadingReportsProgress(t *testing.T) {
+	w := newWorld(t)
+	for _, n := range []string{"a", "b", "c"} {
+		w.write("proton", "Artist/Album/"+n+".flac", song(n, n))
+	}
+	var got []string
+	w.s.Reading = func(done, total int, p string) { got = append(got, fmt.Sprintf("%d/%d %s", done, total, path.Base(p))) }
+	w.sync()
+	if len(got) < 3 || !strings.HasPrefix(got[0], "0/") {
+		t.Fatalf("reading = %v", got)
+	}
+	for _, g := range got {
+		var d, n int
+		if _, err := fmt.Sscanf(g, "%d/%d", &d, &n); err != nil || d >= n {
+			t.Errorf("reading %q", g)
 		}
 	}
 }

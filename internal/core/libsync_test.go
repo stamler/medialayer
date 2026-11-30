@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -358,5 +359,84 @@ func TestReviewFirstEndsAfterACleanSync(t *testing.T) {
 	c.mu.Unlock()
 	if review != "" {
 		t.Errorf("ReviewFirst = %q after a clean sync", review)
+	}
+}
+
+// A secondary that waits on files to settle says so, and the job tells
+// reading files from copying them.
+func TestSyncingSaysWhatItWaitsFor(t *testing.T) {
+	ctx := context.Background()
+	c, _, _ := newMirrorCore(t)
+	c.settleWindow = 0 // the rule's: a file seen for the first time waits
+	var steps []string
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() { // what the app would show, sampled
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if s := c.Status().Job.Step; s != "" && (len(steps) == 0 || steps[len(steps)-1] != s) {
+				steps = append(steps, s)
+			}
+		}
+	}()
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(stop)
+	<-done
+	if m := mirrorOf(t, c, "sec1"); m.State != MirrorSyncing || m.Activity != ActivitySettling {
+		t.Errorf("sec1 = %+v, want syncing, settling", m)
+	}
+	if !slices.Contains(steps, "listing") {
+		t.Errorf("steps = %v, want listing", steps)
+	}
+
+	c.settleWindow = -1 // settled now
+	steps = nil
+	stop, done = make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			if s := c.Status().Job.Step; s != "" && (len(steps) == 0 || steps[len(steps)-1] != s) {
+				steps = append(steps, s)
+			}
+		}
+	}()
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	close(stop)
+	<-done
+	if m := mirrorOf(t, c, "sec1"); m.State != MirrorSynced || m.Activity != "" {
+		t.Errorf("sec1 = %+v, want synced", m)
+	}
+	if !slices.Contains(steps, "copying") {
+		t.Errorf("steps = %v, want copying", steps)
+	}
+}
+
+func TestWaitsFor(t *testing.T) {
+	pl := &library.Plan{Actions: []library.Action{
+		{Rule: 3, Op: library.OpWait, Source: "P", Path: "a", Reason: "not Settled"},
+		{Rule: 3, Op: library.OpNeedFacts, Source: "S2", Path: "b", Reason: "hash"},
+		{Rule: 9, Op: library.OpWait, Source: "S3", Path: "c", Reason: "the Check"},
+	}}
+	for id, want := range map[string]string{"S1": ActivitySettling, "S2": ActivityChecking, "S3": ActivitySettling} {
+		if got := waitsFor(pl, id, "P"); got != want {
+			t.Errorf("%s: %q, want %q", id, got, want)
+		}
+	}
+	if got := waitsFor(&library.Plan{}, "S1", "P"); got != "" {
+		t.Errorf("nothing waits: %q", got)
 	}
 }

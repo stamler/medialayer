@@ -79,6 +79,7 @@ type mirrorState struct {
 	recent                    int    // when paused: changes counted in the last day before this sync
 	limit                     int    // when paused: the most changes a day allows; -1 when any change asks
 	err                       string
+	activity                  string // when syncing: Activity*, what it waits for
 	synced                    time.Time
 	version                   int // the index version the last good sync copied
 	// pending identifies the removals and replacements a pause is for;
@@ -95,6 +96,13 @@ const (
 	MirrorSynced  = "synced"
 	MirrorPaused  = "paused" // waiting for ApproveChanges
 	MirrorError   = "error"
+)
+
+// What a syncing secondary waits for once a sync ends, as SourceStatus
+// reports it ("" for anything else).
+const (
+	ActivitySettling = "settling" // files changed in the last minutes, read once they settle
+	ActivityChecking = "checking" // files still to read for their hashes, in the next sync
 )
 
 // SourceStatus is one of the library's folders, primary first.
@@ -114,10 +122,13 @@ type SourceStatus struct {
 	// Recent, when paused, is how many removals and replacements were made
 	// in the last 24 hours before this sync, and Limit the most the day
 	// allows without asking.
-	Recent int       `json:"recent,omitempty"`
-	Limit  *int      `json:"limit,omitempty"`
-	Error  string    `json:"error,omitempty"`
-	Synced time.Time `json:"synced,omitzero"`
+	Recent int    `json:"recent,omitempty"`
+	Limit  *int   `json:"limit,omitempty"`
+	Error  string `json:"error,omitempty"`
+	// Activity, when State is syncing, is what the secondary waits for
+	// since the last sync ended: ActivitySettling or ActivityChecking.
+	Activity string    `json:"activity,omitempty"`
+	Synced   time.Time `json:"synced,omitzero"`
 	// Version is the index version a synced secondary matches. The app
 	// compares it with the index it reads to tell whether the secondary
 	// holds every track it lists.
@@ -149,6 +160,9 @@ func (c *Core) sourcesLocked() []SourceStatus {
 			CaseBlind: s.caseBlind()}
 		if m := c.mirrors[s.ID]; m != nil {
 			st.State, st.Error, st.Synced = m.state, m.err, m.synced
+			if m.state == MirrorSyncing {
+				st.Activity = m.activity
+			}
 			if m.state == MirrorSynced {
 				st.Version = m.version
 			}
@@ -758,7 +772,7 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 			fail(t.s, inside)
 			continue
 		}
-		c.setMirror(t.s.ID, func(m *mirrorState) { m.state, m.err = MirrorSyncing, "" })
+		c.setMirror(t.s.ID, func(m *mirrorState) { m.state, m.err, m.activity = MirrorSyncing, "", "" })
 		good = append(good, t)
 	}
 	return c.syncSources(ctx, f, repo, version, good)
@@ -798,7 +812,7 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 			live = append(live, t)
 		}
 	}
-	c.setJob(func(j *jobStatus) { j.Phase, j.Done, j.Total, j.Current = PhaseMirroring, 0, 0, "" })
+	c.setJob(func(j *jobStatus) { j.Phase, j.Step, j.Done, j.Total, j.Current = PhaseMirroring, "", 0, 0, "" })
 	wrote, err := c.engineSync(ctx, f, repo, live)
 	if wrote {
 		c.mu.Lock()

@@ -149,6 +149,9 @@ type Syncer struct {
 	ProbeBudget time.Duration
 	// OutOfTime is set when a plan left files unread for ProbeBudget.
 	OutOfTime bool
+	// Reading, if set, is told before each file is read for its facts:
+	// how many of this round's files were read, and how many there are.
+	Reading func(done, total int, path string)
 	// Probed, if set, is told each file read, so the caller can keep its
 	// facts (an Inventory of its own) for later Syncs.
 	Probed func(src string, f File)
@@ -195,10 +198,13 @@ func (s *Syncer) Decide(ctx context.Context, in Input) (*Plan, Input, error) {
 			break
 		}
 		read := 0
-		for _, a := range need {
+		for i, a := range need {
 			if s.ProbeBudget > 0 && time.Since(start) > s.ProbeBudget {
 				s.OutOfTime = true
 				break
+			}
+			if s.Reading != nil {
+				s.Reading(i, len(need), a.Path)
 			}
 			if err := ctx.Err(); err != nil {
 				return nil, in, err

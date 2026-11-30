@@ -564,6 +564,11 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			}
 		}
 	}
+	syncer.Reading = func(done, total int, p string) {
+		c.setJob(func(j *jobStatus) {
+			j.Step, j.Done, j.Total, j.Current = "checking", int64(done), int64(total), path.Base(p)
+		})
+	}
 	defer func() {
 		if err := facts.save(); err != nil {
 			fs.Errorf(nil, "%s: %v", factsFile, err)
@@ -573,6 +578,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	// plan lists the Sources and plans. The user's yes to a pause (and
 	// not to another one that came up since) decides again with the yes.
 	plan := func() (*library.Plan, library.Input, error) {
+		c.setJob(func(j *jobStatus) { j.Step, j.Done, j.Total, j.Current = "listing", 0, 0, "" })
 		pl, in, err := syncer.Plan(ctx)
 		if err != nil {
 			return nil, in, err
@@ -627,6 +633,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 					wrote = true
 				}
 			}
+			c.setJob(func(j *jobStatus) { j.Step, j.Done, j.Total, j.Current = applyStep(extra), 0, int64(len(extra)), "" })
 			r, err := library.Apply(ctx, env, &library.Plan{Actions: extra, Catalog: cat}, primary.ID)
 			if err != nil {
 				c.mu.Lock()
@@ -693,7 +700,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			total++
 		}
 	}
-	c.setJob(func(j *jobStatus) { j.Done, j.Total, j.Current = 0, int64(total), "" })
+	c.setJob(func(j *jobStatus) { j.Step, j.Done, j.Total, j.Current = applyStep(pl.Actions), 0, int64(total), "" })
 	for _, a := range pl.Actions {
 		if a.Source == primary.ID && fileOp(a.Op) {
 			wrote = true
@@ -705,6 +712,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		// lock's error, which the job's end looks for.
 		return wrote, err
 	}
+	c.setJob(func(j *jobStatus) { j.Step, j.Done, j.Total, j.Current = "saving", 0, 0, "" })
 	if err := c.saveCatalog(ctx, f, pl.Catalog); err != nil {
 		return wrote, fmt.Errorf("save the Catalog: %w", err)
 	}
@@ -770,6 +778,21 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	return wrote, nil
 }
 
+// applyStep is the job's Step while actions are done: "copying" when
+// each one copies a file, else "updating" (a move to the Trash too).
+func applyStep(actions []library.Action) string {
+	for _, a := range actions {
+		switch a.Op {
+		case library.OpCopy, library.OpImport, library.OpRestore:
+		default:
+			if fileOp(a.Op) {
+				return "updating"
+			}
+		}
+	}
+	return "copying"
+}
+
 // fileOp reports an action that changes a file.
 func fileOp(op library.Op) bool {
 	switch op {
@@ -825,13 +848,15 @@ func (c *Core) reportPlan(pl *library.Plan, in library.Input, targets []target, 
 		}
 		st := pl.States[id]
 		c.mu.Lock()
-		primaryPaused := pl.States[c.primaryID()] == library.StatePaused
+		pid := c.primaryID()
+		primaryPaused := pl.States[pid] == library.StatePaused
 		strict := c.settings.ReviewFirst == id
 		c.mu.Unlock()
 		key := pauseKey(pl)
 		kind, why := pauseWhy(pl, id, strict)
+		activity := waitsFor(pl, id, pid)
 		c.setMirror(id, func(m *mirrorState) {
-			m.pending, m.pauseKind = key, kind
+			m.pending, m.pauseKind, m.activity = key, kind, ""
 			m.copies, m.replaces, m.deletes, m.tagOnly = copies, replaces, trash, tagOnly
 			m.err, m.limit = "", -1 // no daily limit: the rules pause instead
 			switch {
@@ -846,9 +871,9 @@ func (c *Core) reportPlan(pl *library.Plan, in library.Input, targets []target, 
 			case st == library.StateSynced:
 				m.state, m.synced = MirrorSynced, time.Now().UTC()
 			case st == library.StateIncomplete:
-				m.state, m.err = MirrorSyncing, incompleteWhy(pl, id)
+				m.state, m.err, m.activity = MirrorSyncing, incompleteWhy(pl, id), activity
 			default:
-				m.state = MirrorSyncing
+				m.state, m.activity = MirrorSyncing, activity
 			}
 		})
 	}
@@ -921,6 +946,30 @@ func incompleteWhy(pl *library.Plan, id string) string {
 	for _, a := range pl.Actions {
 		if a.Source == id && (a.Op == library.OpIncomplete || a.Op == library.OpNotImported || a.Op == library.OpWait) && a.Reason != "" {
 			return a.Path + ": " + a.Reason
+		}
+	}
+	return ""
+}
+
+// waitsFor says what a Secondary not yet Synced waits for: files to read
+// (ActivityChecking) or to settle (ActivitySettling), on it first, then
+// on the Primary. It is "" when it waits for neither.
+func waitsFor(pl *library.Plan, id, primary string) string {
+	for _, src := range []string{id, primary} {
+		settling := false
+		for _, a := range pl.Actions {
+			if a.Source != src {
+				continue
+			}
+			if a.Op == library.OpNeedFacts {
+				return ActivityChecking
+			}
+			if a.Op == library.OpWait && a.Rule == 3 { // rule 3: a file not yet Settled
+				settling = true
+			}
+		}
+		if settling {
+			return ActivitySettling
 		}
 	}
 	return ""

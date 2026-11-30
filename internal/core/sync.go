@@ -27,13 +27,17 @@ const (
 
 // jobStatus is the progress of the sync job.
 type jobStatus struct {
-	Phase    string    `json:"phase"`
-	Done     int64     `json:"done"`  // files handled in this phase
-	Total    int64     `json:"total"` // files to handle in this phase
-	Failed   int64     `json:"failed"`
-	Current  string    `json:"current,omitempty"` // file being read
-	Error    string    `json:"error,omitempty"`   // why the job stopped, in PhaseError
-	Holder   string    `json:"holder,omitempty"`  // the device syncing, in PhaseWaiting
+	Phase   string `json:"phase"`
+	Done    int64  `json:"done"`  // files handled in this phase
+	Total   int64  `json:"total"` // files to handle in this phase
+	Failed  int64  `json:"failed"`
+	Current string `json:"current,omitempty"` // file being read
+	// Step, in PhaseMirroring: "listing" the Sources, "checking" files
+	// (reading them for their hashes), "copying" files, "updating" them
+	// (copies, moves, the Trash), or "saving" the Library to the Sources.
+	Step     string    `json:"step,omitempty"`
+	Error    string    `json:"error,omitempty"`  // why the job stopped, in PhaseError
+	Holder   string    `json:"holder,omitempty"` // the device syncing, in PhaseWaiting
 	Failures []string  `json:"failures,omitempty"`
 	Started  time.Time `json:"started,omitzero"`
 	Finished time.Time `json:"finished,omitzero"`
@@ -189,7 +193,7 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 		defer c.mu.Unlock()
 		cancel()
 		c.jobDone, c.cancel, c.jobFs, c.listed, c.listedFs = nil, nil, nil, nil, nil
-		c.job.Current = ""
+		c.job.Current, c.job.Step = "", ""
 		c.job.Finished = time.Now()
 		fs.Logf(nil, "sync: %s took %s; the job took %s (%v)", c.job.Phase,
 			c.job.Finished.Sub(c.phaseStart).Round(100*time.Millisecond),
