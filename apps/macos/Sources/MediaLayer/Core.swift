@@ -374,4 +374,70 @@ enum Core {
             }
         })
     }
+
+    // MARK: Delete and the Trash
+    //
+    // A delete, a Restore and Empty Trash each wait for a sync, which the
+    // core starts; the Trash view is as the last sync saw it.
+
+    /// The deleted tracks, by path.
+    static func trash() -> [TrashEntry] {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .iso8601withFraction
+        guard let json = take(MLTrash()), let data = json.data(using: .utf8),
+              let entries = try? decoder.decode([TrashEntry].self, from: data)
+        else { return [] }
+        return entries
+    }
+
+    /// Deletes files from the library: each goes to the trash of every
+    /// source, for 30 days.
+    static func deleteTracks(fileIDs: [String]) throws {
+        let ids = json(fileIDs)
+        try check(ids.withCString { MLDeleteTracks(UnsafeMutablePointer(mutating: $0)) })
+    }
+
+    static func restoreFromTrash(_ ids: [Int64]) throws {
+        let list = json(ids)
+        try check(list.withCString { MLRestoreFromTrash(UnsafeMutablePointer(mutating: $0)) })
+    }
+
+    /// Deletes these tracks from every source's trash, for good.
+    static func emptyTrash(_ ids: [Int64]) throws {
+        let list = json(ids)
+        try check(list.withCString { MLEmptyTrash(UnsafeMutablePointer(mutating: $0)) })
+    }
+}
+
+/// A deleted track in the Trash view (core.TrashEntry).
+struct TrashEntry: Decodable, Equatable, Identifiable, Hashable {
+    var id: Int64
+    var path: String
+    var title: String?
+    var artist: String?
+    var album: String?
+    var genre: String?
+    var composer: String?
+    var deletedAt: Date
+    var device: String?
+    /// How long the newest copy stays in a trash.
+    var daysLeft: Int
+    /// How many trashes hold a copy.
+    var copies: Int
+    /// No source with a copy can be reached now, so Restore waits.
+    var offline: Bool?
+}
+
+extension JSONDecoder.DateDecodingStrategy {
+    /// RFC 3339 times as Go writes them, with or without a fraction.
+    static let iso8601withFraction = custom { decoder in
+        let s = try decoder.singleValueContainer().decode(String.self)
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d }
+        f.formatOptions = [.withInternetDateTime]
+        if let d = f.date(from: s) { return d }
+        throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "not a time: \(s)"))
+    }
 }

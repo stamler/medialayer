@@ -132,6 +132,8 @@ final class AppModel: ObservableObject {
     /// The playlist whose name is being edited in the sidebar.
     @Published var renamingPlaylist: String?
     @Published var playlistError: String?
+    /// The Trash, and deletes from the library (Trash.swift).
+    let trash = TrashModel()
 
     let art = ArtCache()
     /// The Songs table's columns, kept in the user's defaults.
@@ -252,6 +254,7 @@ final class AppModel: ObservableObject {
         // ended between two polls.
         let finished = !new.isBusy && new.job.finished != loadedFinish
         if new != status { statusModel.status = new }
+        if finished { trash.reload() } // a sync changes what the Trash holds
         let changed = new.dbEpoch != loadedEpoch || new.tracks != loadedCount
         // While indexing, reload at most every 2 seconds; at the end, always.
         if !new.dbPath.isEmpty, changed || finished, finished || Date().timeIntervalSince(lastLoad) > 2 {

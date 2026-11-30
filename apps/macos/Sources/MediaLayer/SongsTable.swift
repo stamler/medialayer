@@ -410,13 +410,17 @@ final class SongsTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         if let r = table.selectedRowIndexes.first, let t = track(at: r) { model.play(t) }
     }
 
-    /// Delete removes the selected rows from the playlist shown. Returns
-    /// false in Songs, where Delete does nothing.
+    /// Delete removes the selected rows from the playlist shown; in Songs
+    /// it asks to delete them from the library. Returns false when
+    /// nothing is selected.
     private func removeSelection() -> Bool {
-        guard let p = state.playlistID else { return false }
         let ids = selectedTrackIDs
         guard !ids.isEmpty else { return false }
-        model.remove(ids, from: p)
+        if let p = state.playlistID {
+            model.remove(ids, from: p)
+        } else {
+            model.confirmDelete(ids)
+        }
         return true
     }
 
@@ -427,8 +431,9 @@ final class SongsTableController: NSObject, NSTableViewDataSource, NSTableViewDe
         if menu === headerMenu { buildHeaderMenu(menu) } else { buildRowMenu(menu) }
     }
 
-    /// Play, Add to Playlist and Remove from Playlist, for the clicked row,
-    /// or the selection when the clicked row is part of it.
+    /// Play, Add to Playlist, Remove from Playlist and Delete from Library,
+    /// for the clicked row, or the selection when the clicked row is part
+    /// of it.
     private func buildRowMenu(_ menu: NSMenu) {
         let clicked = table.clickedRow
         var rows = IndexSet()
@@ -457,6 +462,10 @@ final class SongsTableController: NSObject, NSTableViewDataSource, NSTableViewDe
                 self?.model.remove(ids, from: id)
             })
         }
+        menu.addItem(.separator())
+        menu.addItem(menuItem("Delete from Library…", enabled: !ids.isEmpty) { [weak self] in
+            self?.model.confirmDelete(ids)
+        })
     }
 
     /// The header's menu: a checkbox per column, as in View > Columns.

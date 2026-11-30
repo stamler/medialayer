@@ -343,26 +343,10 @@ struct LibraryView: View {
                 // toolbar items with the sidebar at its widest.
                 .navigationSplitViewColumnWidth(min: 160, ideal: 200, max: ToolbarLayout.sidebarMaxWidth)
         } detail: {
-            VSplitView {
-                if model.selectedPlaylistID == nil { // playlists show without the browser, as in iTunes
-                    ColumnBrowser()
-                        .frame(minHeight: 120, idealHeight: 190, maxHeight: 400)
-                        .modifier(NoMinimumWidth())
-                }
-                // Return plays and Delete removes from a playlist: the
-                // table handles both keys.
-                SongsTable(model: model, selection: $selection)
-                    .frame(minHeight: 200)
-                    .modifier(NoMinimumWidth())
-                    .onChange(of: selection) { _, ids in
-                        // Look up the selected track's cloud file now, so pressing
-                        // play doesn't wait for it.
-                        if ids.count == 1, let id = ids.first { Core.prepare(Track.fileID(of: id)) }
-                    }
-            }
-            // Nothing wraps the VSplitView itself: a frame around it kept the
-            // floating sidebar's safe-area inset from reaching its panes, which
-            // then drew under the sidebar.
+            detail
+            // Nothing wraps the VSplitView in a frame: a frame around it kept
+            // the floating sidebar's safe-area inset from reaching its panes,
+            // which then drew under the sidebar.
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // The status bar spans the detail's visible width, beside the
                 // sidebar, which is the room the toolbar items share. It
@@ -399,6 +383,33 @@ struct LibraryView: View {
         .alert("Couldn't change the playlist",
                isPresented: Binding(get: { model.playlistError != nil }, set: { if !$0 { model.playlistError = nil } })) {
         } message: { Text(model.playlistError ?? "") }
+        .modifier(DeleteDialogs(trash: model.trash))
+    }
+
+    /// The Trash, or the library's songs: the column browser (not for a
+    /// playlist) above the table.
+    @ViewBuilder private var detail: some View {
+        if model.sidebarSelection == .trash {
+            TrashView(trash: model.trash)
+        } else {
+            VSplitView {
+                if model.selectedPlaylistID == nil { // playlists show without the browser, as in iTunes
+                    ColumnBrowser()
+                        .frame(minHeight: 120, idealHeight: 190, maxHeight: 400)
+                        .modifier(NoMinimumWidth())
+                }
+                // Return plays and Delete removes from a playlist: the
+                // table handles both keys.
+                SongsTable(model: model, selection: $selection)
+                    .frame(minHeight: 200)
+                    .modifier(NoMinimumWidth())
+                    .onChange(of: selection) { _, ids in
+                        // Look up the selected track's cloud file now, so pressing
+                        // play doesn't wait for it.
+                        if ids.count == 1, let id = ids.first { Core.prepare(Track.fileID(of: id)) }
+                    }
+            }
+        }
     }
 }
 
@@ -942,7 +953,7 @@ struct SourcesList: View {
             Text(source.name).fontWeight(source.primary ? .semibold : .regular)
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
-            if !source.primary { badge(source) }
+            if !source.primary || source.state == "paused" { badge(source) }
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
@@ -980,7 +991,10 @@ struct SourcesList: View {
 
     private func help(_ s: CoreStatus.Source) -> String {
         let place = "\(SourceIcon.label(s.type)): \(s.folder)"
-        if s.primary { return "Primary, the library's source of truth. \(place)" }
+        if s.primary {
+            if s.state == "paused" { return "Primary: the sync is paused. \(approvalMessage(s)) Click to review. \(place)" }
+            return "Primary, the library's source of truth. \(place)"
+        }
         switch s.state {
         case "paused": return "Paused: \(approvalMessage(s)) Click to review. \(place)"
         case "error": return "Couldn't sync: \(s.error ?? ""). \(place)"
@@ -990,21 +1004,20 @@ struct SourcesList: View {
         }
     }
 
+    /// Why the sync waits for the user, and what going on would do.
     private func approvalMessage(_ s: CoreStatus.Source) -> String {
+        var message = ""
+        if let why = s.error, !why.isEmpty {
+            message = why.prefix(1).uppercased() + why.dropFirst() + "."
+        }
         var parts: [String] = []
-        if s.deletes > 0 { parts.append("move \(s.deletes) files that aren’t on the primary (including any added to this folder directly) to its trash") }
+        if s.deletes > 0 { parts.append("move \(s.deletes) files deleted from the library to its trash") }
         if s.replaces > 0 {
             let retagged = (s.tagOnly ?? 0) > 0 ? " (\(s.tagOnly ?? 0) only retagged)" : ""
             parts.append("replace \(s.replaces) files that differ\(retagged), keeping the old ones in its trash")
         }
-        if s.copies > 0 { parts.append("copy \(s.copies) new files") }
-        var message = "This sync would " + parts.joined(separator: ", ") + "."
-        if let limit = s.limit {
-            let recent = s.recent ?? 0
-            message += recent > 0
-                ? " \(recent) files were already removed or replaced here in the last day, and a day allows \(limit) without asking."
-                : " A day allows \(limit) without asking."
-        }
+        if s.copies > 0 { parts.append("copy \(s.copies) files") }
+        if !parts.isEmpty { message += " Going on would " + parts.joined(separator: ", ") + "." }
         return message + " The trash keeps files for 30 days."
     }
 }

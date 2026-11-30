@@ -51,6 +51,7 @@ struct SidebarView: View {
                 NewPlaylistButton()
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
+                TrashRow(trash: model.trash)
                 SourcesList()
             }
             // Playlists scroll under it, so it needs a backing.

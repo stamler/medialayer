@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 enum SidebarItem: Hashable {
     case songs
     case playlist(String) // playlist id
+    case trash
 }
 
 /// A playlist as the index holds it. The Go core makes every change; the
@@ -164,6 +165,12 @@ extension AppModel {
     private static func coreIDs(_ ids: [String]) -> [String] {
         var seen = Set<String>()
         return ids.map { Track.fileID(of: $0) }.filter { seen.insert($0).inserted }
+    }
+
+    /// Asks to delete tracks from the library (DeleteDialogs).
+    func confirmDelete(_ ids: [String]) {
+        let files = Self.coreIDs(ids)
+        if !files.isEmpty { trash.confirmingDelete = files }
     }
 
     func remove(_ fileIDs: [String], from id: String) {
