@@ -95,13 +95,14 @@ type Core struct {
 	closed bool
 
 	// The Sync by the library rules (libsync.go).
-	pendingOp     *pendingOp    // a Trash view action for the next Sync
-	approvedPause string        // the pause (pauseKey) the user said yes to, for the next Sync
-	lastPlan      *lastSync     // the last Sync's Catalog and listings
-	settleAgain   bool          // a file waited to be Settled: sync again soon
-	primaryWrote  bool          // the Sync wrote to the Primary: index it again
-	again         int           // Syncs started in a row for those
-	settleWindow  time.Duration // tests: how long a file must be seen unchanged; 0 is the rule's
+	pendingOp     *pendingOp        // a Trash view action for the next Sync
+	approvedPause string            // the pause (pauseKey) the user said yes to, for the next Sync
+	lastPlan      *lastSync         // the last Sync's Catalog and listings
+	settleAgain   bool              // a file waited to be Settled: sync again soon
+	primaryWrote  bool              // the Sync wrote to the Primary: index it again
+	again         int               // Syncs started in a row for those
+	settleWindow  time.Duration     // tests: how long a file must be seen unchanged; 0 is the rule's
+	onRead        func(path string) // tests: told of each file a sync reads for its facts
 }
 
 // settings are kept in settings.json in the data directory.

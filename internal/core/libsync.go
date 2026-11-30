@@ -108,13 +108,38 @@ func (st *factStore) put(folder string, f library.File) {
 	st.dirty = true
 }
 
-func (st *factStore) save() error {
+// moved keeps what was read of a file for its new path, if its size
+// is the same.
+func (st *factStore) moved(folder, from string, size int64, mt time.Time, to string, toSize int64, toMt time.Time) {
+	if size != toSize {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	e, ok := st.m[factKey(folder, from, size, mt)]
+	if !ok {
+		return
+	}
+	k := factKey(folder, to, toSize, toMt)
+	st.m[k], st.seen[k], st.dirty = e, true, true
+}
+
+// save writes the store. prune, once every Source was looked up, first
+// drops what this Sync did not see when the store has grown too big.
+func (st *factStore) save(prune bool) (err error) {
 	st.mu.Lock()
 	if !st.dirty {
 		st.mu.Unlock()
 		return nil
 	}
-	if len(st.m) > maxFacts {
+	defer func() {
+		if err != nil {
+			st.mu.Lock()
+			st.dirty = true // tried again by the next save
+			st.mu.Unlock()
+		}
+	}()
+	if prune && len(st.m) > maxFacts {
 		for k := range st.m {
 			if !st.seen[k] {
 				delete(st.m, k)
@@ -528,7 +553,15 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		return library.SourceConfig{ID: s.ID, Fs: fsys, Rules: s.pathRules(), Writable: true, Rank: sourceRank(s.sourceType()),
 			ClockOK: true, Inventory: inv, TrustListedSHA1: s.sourceType() != protonType, LibraryID: repo.LibraryID}
 	}
-	syncer := &library.Syncer{Catalog: cat, Primary: cfg(primary, f), Prober: coreProber{tmp: filepath.Join(c.dataDir, "tmp")},
+	// What a read cut short by a quit left behind: only a sync reads
+	// there, and one runs at a time.
+	tmp := filepath.Join(c.dataDir, "tmp")
+	if old, err := filepath.Glob(filepath.Join(tmp, "read-*")); err == nil {
+		for _, p := range old {
+			_ = os.Remove(p)
+		}
+	}
+	syncer := &library.Syncer{Catalog: cat, Primary: cfg(primary, f), Prober: coreProber{tmp: tmp},
 		Settle: settle, Device: device, Writer: true, OutsideChanges: outside, ProbeBudget: probeBudget}
 	syncer.Primary.Rank = 100 // copies come from a Secondary when one has the file
 	folders := map[string]string{primary.ID: fsKey(primary)}
@@ -548,8 +581,19 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		folders[t.s.ID] = fsKey(t.s)
 	}
 	db := c.currentDB()
+	probed := 0
+	onRead := c.onRead
 	syncer.Probed = func(src string, fl library.File) {
+		if onRead != nil {
+			onRead(fl.Path)
+		}
 		facts.put(folders[src], fl)
+		// Saved as it goes too, so a quit loses little of a long first read.
+		if probed++; probed%20 == 0 {
+			if err := facts.save(false); err != nil {
+				fs.Errorf(nil, "%s: %v", factsFile, err)
+			}
+		}
 		// The Primary's Audio Hash goes into the index too, as the hash
 		// pass would put it (audiohash.go).
 		if src == primary.ID && fl.AudioHash != "" && db != nil {
@@ -566,11 +610,15 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	}
 	syncer.Reading = func(done, total int, p string) {
 		c.setJob(func(j *jobStatus) {
+			if done >= total { // back to listing the Sources
+				j.Step, j.Done, j.Total, j.Current = "listing", 0, 0, ""
+				return
+			}
 			j.Step, j.Done, j.Total, j.Current = "checking", int64(done), int64(total), path.Base(p)
 		})
 	}
 	defer func() {
-		if err := facts.save(); err != nil {
+		if err := facts.save(true); err != nil {
 			fs.Errorf(nil, "%s: %v", factsFile, err)
 		}
 	}()
@@ -609,6 +657,9 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		return false, fmt.Errorf("%w: %s", errSyncStopped, pl.Reason)
 	}
 	env := library.Env{Fs: map[string]fs.Fs{primary.ID: f}, Prober: syncer.Prober,
+		Trashed: func(src string, from, to fs.Object) {
+			facts.moved(folders[src], from.Remote(), from.Size(), from.ModTime(ctx), to.Remote(), to.Size(), to.ModTime(ctx))
+		},
 		Before: func(ctx context.Context, a library.Action) error { return checkLease(ctx) },
 		Done: func(a library.Action) {
 			c.setJob(func(j *jobStatus) { j.Done++; j.Current = path.Base(a.Path) })

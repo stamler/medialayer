@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stamler/medialayer/internal/library"
@@ -438,5 +439,51 @@ func TestWaitsFor(t *testing.T) {
 	}
 	if got := waitsFor(&library.Plan{}, "S1", "P"); got != "" {
 		t.Errorf("nothing waits: %q", got)
+	}
+}
+
+// A file MediaLayer moves to a Trash keeps what was read of it there, so
+// the next sync does not download it again.
+func TestTrashKeepsWhatWasRead(t *testing.T) {
+	ctx := context.Background()
+	c, _, _ := newMirrorCore(t)
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	const p = "A/Album/01.flac"
+	var mu sync.Mutex
+	var readTrash []string
+	c.mu.Lock()
+	c.onRead = func(path string) {
+		if strings.HasPrefix(path, ".medialayer/trash/") {
+			mu.Lock()
+			readTrash = append(readTrash, path)
+			mu.Unlock()
+		}
+	}
+	c.mu.Unlock()
+	if err := c.DeleteTracks([]string{indexID(t, c, p)}); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(c)
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	if len(readTrash) != 0 {
+		t.Errorf("read again from the Trash: %v", readTrash)
+	}
+	mu.Unlock()
+	facts := openFacts(filepath.Join(c.dataDir, factsFile))
+	trashed := map[string]bool{}
+	for k := range facts.m {
+		parts := strings.Split(k, "\x00") // folder (itself remote, folder), path, size, time
+		path := parts[len(parts)-3]
+		if strings.HasPrefix(path, ".medialayer/trash/") && strings.HasSuffix(path, "/"+p) {
+			trashed[strings.Join(parts[:len(parts)-3], "\x00")] = true
+		}
+	}
+	if len(trashed) != 2 {
+		t.Errorf("trash facts in %d folders, want the primary's and the secondary's: %v", len(trashed), trashed)
 	}
 }
