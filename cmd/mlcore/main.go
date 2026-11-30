@@ -425,6 +425,67 @@ func MLRemoveMissingFromPlaylist(id *C.char) *C.char {
 	return errStr(c.RemoveMissingFromPlaylist(C.GoString(id)))
 }
 
+// MLTrash returns the Trash view as a JSON array (see core.TrashEntry),
+// as the last sync saw it.
+//
+//export MLTrash
+func MLTrash() *C.char {
+	c, err := get()
+	if err != nil {
+		return jsonStr(map[string]string{"error": err.Error()})
+	}
+	return jsonStr(c.Trash())
+}
+
+// MLDeleteTracks deletes the files given as a JSON array of file ids
+// from the library: the sync that starts moves them to every source's
+// trash.
+//
+//export MLDeleteTracks
+func MLDeleteTracks(fileIDsJSON *C.char) *C.char {
+	c, err := get()
+	if err != nil {
+		return errStr(err)
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(C.GoString(fileIDsJSON)), &ids); err != nil {
+		return errStr(err)
+	}
+	return errStr(c.DeleteTracks(ids))
+}
+
+// MLRestoreFromTrash puts back the Trash view's entries given as a JSON
+// array of their ids.
+//
+//export MLRestoreFromTrash
+func MLRestoreFromTrash(idsJSON *C.char) *C.char {
+	c, err := get()
+	if err != nil {
+		return errStr(err)
+	}
+	var ids []int64
+	if err := json.Unmarshal([]byte(C.GoString(idsJSON)), &ids); err != nil {
+		return errStr(err)
+	}
+	return errStr(c.RestoreFromTrash(ids))
+}
+
+// MLEmptyTrash deletes the Trash view's entries given as a JSON array of
+// their ids from every trash, for good. The app asks the user first.
+//
+//export MLEmptyTrash
+func MLEmptyTrash(idsJSON *C.char) *C.char {
+	c, err := get()
+	if err != nil {
+		return errStr(err)
+	}
+	var ids []int64
+	if err := json.Unmarshal([]byte(C.GoString(idsJSON)), &ids); err != nil {
+		return errStr(err)
+	}
+	return errStr(c.EmptyTrash(ids))
+}
+
 // MLFree frees a string returned by any ML function.
 //
 //export MLFree

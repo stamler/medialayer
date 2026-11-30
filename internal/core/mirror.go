@@ -3,8 +3,6 @@ package core
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,9 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
-	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -24,8 +20,6 @@ import (
 	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/operations"
 	"github.com/rclone/rclone/fs/walk"
-	"golang.org/x/sync/errgroup"
-	"golang.org/x/text/unicode/norm"
 
 	"github.com/stamler/medialayer/internal/index"
 	"github.com/stamler/medialayer/internal/library"
@@ -90,6 +84,9 @@ type mirrorState struct {
 	// pending identifies the removals and replacements a pause is for;
 	// approved is the one the user allowed, for the next sync only.
 	pending, approved string
+	// pauseKind is what the pause waits for (pauseLibrary, ...): the
+	// user's yes is for that only.
+	pauseKind string
 }
 
 // States of a secondary, as SourceStatus reports them.
@@ -143,6 +140,10 @@ func (c *Core) sourcesLocked() []SourceStatus {
 	out := []SourceStatus{{
 		ID: c.primaryID(), Type: source{Remote: pr}.sourceType(), Remote: pr, Folder: c.settings.Folder, Primary: true,
 	}}
+	if m := c.mirrors[c.primaryID()]; m != nil && (m.state == MirrorPaused || m.state == MirrorError) {
+		// A pause or stop of the whole Library (libsync.go, reportPlan).
+		out[0].State, out[0].Error = m.state, m.err
+	}
 	for _, s := range c.settings.Secondaries {
 		st := SourceStatus{ID: s.ID, Type: s.sourceType(), Remote: s.Remote, Folder: s.Folder,
 			CaseBlind: s.caseBlind()}
@@ -286,6 +287,27 @@ func (c *Core) ApproveChanges(id string) error {
 		return errors.New("that folder isn't waiting for approval")
 	}
 	m.approved = m.pending
+	// The yes is for what the pause showed, and only that: another pause
+	// behind it is shown next.
+	switch m.pauseKind {
+	case pauseLibrary:
+		c.approvedPause = m.pending // that pause only, once
+	case pauseImports:
+		if c.settings.ImportsYes == nil {
+			c.settings.ImportsYes = map[string]time.Time{}
+		}
+		c.settings.ImportsYes[id] = time.Now().UTC()
+	case pauseReview:
+		if c.settings.ReviewFirst == id {
+			c.settings.ReviewFirst = ""
+		}
+	}
+	if m.pauseKind == pauseImports || m.pauseKind == pauseReview {
+		if err := c.saveSettings(); err != nil {
+			c.mu.Unlock()
+			return err
+		}
+	}
 	c.mu.Unlock()
 	return c.StartSync()
 }
@@ -630,11 +652,17 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 	listed := c.settings.ListedMembers
 	device := c.settings.DeviceID
 	c.mu.Unlock()
+	var repo *repoRecord
+	var err error
 	if len(secs) == 0 && !listed {
-		return nil // leave members other devices may have listed
-	}
-	repo, err := c.updateMembers(ctx, f, secs)
-	if err != nil {
+		// Members other devices may have listed are left as they are.
+		if repo, err = readRepo(ctx, f); err != nil {
+			return err
+		}
+		if repo == nil {
+			return errors.New("the primary has no repo.json yet")
+		}
+	} else if repo, err = c.updateMembers(ctx, f, secs); err != nil {
 		return fmt.Errorf("update the library's members: %w", err)
 	}
 	if listed != (len(secs) > 0) {
@@ -646,10 +674,6 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 			return err
 		}
 	}
-	if len(secs) == 0 {
-		return nil
-	}
-	c.setJob(func(j *jobStatus) { j.Phase, j.Done, j.Total, j.Current = PhaseMirroring, 0, 0, "" })
 	run := index.NewID()
 
 	fail := func(s source, err error) {
@@ -676,9 +700,6 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 			continue
 		}
 		targets = append(targets, t)
-	}
-	if len(targets) == 0 {
-		return nil
 	}
 	// The indexer's listing of the primary serves, if it is recent
 	// (listingFresh), unless a probe was written for the first time
@@ -713,6 +734,7 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 	if version == 0 || fileSize(snap) < 0 {
 		return errors.New("the index has no saved version yet")
 	}
+	var good []target
 	for _, t := range targets {
 		t.versionID = versionID
 		if err := ctx.Err(); err != nil {
@@ -737,17 +759,99 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 			continue
 		}
 		c.setMirror(t.s.ID, func(m *mirrorState) { m.state, m.err = MirrorSyncing, "" })
-		err := c.mirror(ctx, f, src, repo, version, t)
-		if err != nil && ctx.Err() != nil {
-			c.setMirror(t.s.ID, func(m *mirrorState) { m.state = "" })
-			return ctx.Err()
-		}
-		if errors.Is(err, errLeaseLost) {
-			c.setMirror(t.s.ID, func(m *mirrorState) { m.state = "" })
+		good = append(good, t)
+	}
+	return c.syncSources(ctx, f, repo, version, good)
+}
+
+// syncSources does one Sync of the Library by the rules, with the
+// checked Secondaries, then gives each one the Library's .medialayer and
+// its member.json.
+func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, version int, targets []target) error {
+	writeMember := func(t target, m memberRecord) error {
+		if err := checkLease(ctx); err != nil {
 			return err
 		}
-		if err != nil {
-			fail(t.s, err)
+		b, _ := json.Marshal(m)
+		if err := putBytes(ctx, t.dst, repoDir+"/member.json", b); err != nil {
+			return fmt.Errorf("write member.json: %w", err)
+		}
+		return nil
+	}
+	// member.json says "copying" from before the first change until the
+	// Sync ends, so a copy cut short is told from a finished one.
+	before := map[string]memberRecord{}
+	for i, t := range targets {
+		before[t.s.ID] = t.member
+		m := memberRecord{LibraryID: repo.LibraryID, Replica: t.s.ID, State: "copying", Generation: repo.Generation,
+			Snapshot: t.member.Snapshot, Version: t.member.Version, VersionID: t.member.VersionID, SyncedAt: t.member.SyncedAt}
+		if err := writeMember(t, m); err != nil {
+			c.setMirror(t.s.ID, func(ms *mirrorState) { ms.state, ms.err = MirrorError, err.Error() })
+			targets[i].dst = nil
+			continue
+		}
+		targets[i].member = m
+	}
+	var live []target
+	for _, t := range targets {
+		if t.dst != nil {
+			live = append(live, t)
+		}
+	}
+	c.setJob(func(j *jobStatus) { j.Phase, j.Done, j.Total, j.Current = PhaseMirroring, 0, 0, "" })
+	wrote, err := c.engineSync(ctx, f, repo, live)
+	if wrote {
+		c.mu.Lock()
+		c.primaryWrote = true // the index lists the Primary again
+		c.mu.Unlock()
+	}
+	if errors.Is(err, errSyncStopped) {
+		// Rule 1: nothing changed. Each member.json says what it said
+		// before, and the Secondaries wait for the user (reportPlan).
+		for _, t := range live {
+			if before[t.s.ID].LibraryID == "" {
+				continue // there was none: "copying" says a first copy was begun
+			}
+			if err := writeMember(t, before[t.s.ID]); errors.Is(err, errLeaseLost) {
+				return err
+			}
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	snapName := snapshotName(version)
+	for _, t := range live {
+		c.mu.Lock()
+		state := ""
+		if m := c.mirrors[t.s.ID]; m != nil {
+			state = m.state
+		}
+		c.mu.Unlock()
+		if state == MirrorError {
+			continue
+		}
+		if err := c.mirrorRepo(ctx, t.dst, repo, version, t.theirs); err != nil {
+			if errors.Is(err, errLeaseLost) {
+				return err
+			}
+			c.setMirror(t.s.ID, func(m *mirrorState) { m.state, m.err = MirrorError, "copy .medialayer: "+err.Error() })
+			continue
+		}
+		m := t.member
+		switch state {
+		case MirrorSynced:
+			m.State, m.Snapshot, m.Version, m.VersionID, m.SyncedAt = "synced", snapName, version, t.versionID, time.Now().UTC()
+			c.setMirror(t.s.ID, func(ms *mirrorState) { ms.version = version })
+		case MirrorPaused:
+			m.State = "paused"
+		}
+		if err := writeMember(t, m); err != nil {
+			if errors.Is(err, errLeaseLost) {
+				return err
+			}
+			c.setMirror(t.s.ID, func(ms *mirrorState) { ms.state, ms.err = MirrorError, err.Error() })
 		}
 	}
 	return nil
@@ -912,14 +1016,6 @@ func recentSince(rs []recentChange, since time.Time) ([]recentChange, int) {
 	return out, n
 }
 
-// dailyLimit is the most removals and replacements a secondary may take
-// in massWindow without asking: the smaller of 5% of the library's files
-// (rounded down, as a count of files) and massChangeMax.
-func dailyLimit(files int) int {
-	return min(files*massChangePercent/100, massChangeMax)
-}
-
-// readSmall reads a small file.
 func readSmall(ctx context.Context, f fs.Fs, remote string) ([]byte, error) {
 	o, err := f.NewObject(ctx, remote)
 	if err != nil {
@@ -979,292 +1075,6 @@ func (c *Core) writeRepo(ctx context.Context, f fs.Fs, repo *repoRecord) error {
 	return putBytes(ctx, f, repoDir+"/repo.json", b)
 }
 
-// planSignature identifies a set of removals and replacements.
-func planSignature(lines []string) string {
-	sort.Strings(lines)
-	h := sha256.New()
-	for _, l := range lines {
-		h.Write([]byte(l + "\n"))
-	}
-	return hex.EncodeToString(h.Sum(nil))
-}
-
-// mirror makes one checked secondary match the primary f, whose files
-// are src.
-func (c *Core) mirror(ctx context.Context, f fs.Fs, src *listing, repo *repoRecord, version int, t target) error {
-	dst, have, s := t.dst, t.have, t.s
-	// Paths are matched in Unicode NFC, as HFS+ disks keep names
-	// decomposed and Drive composed, and on local disks (and Proton) also
-	// ignoring case, as
-	// a case-blind disk keeps a folder's old case when the primary renames
-	// it by case only.
-	key := func(p string) string { return norm.NFC.String(p) }
-	if s.caseBlind() {
-		key = func(p string) string { return strings.ToLower(norm.NFC.String(p)) }
-	}
-	// Paths the primary lists twice (Drive), or twice under one key, are
-	// left alone on both sides until fixed there.
-	skip := map[string]bool{}
-	srcKeys := map[string]string{}
-	for p := range src.files {
-		k := key(p)
-		if q, ok := srcKeys[k]; ok {
-			skip[k] = true
-			fs.Errorf(nil, "secondary %s: skipped %s and %s, which it can't keep apart", s.Folder, p, q)
-		}
-		srcKeys[k] = p
-	}
-	for p := range src.dupes {
-		skip[key(p)] = true
-		fs.Errorf(nil, "secondary %s: skipped %s, which the primary lists twice", s.Folder, p)
-	}
-	haveKeys := map[string]fs.Object{}
-	for p, d := range have.files {
-		haveKeys[key(p)] = d
-	}
-	lookup := func(p string) (fs.Object, bool) { d, ok := haveKeys[key(p)]; return d, ok }
-
-	// Proton keeps a file's modification time from its upload and can't
-	// change it, so a file whose time alone differs (with the same size
-	// and SHA-1) is the same file, rather than one to upload again.
-	eqCtx := ctx
-	if s.sourceType() == protonType || t.window != 0 {
-		var ci *fs.ConfigInfo
-		eqCtx, ci = fs.AddConfig(ctx)
-		ci.NoUpdateModTime = s.sourceType() == protonType
-		if t.window != 0 {
-			ci.ModifyWindow = fs.Duration(t.window)
-		}
-	}
-	var copies, replaces []string
-	var deletes []fs.Object
-	var lines []string
-	for p, o := range src.files {
-		if skip[key(p)] {
-			continue
-		}
-		d, ok := lookup(p)
-		switch {
-		case !ok:
-			copies = append(copies, p)
-		case !operations.Equal(eqCtx, o, d):
-			replaces = append(replaces, p)
-			lines = append(lines, "R "+p)
-		}
-	}
-	for p, d := range have.files {
-		if _, ok := srcKeys[key(p)]; !ok {
-			deletes = append(deletes, d)
-			lines = append(lines, "D "+p)
-		}
-	}
-	for _, d := range have.extra {
-		if !skip[key(d.Remote())] {
-			deletes = append(deletes, d)
-			lines = append(lines, "D "+d.Remote()+" (duplicate)")
-		}
-	}
-	changes := len(replaces) + len(deletes)
-	sig := planSignature(lines)
-	approved := ""
-	c.setMirror(s.ID, func(m *mirrorState) { approved, m.approved = m.approved, "" }) // good for one sync
-	writeMember := func(m memberRecord) error {
-		if err := checkLease(ctx); err != nil {
-			return err
-		}
-		b, _ := json.Marshal(m)
-		if err := putBytes(ctx, dst, repoDir+"/member.json", b); err != nil {
-			return fmt.Errorf("write member.json: %w", err)
-		}
-		return nil
-	}
-	snapName := snapshotName(version)
-	c.mu.Lock()
-	strict := c.settings.ReviewFirst == s.ID // a demoted primary: any change asks first
-	c.mu.Unlock()
-	// The day's limit counts this sync's removals and replacements with
-	// those of the last 24 hours, as member.json records them. Tag edits
-	// are found only when they could keep the sync from pausing, as that
-	// reads both copies of each replaced file.
-	now := time.Now().UTC()
-	recent, before := recentSince(t.member.Recent, now.Add(-massWindow))
-	limit := dailyLimit(len(src.files))
-	counted := changes
-	var tagOnly map[string]bool
-	// When the removals alone pass the limit, the sync pauses whatever
-	// the replacements are, so nothing is read.
-	if !strict && sig != approved && before+counted > limit && before+len(deletes) <= limit && len(replaces) > 0 {
-		var err error
-		if tagOnly, err = c.tagOnly(ctx, f, dst, src, replaces, lookup); err != nil {
-			return err
-		}
-		counted -= len(tagOnly)
-	}
-	if changes > 0 && sig != approved && (strict || (counted > 0 && before+counted > limit)) {
-		c.setMirror(s.ID, func(m *mirrorState) {
-			m.state, m.pending = MirrorPaused, sig
-			m.copies, m.replaces, m.deletes, m.tagOnly = len(copies), len(replaces), len(deletes), len(tagOnly)
-			m.recent, m.limit = before, limit
-			if strict {
-				m.limit = -1 // any change asks, whatever the day's count
-			}
-		})
-		if t.member.State != "paused" {
-			m := t.member
-			m.LibraryID, m.Replica, m.State, m.Recent = repo.LibraryID, s.ID, "paused", recent
-			m.Generation = repo.Generation
-			return writeMember(m) // the snapshot and time it last matched stay
-		}
-		return nil
-	}
-
-	// Changes the user approved were reviewed, so the day starts again
-	// after them; others join the day's count, recorded before they are
-	// made so a sync cut short still counts them.
-	switch {
-	case changes > 0 && sig == approved:
-		recent = nil
-	case counted > 0:
-		recent = append(recent, recentChange{At: now, Changes: counted})
-	}
-	member := memberRecord{LibraryID: repo.LibraryID, Replica: s.ID, State: "copying", Generation: repo.Generation,
-		Recent: recent}
-	// With no file to change, the old record stays true until the one
-	// written at the end (on Proton each write is several seconds): a sync
-	// cut short leaves it naming the old snapshot and generation, which
-	// Make Primary refuses, as it would refuse "copying".
-	if len(copies)+changes > 0 {
-		if err := writeMember(member); err != nil {
-			return err
-		}
-		t.member = member
-	}
-	// Progress counts the whole library, so a resumed copy carries on
-	// from the files already there rather than starting again at 0.
-	todo := len(copies) + changes
-	total := len(src.files) - len(skip) + len(deletes)
-	c.setJob(func(j *jobStatus) { j.Done, j.Total, j.Current = int64(total-todo), int64(total), "" })
-	// One trash folder per sync, unique even within a second.
-	stamp := time.Now().UTC().Format(trashStamp) + "-" + strings.ToLower(index.NewID()[20:])
-	toTrash := func(o fs.Object) error {
-		if err := checkLease(ctx); err != nil {
-			return err
-		}
-		err := noPanic("move "+o.Remote()+" to trash", func() error {
-			_, err := operations.Move(ctx, dst, nil, trashDir+"/"+stamp+"/"+o.Remote(), o)
-			return err
-		})
-		if err != nil {
-			return fmt.Errorf("move %s to trash: %w", o.Remote(), err)
-		}
-		return nil
-	}
-	step := func(p string) {
-		c.setJob(func(j *jobStatus) { j.Done++; j.Current = path.Base(p) })
-	}
-	for _, d := range deletes {
-		if err := toTrash(d); err != nil {
-			return err
-		}
-		step(d.Remote())
-	}
-	// Partial uploads left by a copy cut short are MediaLayer's own
-	// (only it writes to a secondary), never a whole file, so they are
-	// removed rather than trashed.
-	for _, o := range have.partials {
-		if err := checkLease(ctx); err != nil {
-			return err
-		}
-		if err := o.Remove(ctx); err != nil {
-			fs.Errorf(o, "remove a partial upload: %v", err)
-		}
-	}
-	for _, p := range replaces {
-		old, _ := lookup(p)
-		if err := toTrash(old); err != nil {
-			return err
-		}
-		if err := checkLease(ctx); err != nil {
-			return err
-		}
-		start := time.Now()
-		if err := copyFile(ctx, dst, p, src.files[p]); err != nil {
-			return fmt.Errorf("copy %s: %w", p, err)
-		}
-		logCopy(dst, p, src.files[p].Size(), time.Since(start))
-		step(p)
-	}
-	// New files go up several at a time, as each costs a few round trips
-	// of its own on a cloud secondary (Proton is about 15 seconds a song
-	// one at a time); rclone's dircache keeps folders made once.
-	// After a failure no more start, but those under way finish rather
-	// than being cancelled mid-upload: a crash followed a Proton upload
-	// cancelled that way.
-	var g errgroup.Group
-	g.SetLimit(max(fs.GetConfig(ctx).Transfers, 1))
-	var failed atomic.Bool
-	for _, p := range copies {
-		if failed.Load() || ctx.Err() != nil {
-			break
-		}
-		g.Go(func() error {
-			if failed.Load() {
-				return nil
-			}
-			err := func() error {
-				if err := checkLease(ctx); err != nil {
-					return err
-				}
-				start := time.Now()
-				if err := copyFile(ctx, dst, p, src.files[p]); err != nil {
-					return fmt.Errorf("copy %s: %w", p, err)
-				}
-				logCopy(dst, p, src.files[p].Size(), time.Since(start))
-				step(p)
-				return nil
-			}()
-			if err != nil {
-				failed.Store(true)
-			}
-			return err
-		})
-	}
-	if err := g.Wait(); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil { // stopped before every copy started
-		return err
-	}
-	if err := c.mirrorRepo(ctx, dst, repo, version, t.theirs); err != nil {
-		return fmt.Errorf("copy .medialayer: %w", err)
-	}
-	if t.member.State != "synced" || t.member.Snapshot != snapName || t.member.Version != version ||
-		t.member.VersionID != t.versionID || t.member.Generation != repo.Generation {
-		member.State, member.Snapshot, member.Version, member.SyncedAt = "synced", snapName, version, time.Now().UTC()
-		member.VersionID = t.versionID
-		if err := writeMember(member); err != nil {
-			return err
-		}
-	}
-	if err := emptyTrash(ctx, dst, time.Now()); err != nil {
-		fs.Errorf(dst, "empty trash: %v", err)
-	}
-	if strict {
-		c.mu.Lock()
-		c.settings.ReviewFirst = ""
-		err := c.saveSettings()
-		c.mu.Unlock()
-		if err != nil {
-			return err
-		}
-	}
-	c.setMirror(s.ID, func(m *mirrorState) {
-		m.state, m.err, m.synced, m.pending, m.version = MirrorSynced, "", time.Now().UTC(), "", version
-		m.copies, m.replaces, m.deletes, m.tagOnly = len(copies), len(replaces), len(deletes), len(tagOnly)
-	})
-	return nil
-}
-
 // mirrorRepo copies the library's own files to dst: the art packs the
 // index refers to, the index's current version, and repo.json last, so a
 // secondary with a repo.json can always open the library. They come from
@@ -1302,47 +1112,4 @@ func (c *Core) mirrorRepo(ctx context.Context, dst fs.Fs, repo *repoRecord, vers
 		}
 	}
 	return c.writeRepo(ctx, dst, repo)
-}
-
-// emptyTrash deletes trash folders older than trashKeep.
-func emptyTrash(ctx context.Context, dst fs.Fs, now time.Time) error {
-	entries, err := dst.List(ctx, trashDir)
-	if errors.Is(err, fs.ErrorDirNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		d, ok := e.(fs.Directory)
-		if !ok {
-			continue
-		}
-		stamp, _, _ := strings.Cut(path.Base(d.Remote()), "-")
-		t, err := time.Parse(trashStamp, stamp)
-		if err != nil || now.Sub(t) < trashKeep {
-			continue
-		}
-		if err := checkLease(ctx); err != nil {
-			return err
-		}
-		if err := operations.Purge(ctx, dst, d.Remote()); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// logCopy logs how long a file took to copy, in debug logging.
-func logCopy(dst fs.Fs, p string, size int64, took time.Duration) {
-	mb := float64(size) / 1e6
-	fs.Infof(dst, "copied %s: %.1f MB in %.1fs (%.1f MB/s)", p, mb, took.Seconds(), mb/max(took.Seconds(), 0.001))
-}
-
-// copyFile copies o to p on dst.
-func copyFile(ctx context.Context, dst fs.Fs, p string, o fs.Object) error {
-	return noPanic("copy "+p, func() error {
-		_, err := operations.Copy(ctx, dst, nil, p, o)
-		return err
-	})
 }

@@ -1,0 +1,1126 @@
+package core
+
+import (
+	"compress/gzip"
+	"context"
+	"crypto/md5"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rclone/rclone/fs"
+
+	"github.com/stamler/medialayer/internal/library"
+)
+
+// The Sync of the Library's Sources by the rules of docs/library-spec.md
+// (internal/library). The core gives the engine what it needs from this
+// device:
+//
+//   - The Catalog: catalog.sqlite in the data directory, also kept in the
+//     Primary's .medialayer, so another device that takes the sync lock
+//     goes on from it. The first time, it is made from the index: each
+//     track keeps the index's file id, and its File Hash is read from the
+//     Primary's file at the first Sync that needs it.
+//   - The facts of each file it read (hashes, audio hash, tags), kept in
+//     facts.json.gz by folder, path, size and modification time, so a file
+//     is read once; and the Host Helper's Inventory on an SMB share.
+//   - When each file was first seen as it is (settle.json), for rule 3.
+//
+// The old checks of each Secondary (not the Primary, not inside it, the
+// same Library and generation) still run first, and member.json and the
+// copy of .medialayer still follow each Sync.
+
+const (
+	catalogFile   = "catalog.sqlite"
+	factsFile     = "facts.json.gz"
+	settleFile    = "settle.json"
+	maxFacts      = 250_000
+	probeBudget   = 20 * time.Minute // reading files for facts, in one Sync
+	settleRecheck = library.SettleTime + 30*time.Second
+)
+
+// ---- File facts ----
+
+type factEntry struct {
+	SHA256  string            `json:"s,omitempty"`
+	SHA1    string            `json:"s1,omitempty"`
+	MD5     string            `json:"m,omitempty"`
+	Audio   string            `json:"a,omitempty"`
+	Decodes library.Tri       `json:"d,omitempty"`
+	Format  string            `json:"f,omitempty"`
+	Tags    map[string]string `json:"t,omitempty"`
+}
+
+// factStore keeps what this device read of files, by folder, path, size
+// and modification time.
+type factStore struct {
+	mu    sync.Mutex
+	path  string
+	m     map[string]factEntry
+	seen  map[string]bool
+	dirty bool
+}
+
+func factKey(folder, p string, size int64, mt time.Time) string {
+	return fmt.Sprintf("%s\x00%s\x00%d\x00%d", folder, p, size, mt.UnixNano())
+}
+
+func openFacts(p string) *factStore {
+	st := &factStore{path: p, m: map[string]factEntry{}, seen: map[string]bool{}}
+	f, err := os.Open(p)
+	if err != nil {
+		return st
+	}
+	defer func() { _ = f.Close() }()
+	gz, err := gzip.NewReader(f)
+	if err == nil {
+		err = json.NewDecoder(gz).Decode(&st.m)
+	}
+	if err != nil {
+		fs.Errorf(nil, "%s: %v", factsFile, err)
+		st.m = map[string]factEntry{}
+	}
+	return st
+}
+
+func (st *factStore) put(folder string, f library.File) {
+	if f.Hashes.SHA256 == "" {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	k := factKey(folder, f.Path, f.Size, f.ModTime)
+	st.m[k] = factEntry{SHA256: f.Hashes.SHA256, SHA1: f.Hashes.SHA1, MD5: f.Hashes.MD5, Audio: f.AudioHash,
+		Decodes: f.Decodes, Format: f.Format, Tags: f.Tags}
+	st.seen[k] = true
+	st.dirty = true
+}
+
+func (st *factStore) save() error {
+	st.mu.Lock()
+	if !st.dirty {
+		st.mu.Unlock()
+		return nil
+	}
+	if len(st.m) > maxFacts {
+		for k := range st.m {
+			if !st.seen[k] {
+				delete(st.m, k)
+			}
+		}
+	}
+	b, err := json.Marshal(st.m)
+	st.dirty = false
+	st.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	var buf strings.Builder
+	gz := gzip.NewWriter(&buf)
+	if _, err := gz.Write(b); err != nil {
+		return err
+	}
+	if err := gz.Close(); err != nil {
+		return err
+	}
+	return writeFileAtomic(st.path, []byte(buf.String()))
+}
+
+// folderFacts are a factStore's facts for one folder, as an Inventory.
+type folderFacts struct {
+	st     *factStore
+	folder string
+}
+
+func (x folderFacts) Lookup(p string, size int64, mt time.Time) (library.File, bool, bool) {
+	k := factKey(x.folder, p, size, mt)
+	x.st.mu.Lock()
+	e, ok := x.st.m[k]
+	if ok {
+		x.st.seen[k] = true
+	}
+	x.st.mu.Unlock()
+	if !ok {
+		return library.File{}, false, false
+	}
+	return library.File{Path: p, Size: size, ModTime: mt, Hashes: library.Hashes{SHA256: e.SHA256, SHA1: e.SHA1, MD5: e.MD5},
+		AudioHash: e.Audio, Decodes: e.Decodes, Format: e.Format, Tags: e.Tags}, false, true
+}
+
+// chainFacts asks each Inventory in turn.
+type chainFacts []library.Facts
+
+func (c chainFacts) Lookup(p string, size int64, mt time.Time) (library.File, bool, bool) {
+	for _, x := range c {
+		if f, fresh, ok := x.Lookup(p, size, mt); ok {
+			return f, fresh, ok
+		}
+	}
+	return library.File{}, false, false
+}
+
+// ---- Reading a file ----
+
+// coreProber reads a file once for the engine: its SHA-256, SHA-1 and
+// MD5, and for an Audio File its format, tags and audio hash. A file
+// that is not on a local disk is downloaded to a temporary file first, so
+// the network is read once.
+type coreProber struct{ tmp string }
+
+func (p coreProber) Probe(ctx context.Context, o fs.Object) (library.File, error) {
+	local := ""
+	if o.Fs().Features().IsLocal {
+		local = filepath.Join(o.Fs().Root(), filepath.FromSlash(o.Remote()))
+	}
+	var sums fileSums
+	if local == "" {
+		if err := os.MkdirAll(p.tmp, 0o700); err != nil {
+			return library.File{}, err
+		}
+		tf, err := os.CreateTemp(p.tmp, "read-*"+path.Ext(o.Remote()))
+		if err != nil {
+			return library.File{}, err
+		}
+		local = tf.Name()
+		defer func() { _ = os.Remove(local) }()
+		err = func() error {
+			defer func() { _ = tf.Close() }()
+			rc, err := o.Open(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = rc.Close() }()
+			s256, s1, m5 := sha256.New(), sha1.New(), md5.New()
+			if _, err := io.Copy(io.MultiWriter(tf, s256, s1, m5), ctxReader{ctx, rc}); err != nil {
+				return err
+			}
+			sums = fileSums{hex.EncodeToString(s256.Sum(nil)), hex.EncodeToString(s1.Sum(nil)), hex.EncodeToString(m5.Sum(nil))}
+			return nil
+		}()
+		if err != nil {
+			return library.File{}, err
+		}
+	} else {
+		var err error
+		if sums, err = sumFile(ctx, local); err != nil {
+			return library.File{}, err
+		}
+	}
+	f := library.File{Path: o.Remote(), Size: o.Size(), Hashes: library.Hashes{SHA256: sums.sha256, SHA1: sums.sha1, MD5: sums.md5},
+		Decodes: library.Yes, Fresh: true}
+	if !library.AudioName(o.Remote()) {
+		return f, nil
+	}
+	lf, err := fs.NewFs(ctx, filepath.Dir(local))
+	if err != nil {
+		return f, err
+	}
+	lo, err := lf.NewObject(ctx, filepath.Base(local))
+	if err != nil {
+		return f, err
+	}
+	// The name of the original decides the format.
+	lo = renamedObject{lo, o.Remote()}
+	info, err := readInfo(ctx, lo)
+	if err != nil {
+		f.Decodes = library.No
+		return f, nil
+	}
+	f.Format = libraryFormat(info.Format, info.BitDepth)
+	f.Tags = map[string]string{}
+	for _, t := range info.Tags {
+		k := strings.ToLower(t.Key)
+		if _, ok := f.Tags[k]; !ok {
+			f.Tags[k] = t.Value
+		}
+	}
+	a, err := hashAudio(ctx, lo)
+	if err != nil {
+		if ctx.Err() != nil {
+			return f, ctx.Err()
+		}
+		f.Decodes = library.No
+		return f, nil
+	}
+	f.AudioHash = hex.EncodeToString(a)
+	return f, nil
+}
+
+// renamedObject is a local copy of a file that answers to the original's
+// name, so the format is read from its extension.
+type renamedObject struct {
+	fs.Object
+	name string
+}
+
+func (r renamedObject) Remote() string { return r.name }
+
+// ---- The Catalog ----
+
+func (c *Core) catalogPath() string { return filepath.Join(c.dataDir, catalogFile) }
+
+// loadCatalog is the Catalog of the Library libraryID: the newer of the
+// Primary's copy and this device's (by Saves), or one made from the
+// index when there is neither. A copy that can't be read stops the Sync,
+// rather than plan from an older Catalog: a Catalog without its
+// Deletions Log would bring deleted tracks back.
+func (c *Core) loadCatalog(ctx context.Context, f fs.Fs, libraryID string) (*library.Catalog, error) {
+	var primary *library.Catalog
+	o, err := f.NewObject(ctx, repoDir+"/"+catalogFile)
+	switch {
+	case errors.Is(err, fs.ErrorObjectNotFound):
+	case err != nil:
+		return nil, fmt.Errorf("the Primary's %s: %w", catalogFile, err)
+	default:
+		remote := filepath.Join(c.dataDir, "catalog-primary.sqlite")
+		defer func() { _ = os.Remove(remote) }()
+		if err := download(ctx, o, remote); err != nil {
+			return nil, fmt.Errorf("read the Primary's %s: %w", catalogFile, err)
+		}
+		if primary, err = library.LoadCatalog(remote); err != nil {
+			// Damaged on the Primary: this device's copy serves, if it has
+			// one, and the next save writes over the damaged one.
+			local, lerr := library.LoadCatalog(c.catalogPath())
+			if lerr == nil && local.LibraryID == libraryID {
+				fs.Errorf(f, "the Primary's %s can't be read (%v); using this device's", catalogFile, err)
+				return local, nil
+			}
+			return nil, fmt.Errorf("the Primary's %s can't be read, and this device has no copy of it: %w", catalogFile, err)
+		}
+		if primary.LibraryID != libraryID {
+			return nil, fmt.Errorf("the Primary's %s is of another Library (%s)", catalogFile, primary.LibraryID)
+		}
+	}
+	local, err := library.LoadCatalog(c.catalogPath())
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		local = nil
+	case err != nil:
+		if primary == nil {
+			return nil, fmt.Errorf("this device's %s: %w", catalogFile, err)
+		}
+		fs.Errorf(nil, "this device's %s: %v; using the Primary's", catalogFile, err)
+		local = nil
+	case local.LibraryID != libraryID:
+		local = nil // another Library's, from before a switch of folder
+	}
+	switch {
+	case primary != nil && (local == nil || primary.Saves >= local.Saves):
+		return primary, nil
+	case local != nil:
+		return local, nil
+	}
+	return c.catalogFromIndex(libraryID)
+}
+
+// catalogFromIndex makes a Catalog from the index: a track for each file
+// the index has on the Primary, with its file id, path, audio hash,
+// format and tags. Its File Hash is not known yet.
+func (c *Core) catalogFromIndex(libraryID string) (*library.Catalog, error) {
+	cat := library.NewCatalog(libraryID)
+	db := c.currentDB()
+	if db == nil {
+		return cat, nil
+	}
+	rows, err := db.SQL().Query(`SELECT id, path, size, sha256, audio_sha256, format, COALESCE(bit_depth, 0) FROM file WHERE missing = 0`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var id, p, format string
+		var size int64
+		var sha, audio []byte
+		var depth int
+		if err := rows.Scan(&id, &p, &size, &sha, &audio, &format, &depth); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		t := &library.Track{FileID: id, Path: p, Size: size, Format: libraryFormat(format, depth), Verified: true,
+			AddedAt: time.Now().UTC()}
+		if len(sha) == sha256.Size {
+			t.Hashes.SHA256 = hex.EncodeToString(sha)
+		}
+		if len(audio) == sha256.Size {
+			t.AudioHash = hex.EncodeToString(audio)
+			t.Hashes.Audio = t.AudioHash
+		}
+		cat.Tracks[id] = t
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	tags, err := db.SQL().Query(`SELECT file_id, key, value FROM tag ORDER BY file_id, key, seq`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tags.Close() }()
+	for tags.Next() {
+		var id, k, v string
+		if err := tags.Scan(&id, &k, &v); err != nil {
+			return nil, err
+		}
+		t := cat.Tracks[id]
+		if t == nil {
+			continue
+		}
+		if t.Tags == nil {
+			t.Tags = map[string]string{}
+		}
+		if k = strings.ToLower(k); t.Tags[k] == "" {
+			t.Tags[k] = v
+		}
+	}
+	return cat, tags.Err()
+}
+
+// saveCatalog keeps the Catalog on this device and on the Primary.
+func (c *Core) saveCatalog(ctx context.Context, f fs.Fs, cat *library.Catalog) error {
+	cat.Saves++
+	if err := library.SaveCatalog(c.catalogPath(), cat); err != nil {
+		return err
+	}
+	if err := upload(ctx, f, c.catalogPath(), repoDir+"/"+catalogFile); err != nil {
+		if !isFull(err) {
+			return err
+		}
+		fs.Errorf(f, "can't keep the Catalog on the full Primary: %v", err)
+	}
+	return nil
+}
+
+// ---- Settle ----
+
+func (c *Core) loadSettle() *library.Settle {
+	st := &library.Settle{}
+	if b, err := os.ReadFile(filepath.Join(c.dataDir, settleFile)); err == nil {
+		if err := json.Unmarshal(b, st); err != nil {
+			fs.Errorf(nil, "%s: %v", settleFile, err)
+			st = &library.Settle{}
+		}
+	}
+	return st
+}
+
+func (c *Core) saveSettle(st *library.Settle) error {
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return writeFileAtomic(filepath.Join(c.dataDir, settleFile), b)
+}
+
+// ---- One Sync ----
+
+// sourceRank orders the Sources to copy from: the fastest first.
+func sourceRank(t string) int {
+	switch t {
+	case "local":
+		return 1
+	case smbType:
+		return 2
+	case protonType:
+		return 4
+	}
+	return 3
+}
+
+// pendingOp is a Trash view action that the next Sync does, under the
+// sync lock and with fresh listings.
+type pendingOp struct {
+	kind  string // "delete", "restore" or "empty"
+	ids   []string
+	trash []trashKey
+}
+
+// trashKey names a deleted track by what does not change between
+// Catalogs: an entry's id counts in the Catalog it came from only.
+type trashKey struct {
+	fileID    string
+	deletedAt time.Time
+}
+
+// trashIDs are the entries of cat that keys name. An entry that is not
+// there (another device emptied it, say) is an error: nothing is done.
+func trashIDs(cat *library.Catalog, keys []trashKey) ([]int64, error) {
+	var out []int64
+	for _, k := range keys {
+		found := false
+		for _, d := range cat.Deletions {
+			if d.FileID == k.fileID && d.DeletedAt.Equal(k.deletedAt) && d.EmptiedAt.IsZero() {
+				out = append(out, d.ID)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, errors.New("a track in the Trash changed since the Trash was shown; look again and retry")
+		}
+	}
+	return out, nil
+}
+
+// errSyncStopped is a Sync that rule 1 stopped: nothing was changed.
+var errSyncStopped = errors.New("the Sync stopped")
+
+// errNoHash: a track whose file MediaLayer has not read can't be deleted
+// yet, as its copies could not be found again.
+var errNoHash = errors.New("MediaLayer hasn't read this file yet; try again after the next sync")
+
+// engineSync is one Sync of the Library by the rules: the Primary f and
+// the checked Secondaries. It returns whether it wrote to the Primary.
+func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, targets []target) (bool, error) {
+	c.mu.Lock()
+	primary := source{ID: c.primaryID(), Remote: c.primaryRemote(), Folder: c.settings.Folder}
+	device := c.settings.DeviceID
+	op := c.pendingOp
+	c.pendingOp = nil
+	approved := c.approvedPause
+	c.approvedPause = ""
+	outside := 0
+	recent, _ := recentSince(c.settings.OutsideRecent, time.Now().Add(-massWindow))
+	for _, r := range recent {
+		outside += r.Changes
+	}
+	c.mu.Unlock()
+	if primary.Remote == localPrimary {
+		primary.Remote = ""
+	}
+	// A Trash view action waits for the next Sync if this one ends before
+	// it is begun.
+	opBegun := false
+	defer func() {
+		if op != nil && !opBegun {
+			c.mu.Lock()
+			if c.pendingOp == nil {
+				c.pendingOp = op
+				c.notice = "What you asked in the Trash waits for the next sync, as this one didn't get to it."
+			}
+			c.mu.Unlock()
+		}
+	}()
+	cat, err := c.loadCatalog(ctx, f, repo.LibraryID)
+	if err != nil {
+		return false, fmt.Errorf("open the Catalog: %w", err)
+	}
+	facts := openFacts(filepath.Join(c.dataDir, factsFile))
+	settle := c.loadSettle()
+	settle.Window = c.settleWindow
+	cfg := func(s source, fsys fs.Fs) library.SourceConfig {
+		folder := fsKey(s)
+		inv := chainFacts{folderFacts{facts, folder}}
+		if s.sourceType() == smbType {
+			if h := HostFacts(ctx, fsys, ""); h != nil {
+				inv = chainFacts{h, inv[0]}
+			}
+		}
+		return library.SourceConfig{ID: s.ID, Fs: fsys, Rules: s.pathRules(), Writable: true, Rank: sourceRank(s.sourceType()),
+			ClockOK: true, Inventory: inv, TrustListedSHA1: s.sourceType() != protonType, LibraryID: repo.LibraryID}
+	}
+	syncer := &library.Syncer{Catalog: cat, Primary: cfg(primary, f), Prober: coreProber{tmp: filepath.Join(c.dataDir, "tmp")},
+		Settle: settle, Device: device, Writer: true, OutsideChanges: outside, ProbeBudget: probeBudget}
+	syncer.Primary.Rank = 100 // copies come from a Secondary when one has the file
+	folders := map[string]string{primary.ID: fsKey(primary)}
+	for _, t := range targets {
+		sc := cfg(t.s, t.dst)
+		// The first Sync of a Secondary has no import limit; after it,
+		// 100 a day, unless the user said yes today.
+		sc.FirstSync = t.member.SyncedAt.IsZero()
+		c.mu.Lock()
+		imported, _ := recentSince(c.settings.ImportsRecent[t.s.ID], time.Now().Add(-massWindow))
+		for _, r := range imported {
+			sc.ImportsToday += r.Changes
+		}
+		sc.ImportsApproved = time.Since(c.settings.ImportsYes[t.s.ID]) < massWindow
+		c.mu.Unlock()
+		syncer.Secondaries = append(syncer.Secondaries, sc)
+		folders[t.s.ID] = fsKey(t.s)
+	}
+	db := c.currentDB()
+	syncer.Probed = func(src string, fl library.File) {
+		facts.put(folders[src], fl)
+		// The Primary's Audio Hash goes into the index too, as the hash
+		// pass would put it (audiohash.go).
+		if src == primary.ID && fl.AudioHash != "" && db != nil {
+			if sha, err := hex.DecodeString(fl.AudioHash); err == nil {
+				stored, err := db.SetAudioSHA(fl.Path, fl.Size, fl.ModTime.UnixMilli(), sha)
+				if err == nil && stored {
+					err = db.SetMeta("dirty", "1") // out with the next index version
+				}
+				if err != nil {
+					fs.Errorf(nil, "index: %s: %v", fl.Path, err)
+				}
+			}
+		}
+	}
+	defer func() {
+		if err := facts.save(); err != nil {
+			fs.Errorf(nil, "%s: %v", factsFile, err)
+		}
+	}()
+
+	// plan lists the Sources and plans. The user's yes to a pause (and
+	// not to another one that came up since) decides again with the yes.
+	plan := func() (*library.Plan, library.Input, error) {
+		pl, in, err := syncer.Plan(ctx)
+		if err != nil {
+			return nil, in, err
+		}
+		if key := pauseKey(pl); key != "" && key == approved {
+			in.AcceptChanges, in.ContinueFewer = !pl.Stopped, pl.Stopped
+			if pl, in, err = syncer.Decide(ctx, in); err != nil {
+				return nil, in, err
+			}
+		}
+		if err := c.saveSettle(settle); err != nil {
+			fs.Errorf(nil, "%s: %v", settleFile, err)
+		}
+		return pl, in, nil
+	}
+	pl, in, err := plan()
+	if err != nil {
+		return false, err
+	}
+	if pl.Stopped {
+		if op != nil {
+			opBegun = true // not kept: it would stop again
+			c.mu.Lock()
+			c.notice = "The sync stopped before it could do what you asked in the Trash, so nothing changed. Try again once the sync goes on."
+			c.mu.Unlock()
+		}
+		c.reportPlan(pl, in, targets)
+		return false, fmt.Errorf("%w: %s", errSyncStopped, pl.Reason)
+	}
+	env := library.Env{Fs: map[string]fs.Fs{primary.ID: f}, Prober: syncer.Prober,
+		Before: func(ctx context.Context, a library.Action) error { return checkLease(ctx) },
+		Done: func(a library.Action) {
+			c.setJob(func(j *jobStatus) { j.Done++; j.Current = path.Base(a.Path) })
+		}}
+	for _, t := range targets {
+		env.Fs[t.s.ID] = t.dst
+	}
+	wrote := false
+	// A Trash view action asked for since the last Sync: done on its own
+	// first, from the saved Catalog, and the Sync then lists again and
+	// plans from what it did.
+	if op != nil {
+		opBegun = true
+		extra, err := c.trashOp(cat, in, op, device)
+		if err != nil {
+			c.mu.Lock()
+			c.notice = err.Error()
+			c.mu.Unlock()
+		} else if len(extra) > 0 {
+			for _, a := range extra {
+				if a.Source == primary.ID && fileOp(a.Op) {
+					wrote = true
+				}
+			}
+			r, err := library.Apply(ctx, env, &library.Plan{Actions: extra, Catalog: cat}, primary.ID)
+			if err != nil {
+				c.mu.Lock()
+				c.notice = "What you asked in the Trash couldn't be finished, so the next sync puts back anything it moved. Try again then. (" + err.Error() + ")"
+				c.mu.Unlock()
+				return wrote, err
+			}
+			for id, err := range r.Failed {
+				fs.Errorf(nil, "%s: %v", id, err)
+				c.mu.Lock()
+				c.notice = "Part of what you asked in the Trash failed on one source; the next sync tries again there. (" + err.Error() + ")"
+				c.mu.Unlock()
+			}
+			if err := c.saveCatalog(ctx, f, cat); err != nil {
+				return wrote, fmt.Errorf("save the Catalog: %w", err)
+			}
+			syncer.Catalog = cat
+			if pl, in, err = plan(); err != nil {
+				return wrote, err
+			}
+			if pl.Stopped {
+				c.reportPlan(pl, in, targets)
+				return wrote, fmt.Errorf("%w: %s", errSyncStopped, pl.Reason)
+			}
+		}
+	}
+	// A demoted primary (ReviewFirst): anything the Sync would remove or
+	// replace there was changed on it since the last check, so its
+	// actions wait for the user's yes (Approve).
+	c.mu.Lock()
+	strict := c.settings.ReviewFirst
+	c.mu.Unlock()
+	report := *pl // what reportPlan shows: the held actions too
+	held := false
+	if strict != "" {
+		occupied := map[string]bool{} // the paths that hold a file there
+		for _, s := range in.Secondaries {
+			if s.ID == strict {
+				for _, f := range s.Files {
+					occupied[s.Rules.Key(f.Path)] = true
+				}
+				for _, a := range pl.Actions {
+					if a.Source == strict && (a.Op == library.OpTrash || a.Op == library.OpMove ||
+						(a.Op == library.OpCopy && occupied[s.Rules.Key(a.To)])) {
+						held = true
+					}
+				}
+			}
+		}
+		var keep []library.Action
+		for _, a := range pl.Actions {
+			if !held || a.Source != strict {
+				keep = append(keep, a)
+			}
+		}
+		pl.Actions = keep
+		if held {
+			pl.States[strict] = library.StatePaused
+		}
+	}
+	total := 0
+	for _, a := range pl.Actions {
+		if fileOp(a.Op) {
+			total++
+		}
+	}
+	c.setJob(func(j *jobStatus) { j.Done, j.Total, j.Current = 0, int64(total), "" })
+	for _, a := range pl.Actions {
+		if a.Source == primary.ID && fileOp(a.Op) {
+			wrote = true
+		}
+	}
+	res, err := library.Apply(ctx, env, pl, primary.ID)
+	if err != nil {
+		// A lost lock stops Apply: err wraps both ErrStopped and the
+		// lock's error, which the job's end looks for.
+		return wrote, err
+	}
+	if err := c.saveCatalog(ctx, f, pl.Catalog); err != nil {
+		return wrote, fmt.Errorf("save the Catalog: %w", err)
+	}
+	// What copies cut short left behind goes, under the lock.
+	for _, src := range append([]*library.Source{in.Primary}, in.Secondaries...) {
+		fsys := env.Fs[src.ID]
+		if fsys == nil || res.Failed[src.ID] != nil {
+			continue
+		}
+		for _, p := range src.Leftovers {
+			if err := checkLease(ctx); err != nil {
+				return wrote, err
+			}
+			if o, err := fsys.NewObject(ctx, p); err == nil {
+				if err := o.Remove(ctx); err != nil {
+					fs.Errorf(o, "remove a copy cut short: %v", err)
+				}
+			}
+		}
+	}
+	c.mu.Lock()
+	c.lastPlan = &lastSync{cat: pl.Catalog, in: in, at: time.Now(), pl: pl}
+	if strict != "" && !held && res.Failed[strict] == nil && pl.States[strict] == library.StateSynced &&
+		c.settings.ReviewFirst == strict {
+		// The demoted primary is a copy of the Library again: from now on
+		// it syncs as any Secondary.
+		c.settings.ReviewFirst = ""
+		_ = c.saveSettings()
+	}
+	if syncer.OutOfTime {
+		c.settleAgain = true // more to read: the next Sync goes on soon
+	}
+	// Outside changes count once, in the Sync that takes them; while
+	// they wait for the user, they are not counted again.
+	if pl.OutsideChanges > 0 && pl.States[primary.ID] != library.StatePaused {
+		c.settings.OutsideRecent = append(recent, recentChange{At: time.Now().UTC(), Changes: pl.OutsideChanges})
+		_ = c.saveSettings()
+	}
+	imports := map[string]int{}
+	for _, a := range res.Done {
+		if a.Op == library.OpImport {
+			imports[a.From.Source]++
+		}
+	}
+	for id, n := range imports {
+		if c.settings.ImportsRecent == nil {
+			c.settings.ImportsRecent = map[string][]recentChange{}
+		}
+		kept, _ := recentSince(c.settings.ImportsRecent[id], time.Now().Add(-massWindow))
+		c.settings.ImportsRecent[id] = append(kept, recentChange{At: time.Now().UTC(), Changes: n})
+	}
+	if len(imports) > 0 {
+		_ = c.saveSettings()
+	}
+	for _, a := range pl.Actions {
+		if a.Op == library.OpWait && a.Rule == 3 {
+			c.settleAgain = true // a file to look at again once Settled
+		}
+	}
+	c.mu.Unlock()
+	report.States = pl.States
+	c.reportPlan(&report, in, targets, res)
+	return wrote, nil
+}
+
+// fileOp reports an action that changes a file.
+func fileOp(op library.Op) bool {
+	switch op {
+	case library.OpTrash, library.OpMove, library.OpCopy, library.OpImport, library.OpRestore, library.OpPurge:
+		return true
+	}
+	return false
+}
+
+// reportPlan sets each Secondary's state from the plan.
+func (c *Core) reportPlan(pl *library.Plan, in library.Input, targets []target, res ...*library.Result) {
+	for _, t := range targets {
+		id := t.s.ID
+		// What the Secondary holds, by path, to tell a copy to an empty
+		// path from a replace, and a replace that keeps the audio (a
+		// retag) from one that does not.
+		have := map[string]*library.File{}
+		var rules library.PathRules
+		for _, s := range in.Secondaries {
+			if s.ID == id {
+				rules = s.Rules
+				for i := range s.Files {
+					have[rules.Key(s.Files[i].Path)] = &s.Files[i]
+				}
+			}
+		}
+		var copies, replaces, tagOnly, trash int
+		for _, a := range pl.Actions {
+			if a.Source != id {
+				continue
+			}
+			switch a.Op {
+			case library.OpCopy:
+				old := have[rules.Key(a.To)]
+				switch {
+				case old == nil:
+					copies++
+				case old.AudioHash != "" && old.AudioHash == a.Hashes.Audio:
+					replaces++
+					tagOnly++
+				default:
+					replaces++
+				}
+			case library.OpMove:
+				copies++
+			case library.OpTrash:
+				trash++
+			}
+		}
+		var failed error
+		if len(res) > 0 && res[0] != nil {
+			failed = res[0].Failed[id]
+		}
+		st := pl.States[id]
+		c.mu.Lock()
+		primaryPaused := pl.States[c.primaryID()] == library.StatePaused
+		strict := c.settings.ReviewFirst == id
+		c.mu.Unlock()
+		key := pauseKey(pl)
+		kind, why := pauseWhy(pl, id, strict)
+		c.setMirror(id, func(m *mirrorState) {
+			m.pending, m.pauseKind = key, kind
+			m.copies, m.replaces, m.deletes, m.tagOnly = copies, replaces, trash, tagOnly
+			m.err, m.limit = "", -1 // no daily limit: the rules pause instead
+			switch {
+			case pl.Stopped && kind == pauseLibrary:
+				m.state, m.err = MirrorPaused, pl.Reason
+			case pl.Stopped:
+				m.state, m.err = MirrorError, "the sync stopped: "+pl.Reason
+			case failed != nil:
+				m.state, m.err = MirrorError, failed.Error()
+			case st == library.StatePaused || primaryPaused:
+				m.state, m.err = MirrorPaused, why
+			case st == library.StateSynced:
+				m.state, m.synced = MirrorSynced, time.Now().UTC()
+			case st == library.StateIncomplete:
+				m.state, m.err = MirrorSyncing, incompleteWhy(pl, id)
+			default:
+				m.state = MirrorSyncing
+			}
+		})
+	}
+	// The Primary shows a pause of the Library too: with no Secondary,
+	// it is the only place the user can see it and say yes.
+	c.mu.Lock()
+	pid := c.primaryID()
+	c.mu.Unlock()
+	kind, why := pauseWhy(pl, pid, false)
+	key := pauseKey(pl)
+	c.setMirror(pid, func(m *mirrorState) {
+		m.pending, m.pauseKind, m.limit = key, kind, -1
+		m.copies, m.replaces, m.deletes, m.tagOnly = 0, 0, 0, 0
+		switch {
+		case kind == pauseLibrary:
+			m.state = MirrorPaused
+			if pl.Stopped {
+				m.err = pl.Reason
+			} else {
+				m.err = why
+			}
+		case pl.Stopped:
+			m.state, m.err = MirrorError, "the sync stopped: "+pl.Reason
+		default:
+			m.state, m.err = "", ""
+		}
+	})
+}
+
+// What a pause waits for; each kind has its own yes (ApproveChanges).
+const (
+	pauseLibrary = "library" // rule 1's stop, or rule 10 or 11's pause
+	pauseImports = "imports" // rule 18: more than a day's imports
+	pauseReview  = "review"  // a demoted primary (ReviewFirst)
+)
+
+// pauseWhy says what a paused Source waits for first, and its kind.
+func pauseWhy(pl *library.Plan, id string, strict bool) (kind, why string) {
+	n := 0
+	far := false
+	for _, a := range pl.Actions {
+		switch a.Op {
+		case library.OpPause:
+			n++
+		case library.OpPrimaryRestore:
+			far = true
+		}
+	}
+	switch {
+	case pl.Stopped && far:
+		return pauseLibrary, pl.Reason
+	case pl.Stopped:
+		return "", pl.Reason
+	case n > 0:
+		return pauseLibrary, fmt.Sprintf("the audio of %d files on the primary changed outside MediaLayer in the last day, more than a sync takes without asking. Accept the changes to copy them", n)
+	}
+	for _, a := range pl.Actions {
+		if a.Source == id && a.Op == library.OpPauseImports {
+			return pauseImports, a.Reason
+		}
+	}
+	if strict && pl.States[id] == library.StatePaused {
+		return pauseReview, "this folder was the primary until recently, and files on it changed: the sync waits for your OK before it replaces or moves them"
+	}
+	return "", "the sync waits for you"
+}
+
+// incompleteWhy is the first reason a Secondary is incomplete.
+func incompleteWhy(pl *library.Plan, id string) string {
+	for _, a := range pl.Actions {
+		if a.Source == id && (a.Op == library.OpIncomplete || a.Op == library.OpNotImported || a.Op == library.OpWait) && a.Reason != "" {
+			return a.Path + ": " + a.Reason
+		}
+	}
+	return ""
+}
+
+// pauseKey names what a plan waits for the user's yes to: rule 1's stop,
+// or the files of a rule 10 or 11 pause. It is "" when nothing waits.
+func pauseKey(pl *library.Plan) string {
+	if pl.Stopped {
+		return "stop\x00" + pl.Reason
+	}
+	var parts []string
+	for _, a := range pl.Actions {
+		if a.Op == library.OpPause {
+			parts = append(parts, fmt.Sprintf("%d\x00%s\x00%s", a.Rule, a.FileID, a.Path))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	sort.Strings(parts)
+	return strings.Join(parts, "\x01")
+}
+
+// lastSync is the last Sync's Catalog and listings, for the Trash view.
+type lastSync struct {
+	pl  *library.Plan
+	cat *library.Catalog
+	in  library.Input
+	at  time.Time
+}
+
+// trashOp does a Trash view action on the Catalog and returns the file
+// actions it needs.
+func (c *Core) trashOp(cat *library.Catalog, in library.Input, op *pendingOp, device string) ([]library.Action, error) {
+	now := time.Now()
+	switch op.kind {
+	case "delete":
+		var ids []string
+		for _, id := range op.ids {
+			t := c.catalogTrack(cat, id)
+			if t == nil {
+				return nil, fmt.Errorf("delete: no track %s in the Library", id)
+			}
+			if !t.Hashes.Known() {
+				return nil, fmt.Errorf("delete %s: %w", t.Path, errNoHash)
+			}
+			ids = append(ids, t.FileID)
+		}
+		return library.Delete(cat, in.Primary.ID, ids, now, device)
+	case "restore", "empty":
+		ids, err := trashIDs(cat, op.trash)
+		if err != nil {
+			return nil, err
+		}
+		if op.kind == "restore" {
+			return library.RestoreFromTrash(cat, in.Primary, in.Secondaries, ids, now)
+		}
+		in.Catalog = cat
+		in.Now = now
+		_, acts, err := library.EmptyTrash(in, ids, true)
+		return acts, err
+	}
+	return nil, fmt.Errorf("unknown action %q", op.kind)
+}
+
+// catalogTrack finds a track by the id the app knows: the index's file
+// id, which is the Catalog's for a track the Catalog was made from, or
+// else the path the index has for it.
+func (c *Core) catalogTrack(cat *library.Catalog, id string) *library.Track {
+	if t := cat.Tracks[cat.Resolve(id)]; t != nil {
+		return t
+	}
+	db := c.currentDB()
+	if db == nil {
+		return nil
+	}
+	var p string
+	if err := db.SQL().QueryRow(`SELECT path FROM file WHERE id = ?`, id).Scan(&p); err != nil {
+		return nil
+	}
+	return cat.ByPath(p)
+}
+
+// ---- The Trash view, for the app ----
+
+// TrashEntry is one deleted track in the Trash view.
+type TrashEntry struct {
+	ID        int64     `json:"id"`
+	Path      string    `json:"path"`
+	Title     string    `json:"title,omitempty"`
+	Artist    string    `json:"artist,omitempty"`
+	Album     string    `json:"album,omitempty"`
+	Genre     string    `json:"genre,omitempty"`
+	Composer  string    `json:"composer,omitempty"`
+	DeletedAt time.Time `json:"deleted_at"`
+	Device    string    `json:"device,omitempty"`
+	// DaysLeft is how long the newest copy stays in a Trash.
+	DaysLeft int `json:"days_left"`
+	// Copies is how many Trashes hold it; Offline is set when no Source
+	// with a copy can be reached, so Restore waits.
+	Copies  int  `json:"copies"`
+	Offline bool `json:"offline,omitempty"`
+}
+
+// Trash is the Trash view as the last Sync saw it.
+func (c *Core) Trash() []TrashEntry {
+	c.mu.Lock()
+	last := c.lastPlan
+	c.mu.Unlock()
+	out := []TrashEntry{}
+	if last == nil {
+		return out
+	}
+	sources := append([]*library.Source{last.in.Primary}, last.in.Secondaries...)
+	for _, it := range library.TrashView(true, last.cat, sources, time.Now()) {
+		d := it.Entry
+		e := TrashEntry{ID: d.ID, Path: d.Path, Title: d.Tags["title"], Artist: it.Artist(), Album: it.Album(),
+			Genre: it.Genre(), Composer: it.Composer(), DeletedAt: d.DeletedAt, Device: d.Device,
+			DaysLeft: it.DaysLeft, Copies: len(it.Copies), Offline: it.Offline}
+		if e.Title == "" {
+			e.Title = strings.TrimSuffix(path.Base(d.Path), path.Ext(d.Path))
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+// DeleteTracks deletes tracks from the Library (rule 6): each goes to
+// the Trash of the Primary in the next Sync, which starts now, and of
+// each Secondary as it syncs. ids are the index's file ids.
+func (c *Core) DeleteTracks(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return c.queueTrashOp(&pendingOp{kind: "delete", ids: ids})
+}
+
+// RestoreFromTrash puts deleted tracks back (the Trash view's Restore).
+func (c *Core) RestoreFromTrash(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	keys, err := c.trashKeys(ids)
+	if err != nil {
+		return err
+	}
+	return c.queueTrashOp(&pendingOp{kind: "restore", trash: keys})
+}
+
+// EmptyTrash deletes the copies of these deleted tracks from every
+// Trash for good. The app asks the user first.
+func (c *Core) EmptyTrash(ids []int64) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	keys, err := c.trashKeys(ids)
+	if err != nil {
+		return err
+	}
+	return c.queueTrashOp(&pendingOp{kind: "empty", trash: keys})
+}
+
+// trashKeys names the Trash view's entries ids for a later Sync.
+func (c *Core) trashKeys(ids []int64) ([]trashKey, error) {
+	c.mu.Lock()
+	last := c.lastPlan
+	c.mu.Unlock()
+	if last == nil {
+		return nil, errors.New("the Trash isn't known until a sync ends")
+	}
+	var keys []trashKey
+	for _, id := range ids {
+		found := false
+		for _, d := range last.cat.Deletions {
+			if d.ID == id {
+				keys = append(keys, trashKey{d.FileID, d.DeletedAt})
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("no entry %d in the Trash", id)
+		}
+	}
+	return keys, nil
+}
+
+// queueTrashOp keeps op for the next Sync and starts one.
+func (c *Core) queueTrashOp(op *pendingOp) error {
+	c.mu.Lock()
+	if c.pendingOp != nil {
+		c.mu.Unlock()
+		return errors.New("another Trash action is waiting for the sync; try again when it is done")
+	}
+	c.pendingOp = op
+	running := c.jobDone != nil
+	c.mu.Unlock()
+	if running {
+		return nil // the job's end starts a Sync for it (sync.go)
+	}
+	return c.StartSync()
+}

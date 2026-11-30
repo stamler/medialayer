@@ -118,13 +118,15 @@ func TestMirrorCopiesLibraryAndRepository(t *testing.T) {
 	}
 }
 
-func TestMirrorTrashesRemovedAndEditedFiles(t *testing.T) {
+// A file removed from the Primary by hand comes back (rule 9: only a
+// delete in MediaLayer removes a track), and a file edited on the
+// Secondary is replaced, its edit kept in the Trash.
+func TestMirrorRestoresRemovedAndReplacesEditedFiles(t *testing.T) {
 	ctx := context.Background()
 	c, lib, sec := newMirrorCore(t)
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	// Removed on the primary; edited on the secondary directly.
 	if err := os.Remove(filepath.Join(lib, "notes.txt")); err != nil {
 		t.Fatal(err)
 	}
@@ -132,17 +134,18 @@ func TestMirrorTrashesRemovedAndEditedFiles(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Deletes != 1 || s.Replaces != 1 {
-		t.Fatalf("secondary = %+v, want 1 delete and 1 replace", s)
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Deletes != 0 || s.Replaces != 1 {
+		t.Fatalf("secondary = %+v, want 1 replace and no deletes", s)
 	}
-	if _, err := os.Stat(filepath.Join(sec, "notes.txt")); err == nil {
-		t.Error("notes.txt is still on the secondary")
+	for _, dir := range []string{lib, sec} {
+		if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
+			t.Errorf("notes.txt: %v", err)
+		}
 	}
 	if b, _ := os.ReadFile(filepath.Join(sec, "Extras/01.txt")); string(b) != "extra 1" {
 		t.Errorf("Extras/01.txt = %q, want the primary's copy", b)
 	}
-	got := strings.Join(trashed(t, sec), ",")
-	if got != "Extras/01.txt,notes.txt" {
+	if got := strings.Join(trashed(t, sec), ","); got != "Extras/01.txt" {
 		t.Errorf("trash holds %q", got)
 	}
 	b, _ := os.ReadFile(filepath.Join(sec, ".medialayer/trash", firstDir(t, filepath.Join(sec, ".medialayer/trash")), "Extras/01.txt"))
@@ -160,7 +163,10 @@ func firstDir(t *testing.T, dir string) string {
 	return entries[0].Name()
 }
 
-func TestMirrorPausesOnMassChange(t *testing.T) {
+// Most of the Library gone from the Primary stops the Sync (rule 1):
+// nothing changes until the user says the Primary is right, and then
+// the files come back from the Secondary (rule 9).
+func TestMirrorStopsOnMassChange(t *testing.T) {
 	ctx := context.Background()
 	c, lib, sec := newMirrorCore(t)
 	if err := c.sync(ctx); err != nil {
@@ -173,42 +179,49 @@ func TestMirrorPausesOnMassChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := mirrorOf(t, c, "sec1")
-	if s.State != MirrorPaused || s.Deletes != 60 {
-		t.Fatalf("secondary = %+v, want paused with 60 deletes", s)
+	if s.State != MirrorPaused || !strings.Contains(s.Error, "far fewer files") {
+		t.Fatalf("secondary = %+v, want paused: far fewer files", s)
 	}
 	if _, err := os.Stat(filepath.Join(sec, "Extras/00.txt")); err != nil {
-		t.Error("a paused sync removed files")
+		t.Error("a stopped sync removed files")
 	}
-	if b, _ := os.ReadFile(filepath.Join(sec, ".medialayer/member.json")); !strings.Contains(string(b), `"state":"paused"`) {
-		t.Errorf("member.json = %s, want paused", b)
+	if _, err := os.Stat(filepath.Join(lib, "Extras/00.txt")); err == nil {
+		t.Error("a stopped sync restored files")
 	}
-	// A sync without approval stays paused.
+	if b, _ := os.ReadFile(filepath.Join(sec, ".medialayer/member.json")); !strings.Contains(string(b), `"state":"synced"`) {
+		t.Errorf("member.json = %s, want it as it was", b)
+	}
+	// A sync without a yes stays stopped.
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused {
 		t.Fatalf("secondary = %+v, want still paused", s)
 	}
+	// A yes to another stop does not go ahead.
 	c.mu.Lock()
-	c.mirrors["sec1"].approved = "not this plan"
+	c.approvedPause = "stop\x00not this one"
 	c.mu.Unlock()
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused {
-		t.Fatalf("an approval of another plan went ahead: %+v", s)
+		t.Fatalf("a yes to another stop went ahead: %+v", s)
 	}
-	c.mu.Lock()
-	c.mirrors["sec1"].approved = c.mirrors["sec1"].pending // what ApproveChanges sets, without starting a job
-	c.mu.Unlock()
-	if err := c.sync(ctx); err != nil {
+	if err := c.ApproveChanges("sec1"); err != nil {
 		t.Fatal(err)
 	}
-	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Deletes != 60 {
-		t.Fatalf("secondary = %+v, want synced with 60 deletes", s)
+	waitJob(c)
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Deletes != 0 {
+		t.Fatalf("secondary = %+v, want synced with no deletes", s)
 	}
-	if n := len(trashed(t, sec)); n != 60 {
-		t.Errorf("trash holds %d files, want 60", n)
+	for i := range 60 {
+		if _, err := os.Stat(filepath.Join(lib, fmt.Sprintf("Extras/%02d.txt", i))); err != nil {
+			t.Fatalf("not restored to the Primary: %v", err)
+		}
+	}
+	if n := len(trashed(t, sec)); n != 0 {
+		t.Errorf("trash holds %d files, want none", n)
 	}
 }
 
@@ -256,26 +269,31 @@ func TestMirrorRefusesOtherLibraryAndNewerGeneration(t *testing.T) {
 	}
 }
 
+// The Sync empties what has been in a Trash for 30 days, the Trash
+// folders of older versions of MediaLayer too.
 func TestEmptyTrashAfter30Days(t *testing.T) {
 	ctx := context.Background()
-	dir := t.TempDir()
-	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	c, lib, sec := newMirrorCore(t)
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
 	old := now.Add(-31 * 24 * time.Hour).Format(trashStamp)
-	recent := now.Add(-29 * 24 * time.Hour).Format(trashStamp)
-	for _, d := range []string{old, recent, "not-a-time"} {
-		write(t, filepath.Join(dir, ".medialayer/trash", d, "a/b.flac"), []byte("x"))
+	recent := now.Add(-29*24*time.Hour).Format(trashStamp) + "-abc-1"
+	for _, dir := range []string{lib, sec} {
+		for _, d := range []string{old, recent, "not-a-time"} {
+			write(t, filepath.Join(dir, ".medialayer/trash", d, "a/b.flac"), []byte("x"))
+		}
 	}
-	f, err := openSource(ctx, source{Folder: dir})
-	if err != nil {
+	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := emptyTrash(ctx, f, now); err != nil {
-		t.Fatal(err)
-	}
-	for d, want := range map[string]bool{old: false, recent: true, "not-a-time": true} {
-		_, err := os.Stat(filepath.Join(dir, ".medialayer/trash", d))
-		if (err == nil) != want {
-			t.Errorf("%s kept = %v, want %v", d, err == nil, want)
+	for _, dir := range []string{lib, sec} {
+		for d, want := range map[string]bool{old: false, recent: true, "not-a-time": true} {
+			_, err := os.Stat(filepath.Join(dir, ".medialayer/trash", d, "a/b.flac"))
+			if (err == nil) != want {
+				t.Errorf("%s: %s kept = %v, want %v", dir, d, err == nil, want)
+			}
 		}
 	}
 }
@@ -601,38 +619,40 @@ func TestPromoteCatchesUpFirst(t *testing.T) {
 	}
 }
 
-// A file that turns up on the demoted primary is not removed without
-// asking, however few there are.
+// A file that changed on the demoted primary is not replaced without
+// asking, however few there are. A new file there is imported.
 func TestDemotedPrimaryAsksFirst(t *testing.T) {
 	ctx := context.Background()
-	c, _, sec := newMirrorCore(t)
+	c, lib, sec := newMirrorCore(t)
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
 	c.settings.ReviewFirst = "sec1"
 	c.mu.Unlock()
-	write(t, filepath.Join(sec, "Stray/one.txt"), []byte("edited on the secondary"))
+	write(t, filepath.Join(sec, "Extras/01.txt"), []byte("edited on the secondary"))
+	write(t, filepath.Join(sec, "Stray/one.flac"), encodedFLAC(t, "New", 9, 4096))
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused || s.Deletes != 1 {
-		t.Fatalf("secondary = %+v, want a pause for one removal", s)
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused || s.Replaces != 1 || !strings.Contains(s.Error, "was the primary") {
+		t.Fatalf("secondary = %+v, want a pause for one replace", s)
 	}
-	if _, err := os.Stat(filepath.Join(sec, "Stray/one.txt")); err != nil {
-		t.Errorf("the file went: %v", err)
+	if b, _ := os.ReadFile(filepath.Join(sec, "Extras/01.txt")); string(b) != "edited on the secondary" {
+		t.Errorf("the edit went: %q", b)
+	}
+	if _, err := os.Stat(filepath.Join(lib, "Stray/one.flac")); err != nil {
+		t.Errorf("the new file wasn't imported: %v", err)
 	}
 	if err := c.ApproveChanges("sec1"); err != nil {
 		t.Fatal(err)
 	}
-	c.mu.Lock()
-	done := c.jobDone
-	c.mu.Unlock()
-	if done != nil {
-		<-done
-	}
+	waitJob(c)
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced {
 		t.Fatalf("after approval = %+v", s)
+	}
+	if b, _ := os.ReadFile(filepath.Join(sec, "Extras/01.txt")); string(b) != "extra 1" {
+		t.Errorf("Extras/01.txt = %q after approval", b)
 	}
 	c.mu.Lock()
 	left := c.settings.ReviewFirst
@@ -727,14 +747,6 @@ func TestPickedSecondaryRefused(t *testing.T) {
 	}
 }
 
-func TestDailyLimit(t *testing.T) {
-	for files, want := range map[int]int{0: 0, 19: 0, 20: 1, 64: 3, 619: 30, 599: 29, 600: 30, 20_000: 30} {
-		if got := dailyLimit(files); got != want {
-			t.Errorf("dailyLimit(%d) = %v, want %v", files, got, want)
-		}
-	}
-}
-
 func readMember(t *testing.T, sec string) memberRecord {
 	t.Helper()
 	var m memberRecord
@@ -748,64 +760,63 @@ func readMember(t *testing.T, sec string) memberRecord {
 	return m
 }
 
+// Outside audio changes count over a day (rule 11): three in one Sync
+// go ahead, two more the same day pause, and a day later they go.
 func TestMirrorCountsChangesOverADay(t *testing.T) {
 	ctx := context.Background()
-	c, lib, sec := newMirrorCore(t) // 64 files: 3 changes a day go ahead
-	if err := c.sync(ctx); err != nil {
+	c, lib, sec := newMirrorCore(t)
+	for i := range 8 {
+		write(t, filepath.Join(lib, fmt.Sprintf("Rip/%02d.flac", i)), encodedFLAC(t, "Old", int64(i), 4096))
+	}
+	if err := c.sync(ctx); err != nil { // 72 files: 4 a day go ahead
 		t.Fatal(err)
 	}
-	for i := range 3 {
-		if err := os.Remove(filepath.Join(lib, fmt.Sprintf("Extras/%02d.txt", i))); err != nil {
-			t.Fatal(err)
+	newAudio := func(from, to int) {
+		for i := from; i < to; i++ {
+			write(t, filepath.Join(lib, fmt.Sprintf("Rip/%02d.flac", i)), encodedFLAC(t, "Old", int64(100+i), 4096))
 		}
 	}
+	same := func(p string) bool {
+		a, _ := os.ReadFile(filepath.Join(lib, p))
+		b, _ := os.ReadFile(filepath.Join(sec, p))
+		return bytes.Equal(a, b)
+	}
+	newAudio(0, 3)
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Deletes != 3 {
-		t.Fatalf("secondary = %+v, want synced with 3 deletes", s)
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Replaces != 3 || !same("Rip/02.flac") {
+		t.Fatalf("secondary = %+v, want synced with 3 replaces", s)
 	}
-	if m := readMember(t, sec); len(m.Recent) != 1 || m.Recent[0].Changes != 3 {
-		t.Fatalf("member.json recent = %+v, want one entry of 3", m.Recent)
-	}
-	// One more the same day passes the limit.
-	write(t, filepath.Join(sec, "Extras/10.txt"), []byte("edited on the secondary"))
+	newAudio(3, 5)
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	s := mirrorOf(t, c, "sec1")
-	if s.State != MirrorPaused || s.Replaces != 1 || s.Recent != 3 || s.Limit == nil || *s.Limit != 3 {
-		t.Fatalf("secondary = %+v, want paused with 1 replace after 3 today, limit 3", s)
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused || same("Rip/03.flac") {
+		t.Fatalf("secondary = %+v, want paused, 3 + 2 changes in a day", s)
 	}
-	// Approving it starts the day again.
+	// Waiting does not count them again.
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
 	c.mu.Lock()
-	c.mirrors["sec1"].approved = c.mirrors["sec1"].pending
+	n := 0
+	for _, r := range c.settings.OutsideRecent {
+		n += r.Changes
+	}
+	// A day later, the first three no longer count.
+	for i := range c.settings.OutsideRecent {
+		c.settings.OutsideRecent[i].At = c.settings.OutsideRecent[i].At.Add(-25 * time.Hour)
+	}
 	c.mu.Unlock()
-	if err := c.sync(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Replaces != 1 {
-		t.Fatalf("approved secondary = %+v, want synced with 1 replace", s)
-	}
-	if m := readMember(t, sec); len(m.Recent) != 0 {
-		t.Fatalf("member.json recent = %+v after an approval, want none", m.Recent)
-	}
-	// Changes older than a day no longer count.
-	m := readMember(t, sec)
-	m.Recent = []recentChange{{At: time.Now().UTC().Add(-25 * time.Hour), Changes: 3}}
-	b, _ := json.Marshal(m)
-	write(t, filepath.Join(sec, ".medialayer/member.json"), b)
-	if err := os.Remove(filepath.Join(lib, "Extras/20.txt")); err != nil {
-		t.Fatal(err)
+	if n != 3 {
+		t.Fatalf("%d outside changes counted, want 3", n)
 	}
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Deletes != 1 {
-		t.Fatalf("secondary = %+v, want synced with 1 delete", s)
-	}
-	if m := readMember(t, sec); len(m.Recent) != 1 || m.Recent[0].Changes != 1 {
-		t.Fatalf("member.json recent = %+v, want only today's 1", m.Recent)
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || !same("Rip/04.flac") {
+		t.Fatalf("secondary = %+v, want synced a day later", s)
 	}
 }
 
@@ -842,22 +853,54 @@ func TestMirrorDoesNotCountTagEdits(t *testing.T) {
 		`SELECT count(*) FROM file WHERE path LIKE 'Rip/%' AND length(audio_sha256) = 32`).Scan(&n); err != nil || n != 8 {
 		t.Errorf("%d retagged files have audio_sha256 in the index (%v), want 8", n, err)
 	}
-	if b, err := os.ReadFile(filepath.Join(c.dataDir, audioHashFile)); err != nil || !strings.Contains(string(b), "Rip/03.flac") {
-		t.Errorf("%s = %.200s (%v)", audioHashFile, b, err)
+	if _, err := os.Stat(filepath.Join(c.dataDir, factsFile)); err != nil {
+		t.Errorf("no %s: %v", factsFile, err)
 	}
 
-	// New audio in four files is a real change: past the limit, it pauses.
-	for i := range 4 {
+	// New audio in five files is a real change: past the limit (4 of 72
+	// files), it pauses, and those five are not copied.
+	for i := range 5 {
 		write(t, filepath.Join(lib, fmt.Sprintf("Rip/%02d.flac", i)), encodedFLAC(t, "A new, longer title", int64(100+i), 1024))
 	}
-	// And a tag edit in another, which is counted as one only for the
-	// pause's review.
+	// And a tag edit in another, which is not counted, and is copied
+	// during the pause.
 	write(t, filepath.Join(lib, "Rip/07.flac"), encodedFLAC(t, "Again", 7, 1024))
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused || s.Replaces != 5 || s.TagOnly != 1 {
-		t.Fatalf("secondary = %+v, want paused with 5 replaces, 1 of them tag-only", s)
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused || s.Replaces != 1 || s.TagOnly != 1 {
+		t.Fatalf("secondary = %+v, want paused with 1 tag-only replace", s)
+	}
+	for i, p := range []string{"Rip/00.flac", "Rip/07.flac"} {
+		got, _ := os.ReadFile(filepath.Join(sec, p))
+		want, _ := os.ReadFile(filepath.Join(lib, p))
+		if bytes.Equal(got, want) != (i == 1) {
+			t.Errorf("%s copied = %v, want %v", p, bytes.Equal(got, want), i == 1)
+		}
+	}
+	// Accepting the changes copies them.
+	if err := c.ApproveChanges("sec1"); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(c)
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced {
+		t.Fatalf("after accepting = %+v (job %+v)", s, c.Status().Job)
+	}
+	got, _ = os.ReadFile(filepath.Join(sec, "Rip/00.flac"))
+	if want, _ := os.ReadFile(filepath.Join(lib, "Rip/00.flac")); !bytes.Equal(got, want) {
+		t.Error("an accepted change wasn't copied")
+	}
+}
+
+func waitJob(c *Core) {
+	for {
+		c.mu.Lock()
+		done := c.jobDone
+		c.mu.Unlock()
+		if done == nil {
+			return
+		}
+		<-done
 	}
 }
 

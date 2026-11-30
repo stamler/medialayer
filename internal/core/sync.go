@@ -159,7 +159,11 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 	c.stopHashPassLocked() // jobs rewrite the index; the pass starts again after
 	c.job = jobStatus{Phase: PhaseOpening, Started: time.Now()}
 	c.phaseStart = c.job.Started
-	c.notice = ""
+	if c.again == 0 {
+		// A follow-up Sync (below) keeps what the one before it said,
+		// such as why a Trash action was not done.
+		c.notice = ""
+	}
 	if config.GetValue(c.primaryRemote(), "type") == protonType {
 		// A fresh client each job, with the session as last renewed: a
 		// client kept all day may have lost its session to another client
@@ -210,8 +214,30 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 		case err != nil:
 			c.job.Phase = PhaseError
 			c.job.Error = err.Error()
+			c.again, c.primaryWrote = 0, false
 		default:
 			c.job.Phase = PhaseDone
+			// The Sync wrote to the Primary (an import, a restore): sync
+			// again now, so the index shows it; twice in a row at most. A
+			// Trash view action asked for during the job waits for a Sync
+			// too. A file that waited to be Settled is looked at again in
+			// a few minutes.
+			switch {
+			case ((c.primaryWrote && c.again < 2) || (c.pendingOp != nil && c.again < 4)) && !c.closed:
+				c.again++
+				c.primaryWrote, c.settleAgain = false, false
+				if err := c.startJobLocked(c.sync); err != nil {
+					c.job.Phase, c.job.Error = PhaseError, err.Error()
+				}
+				return
+			case c.settleAgain && !c.closed:
+				c.settleAgain = false
+				if c.retry != nil {
+					c.retry.Stop()
+				}
+				c.retry = time.AfterFunc(settleRecheck, func() { _ = c.StartSync() })
+			}
+			c.again, c.primaryWrote = 0, false
 			c.startHashPassLocked()
 		}
 	}()

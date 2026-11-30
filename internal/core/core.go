@@ -92,6 +92,15 @@ type Core struct {
 	// waiting; closed stops it for good.
 	retry  *time.Timer
 	closed bool
+
+	// The Sync by the library rules (libsync.go).
+	pendingOp     *pendingOp    // a Trash view action for the next Sync
+	approvedPause string        // the pause (pauseKey) the user said yes to, for the next Sync
+	lastPlan      *lastSync     // the last Sync's Catalog and listings
+	settleAgain   bool          // a file waited to be Settled: sync again soon
+	primaryWrote  bool          // the Sync wrote to the Primary: index it again
+	again         int           // Syncs started in a row for those
+	settleWindow  time.Duration // tests: how long a file must be seen unchanged; 0 is the rule's
 }
 
 // settings are kept in settings.json in the data directory.
@@ -123,6 +132,14 @@ type settings struct {
 	// GoogleEmails are the connected Google accounts' addresses, by
 	// remote (googleemail.go).
 	GoogleEmails map[string]string `json:"google_emails,omitempty"`
+	// OutsideRecent are the Primary's files changed outside MediaLayer in
+	// each Sync of the last 24 hours (rule 11's pause).
+	OutsideRecent []recentChange `json:"outside_recent,omitempty"`
+	// ImportsRecent are the files each Secondary imported to the Primary
+	// in each Sync of the last 24 hours, and ImportsYes when the user
+	// last let more than a day's imports go on (rule 18's pause).
+	ImportsRecent map[string][]recentChange `json:"imports_recent,omitempty"`
+	ImportsYes    map[string]time.Time      `json:"imports_yes,omitempty"`
 }
 
 // New opens the core with its files in dataDir and its sign-ins

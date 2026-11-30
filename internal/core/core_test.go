@@ -87,6 +87,7 @@ func newTestCore(t *testing.T, libDir string) *Core {
 	c.mu.Lock()
 	c.settings.Folder = "test"
 	c.fsys = f
+	c.settleWindow = -1 // files count as settled on the first Sync
 	if err := c.openDB(); err != nil {
 		t.Fatal(err)
 	}
