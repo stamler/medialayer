@@ -177,56 +177,84 @@ doesn't block them.
 
 ## Deciding what to change
 
-Both folders are listed in full (everything except the top `.medialayer`
-and operating-system files such as `.DS_Store`). A file is the same on
-both sides when its size and modification time match, as the listings
-report them; copies keep the primary's modification time. Only when the
-times differ are checksums compared, and the provider's checksum comes
-from the listing too (Drive's MD5). Nothing is downloaded to compare. A
-local secondary with a differing time is read from its own disk.
+The sync rules decide, as [library-spec.md](library-spec.md) sets them
+out, with the engine in `internal/library`. The core's side is
+`internal/core/libsync.go`: after the checks below, one engine Sync
+covers the Primary and every checked Secondary.
 
-Paths are matched in Unicode NFC, and on local disks and Proton Drive
-also ignoring case, so names an HFS+ disk keeps decomposed, or a
-case-only rename, don't churn.
+- **The Catalog.** The engine's list of tracks and their versions is
+  `.medialayer/catalog.sqlite` on the Primary, with a copy in the app's
+  data folder. Each save counts up (`saves`), and a Sync plans from the
+  newer of the two, so a save that reached only this device (a full
+  Primary) is not lost. A copy that can't be fetched stops the Sync: an
+  older Catalog would bring deleted tracks back; a damaged one on the
+  Primary is replaced by this device's. The count is not a history: if
+  this device's uploads failed while another device saved to the
+  Primary, the copy saved more often wins, and the other's changes are
+  lost (the deleted files stay in the Trashes). Only when there is
+  neither does the first Sync make one from the index: each track keeps
+  the index's file id, so the app's ids name the same tracks.
+- **What is read.** Each Source is listed in full. A file is read only
+  when the rules need a fact the listing lacks: a File Hash on a cloud
+  that lists none, an Audio Hash, whether a lossless file decodes, or a
+  fresh hash before a Secondary's file is replaced. What was read is
+  kept on the device in `facts.json.gz`, by folder, path, size and time,
+  so a file is read once; on an SMB share the Host Helper's inventory
+  serves first. One Sync reads for at most 20 minutes; the next starts
+  2.5 minutes later and goes on. The first Sync on a device reads every
+  file whose cloud lists no File Hash it trusts: on a local disk or an
+  SMB share without the helper, and on Proton Drive, whose listed SHA-1
+  MediaLayer doesn't trust, so a Proton Secondary is downloaded once on
+  each device. Drive lists MD5.
+- **Settled.** A file is acted on once two listings at least 2 minutes
+  apart show it unchanged (rule 3). The times are kept in `settle.json`,
+  and a Sync that left a file waiting starts another 2.5 minutes later.
+- **Writes to the Primary.** Restores (a file gone from the Primary,
+  rule 9) and imports (an Audio or Companion File new on a Secondary,
+  rule 18) write to the Primary. The index shows them after the next
+  sync, which starts at once, twice in a row at most.
+- **Leftovers.** What a copy cut short left, in `.medialayer/tmp/` on any
+  Source or as an rclone partial upload (`name.<8 hex>.partial`) on a
+  Secondary, is removed at the end of a Sync. A partial upload on the
+  Primary is left alone: another program may be writing it.
 
-On Proton Drive, which keeps SHA-1 and can't change a file's
-modification time after its upload, a file whose time alone differs is
-the same file when its size and SHA-1 match, rather than one to upload
-again. The `.medialayer` files are compared by SHA-1 there too, where
-Drive and local disks use MD5.
+## When a sync asks first
 
-The result is a list of copies (missing on the secondary), replacements
-(different on the secondary, because the primary changed or the file was
-edited on the secondary directly) and removals (not on the primary, plus
-extra Drive duplicates of one name).
+There is no daily limit on a Secondary any more. The rules pause
+instead, and the sources' chips show the reason (the Primary's chip too,
+for a pause of the whole Library). Apply Changes is the user's yes to
+what the card showed, and only that: one pause at a time, and a pause
+that changed since is asked again.
 
-## The daily limit
+- **Most of the Library is gone from the Primary** (rule 1): nothing
+  changes. A yes ("This is correct, continue") goes on, and the gone
+  files are restored from the Secondaries (rule 9: only a delete in
+  MediaLayer removes a track).
+- **The audio of many files on the Primary changed outside MediaLayer**
+  (rule 11): more than 5% of the tracks (at least 1) below 600 tracks,
+  else 30, over a rolling day, counted on the device in the settings'
+  `outside_recent`. A retag, which keeps the audio, doesn't count. The
+  changed files wait; everything else syncs. A yes ("Accept the
+  changes") copies them.
+- **More than 100 imports from one Secondary in a day**, after its first
+  Sync: the imports wait; a yes lets that Secondary's imports go on for
+  a day.
+- **A demoted primary** asks before any file on it is replaced, moved or
+  trashed (see "Sync after the switch"). New files on it are imported.
 
-Each secondary may take a limited number of removals and replacements a
-day without asking: 5% of the library's files (rounded down) or 30 files,
-whichever is smaller. So 5% applies below 600 files and 30 from there up;
-a 20,000-track library can't lose 1,000 files in one go.
+## Delete and the Trash
 
-- **Counted over a rolling day.** The last 24 hours, not a calendar day,
-  so there is no midnight to time a burst around and no time zone to
-  agree on. The count lives in the secondary's `member.json` as `recent`,
-  one entry per sync with its time and how many changes counted, so any
-  device syncing that folder sees the same count. Entries older than a day
-  are dropped when the record is next written. A sync's entry is written
-  with the `copying` record, before any change is made, so a sync cut
-  short still counts.
-- **What counts.** Removals (including extra Drive duplicates) and
-  replacements. New copies don't count. A replacement that only changed
-  tags doesn't count either (see "Tag edits and audio hashes" below).
-- **The pause.** If this sync's counted changes plus the day's would pass
-  the limit, the sync of that secondary pauses before changing anything.
-  Its chip shows a pause badge; clicking it shows what this sync would
-  do, how many of the replacements are only retagged, how many changes
-  the day already had, and the limit. An approval covers exactly the
-  changes it showed, for one sync. Approved changes were reviewed, so
-  the day starts again after them: `recent` is cleared.
-- **A demoted primary** still asks before any removal or replacement,
-  tag edits included (see "Sync after the switch").
+A track leaves the Library only when it is deleted in MediaLayer
+(Delete from Library in the app). The next sync, which starts at once,
+moves its file to the Primary's trash and records the delete in the
+Catalog; each Secondary moves its copy to its own trash as it syncs.
+The index keeps the row, marked missing, so a restored track keeps its
+id and its places in playlists. The Trash view lists the deleted tracks
+by their tags, with the days left of the newest copy (30 days in all)
+and how many trashes hold one. Restore puts a track back on the Primary
+from the nearest copy and then on every Secondary; Empty Trash deletes
+every copy for good, after the app asks. A track MediaLayer has not read
+yet (no File Hash) can't be deleted until a sync has read it.
 
 ### Tag edits and audio hashes
 
@@ -296,15 +324,9 @@ can't be hashed is logged and tried again only in a later session. For
 the apps, the core's status reports the pass as `audio_hashes`:
 `running`, `hashed`, `total` and `failed`.
 
-**In sync.** When a sync would pass the limit, its removals alone would
-not, and some of its changes are replacements of tracks, both
-copies of each (the primary's and the secondary's) are hashed, from the
-device's store where known and otherwise by reading them in full. Where
-the two match, the replacement is a tag edit: it is still made, but
-doesn't count. A file that can't be read, decoded or parsed counts as a
-real change. Once the pass has run, the secondary's copy is usually known
-(it was the primary's file before), so only the primary's new file is
-read.
+**In sync.** The engine reads a file's Audio Hash when a rule needs it
+(a changed file on the Primary, a possible move), from the device's
+fact store where known; a Primary file's hash also goes into the index.
 
 Hashes are kept so a file is read once:
 
@@ -322,16 +344,14 @@ Hashes are kept so a file is read once:
 ## Applying changes, and the write order
 
 1. `.medialayer/member.json` is written with state `copying`: which library
-   this folder is a copy of, and that a sync is under way. A sync with no
-   file to copy, replace or remove skips this write; the record it leaves
-   until step 5 names the older snapshot or generation, which Make Primary
-   refuses just as it refuses `copying`.
-2. Removals and replacements: the secondary's file is moved to
-   `.medialayer/trash/<time>/<path>` first. Trash folders are emptied after
-   30 days.
-3. The replacements' new versions, one file at a time, then new files,
-   four at a time (rclone's default transfers). On Proton, one at a time
-   left most of the upload line idle; see [proton.md](proton.md#sync-speed).
+   this folder is a copy of, and that a sync is under way. Every sync
+   writes it, before the rules decide.
+2. The engine's actions, in the order the rules give: each file that is
+   removed or replaced is moved to `.medialayer/trash/<time>-<id>/<path>`
+   first, and a copy is written under `.medialayer/tmp/` and then moved
+   to its path. The executor copies one file at a time. Trash files are
+   deleted after 30 days.
+3. The Catalog is saved.
 4. The library's own files: the art packs the secondary lacks, then the
    index's current version (older snapshots are removed), then `repo.json`
    last.
@@ -339,8 +359,9 @@ Hashes are kept so a file is read once:
    snapshot it now holds and matches, the generation, and the time.
 
 A sync that pauses sets `paused`, keeping the snapshot and time it last
-matched. A sync that fails before changing anything leaves `member.json`
-as it was, so `synced` always means "matched this snapshot at this time".
+matched. A sync that rule 1 stops puts back the record it found. A sync
+that fails leaves `copying`, which Make Primary refuses, so `synced`
+always means "matched this snapshot at this time".
 
 ## Each file is all or nothing
 
@@ -481,19 +502,17 @@ through step 15.
     1. It indexes the target. The target holds the same files with the
        same modification times, so the index usually does not change.
     2. It syncs each secondary. For the old primary, this is its first
-       sync as a secondary. The sync compares the two folders. The old
-       primary is marked "review first", so if anything would be removed
-       or replaced, even one file, the sync pauses and writes its
-       `member.json` with state `paused`. Such a change means that
-       something changed on the old primary during the switch. The chip
-       then shows a pause badge, and you choose whether to apply it.
-    3. If nothing needs removal or replacement, the sync writes
-       `member.json` with state `copying`. It copies any missing files,
-       the art packs the old primary lacks, and the current snapshot, and
-       removes the older snapshot (a secondary keeps one). It writes
-       `repo.json` and then `member.json` with state `synced` and the new
-       generation. It empties trash older than 30 days and clears the
-       "review first" mark.
+       sync as a secondary. The old primary is marked "review first", so
+       if a file on it would be replaced, moved or trashed, even one, its
+       part of the sync waits and its `member.json` says `paused`. Such a
+       change means that something changed on the old primary during the
+       switch. The chip then shows a pause badge, and you choose whether
+       to apply it. New files on it are imported, as from any secondary.
+    3. Otherwise it copies any missing files, the art packs the old
+       primary lacks, and the current snapshot, and removes the older
+       snapshot (a secondary keeps one). It writes `repo.json` and then
+       `member.json` with state `synced` and the new generation, and
+       clears the "review first" mark.
 16. The job ends. The target's chip is highlighted as the primary, and the
     old primary's chip shows synced.
 

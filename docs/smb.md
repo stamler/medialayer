@@ -38,8 +38,8 @@ outside the house, at 20 to 100 ms a round trip.
    tags and art from it instead of reading every file's header over the
    network, and the hash pass needn't download the library. The helper
    never writes the index, never takes the sync lock and never changes a
-   music file, and nothing it says decides a removal, a replacement, the
-   daily limit or whether a secondary is whole: those still come from a
+   music file, and nothing it says decides a removal, a replacement, a
+   pause or whether a secondary is whole: those still come from a
    real SMB listing. Using its inventory in place of that listing is a
    second level, worth building only if measuring shows listing is the
    slow part, and it needs stricter rules (below).

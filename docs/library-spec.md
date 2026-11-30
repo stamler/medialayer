@@ -2261,18 +2261,78 @@ something more exact than the text. Each one is tested.
     with SHA-256, SHA-1 and MD5. A change of the change time removes all
     of a file's hashes.
 
+**The app's Sync (`internal/core/libsync.go`)**
+27. The app's checks before a Sync stay as they were (sync.md, "Checks
+    before anything is written"): the probe file, the Library id and
+    Generation, a folder inside the Primary. Then one engine Sync covers
+    the Primary and every Secondary that passed; `member.json` still
+    says `copying` until it ends, and `synced` or `paused` after.
+28. The first Catalog is made from the index, with the index's file ids,
+    so the app's ids name the Catalog's tracks. A track of that Catalog
+    has the index's SHA-256 when it has one, and no Audio Hash until the
+    file is read: the first read of the same file (by File Hash) gives
+    it one, so a later retag is not an outside change.
+29. A Secondary's file whose facts are not fresh is read before it is
+    replaced (rule 15), in the same Sync, as rules 16 and 17 already
+    did.
+30. The user's yes to a pause is for that pause only: the pause is named
+    by rule 1's reason, or by the files a rule 10 or 11 pause holds, and
+    a yes to one that has changed since is not used. The yes is used by
+    planning again from the same listings (`Syncer.Decide`).
+31. Outside changes count once, in the Sync that takes them. While they
+    wait for the user they are not counted again.
+32. A Trash view action (Delete, Restore, Empty Trash) is done at the
+    start of the next Sync, on its own, from the saved Catalog; the Sync
+    then lists again and plans from what it did. Planning from the
+    listings made before the action would undo it (a deleted file still
+    listed on the Primary is a person putting it back). A Sync that rule
+    1 stops does not do the action, and says so.
+33. The index keeps a deleted track's row, marked missing (the app
+    hides it), so a Restore keeps its id and its places in playlists.
+34. A track the Sync has not read (no File Hash) can't be deleted yet:
+    without a hash, the copies on the Secondaries could not be found.
+35. A demoted primary (the app's ReviewFirst) holds every replace (a
+    copy to a path where a file is), move and trash on it until the
+    user's yes; its imports go on. The mark is cleared by the yes, or by
+    a Sync that leaves it Synced with nothing held.
+36. What a copy cut short left is removed at the end of a Sync: files
+    under `.medialayer/tmp/` on any Source, and rclone's partial uploads
+    on a Secondary. A partial upload on the Primary is left alone.
+37. The first Sync of a Secondary is the one before its `member.json`
+    first says `synced`; the import limit starts after it. A yes to the
+    import pause lets that Secondary's imports go on for 24 hours. The
+    counts of imports and of outside changes are kept on each device,
+    not in the Library.
+38. Each pause has its own yes: rule 1's stop and rule 10 or 11's pause
+    (for the Library), the import pause (for a Secondary), and the
+    demoted primary's hold. A Source shows the first that applies; a yes
+    is for that one only. A pause of the Library shows on the Primary
+    too, so a Library with no Secondary can be answered. A rule 1 stop
+    for another reason (the Primary can't be listed) shows as an error.
+39. The Catalog counts its saves, and a Sync plans from the newer of the
+    Primary's copy and this device's. A copy that can't be read stops the
+    Sync; the Catalog is made from the index only when there is neither.
+40. A Trash view action names its entries by file id and time of the
+    delete, not by the entry's id, which counts in one Catalog only. An
+    entry that changed since the view was shown is an error, and nothing
+    is done. An action that a Sync could not begin waits for the next.
+
 **Not built yet**
-- The Swift app's Trash view and buttons, and the Personal Folder checks
-  in the app's "Add a Source".
-- The app's Sync still uses the old engine in `internal/core/mirror.go`;
-  the new engine is not connected to it.
+- The Personal Folder checks in the app's "Add a Source".
+- "Restore the old files", the second answer to a rule 10 or 11 pause:
+  the app offers only "Accept the changes".
+- "Restore the Library to the Primary" for a rule 1 stop: the app offers
+  only "This is correct, continue".
+- The first-Sync preview of a new Secondary (counts and size before it
+  starts).
+- The Trash view is as the last Sync saw it: it is empty after the app
+  starts until a Sync ends.
 - "Not this track" for a suggested R16 match.
 - Damage detection for MP3 and AAC.
 - The rest of `repo.json` (the name of the Primary, the Generation, the
   list of Sources) and `member.json`: the engine writes and reads only
-  the Library id.
+  the Library id; the app keeps writing the rest as before.
 - The executor takes a Secondary's case rules from rclone, not from the
-  Source's path rules; and temporary files under `.medialayer/tmp/` that
-  a failed Sync leaves are not cleaned up yet.
-- The driver keeps no cache of facts it read: a Trash file without a
-  listed SHA-256 is read at each Sync.
+  Source's path rules.
+- The executor copies one file at a time; the old engine copied four at
+  a time.
