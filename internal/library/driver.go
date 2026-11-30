@@ -157,6 +157,20 @@ type Syncer struct {
 	// Probed, if set, is told each file read, so the caller can keep its
 	// facts (an Inventory of its own) for later Syncs.
 	Probed func(src string, f File)
+	// BeforeReads, if set, is asked once in each Decide, before any file
+	// is read for its facts, with the files the plan needs facts of. It
+	// may give facts for some of them, which are then not read (a file
+	// the user says was moved keeps what was read at its old path), and
+	// name files to leave unread in this Decide (ones it waits to ask
+	// the user about): the plan waits on those, as on any file it lacks
+	// facts of.
+	BeforeReads func(in *Input, need []Action) (known []Known, hold []Loc)
+}
+
+// Known is what is known of a file without reading it.
+type Known struct {
+	Source string
+	File   File // its Path names the file; its facts are filled in
 }
 
 // maxFactRounds is how many times a Sync reads the files the plan asks
@@ -199,9 +213,37 @@ func (s *Syncer) Decide(ctx context.Context, in Input) (*Plan, Input, error) {
 		start = time.Now()
 	}
 	var pl *Plan
+	asked := s.BeforeReads == nil
+	held := map[Loc]bool{}
 	for round := 0; ; round++ {
 		pl = MakePlan(in)
 		need := pl.Of(OpNeedFacts)
+		if !asked && len(need) > 0 {
+			asked = true
+			known, hold := s.BeforeReads(&in, need)
+			for _, l := range hold {
+				held[l] = true
+			}
+			filled := 0
+			for _, k := range known {
+				if s.fill(&in, k.Source, k.File.Path, k.File, false) {
+					filled++
+				}
+			}
+			if filled > 0 {
+				round-- // planned again with them; not a round of reads
+				continue
+			}
+		}
+		if len(held) > 0 {
+			kept := need[:0:0]
+			for _, a := range need {
+				if !held[Loc{a.Source, a.Path}] {
+					kept = append(kept, a)
+				}
+			}
+			need = kept
+		}
 		if len(need) == 0 || round == maxFactRounds {
 			break
 		}
@@ -295,7 +337,7 @@ func (s *Syncer) readAll(ctx context.Context, in *Input, need []Action, start ti
 		if s.Probed != nil {
 			s.Probed(a.Source, got)
 		}
-		if s.fill(in, a.Source, a.Path, got) {
+		if s.fill(in, a.Source, a.Path, got, true) {
 			read++
 		}
 	})
@@ -342,15 +384,16 @@ func listed(in *Input, src, p string) *File {
 	return nil
 }
 
-// fill gives a file of the input the facts read of it. It returns false
-// when the input has no such file.
-func (s *Syncer) fill(in *Input, src, p string, got File) bool {
+// fill gives a file of the input the facts read of it; fresh is false
+// for facts known without reading it in this Sync. It returns false when
+// the input has no such file.
+func (s *Syncer) fill(in *Input, src, p string, got File, fresh bool) bool {
 	set := func(f *File) {
 		f.Hashes = f.Hashes.Merge(got.Hashes)
 		if got.Hashes.SHA256 != "" {
 			f.Hashes.SHA256 = got.Hashes.SHA256
 		}
-		f.Format, f.AudioHash, f.Decodes, f.Fresh = got.Format, got.AudioHash, got.Decodes, true
+		f.Format, f.AudioHash, f.Decodes, f.Fresh = got.Format, got.AudioHash, got.Decodes, fresh
 		if f.Decodes == Unknown {
 			f.Decodes = No
 		}

@@ -83,8 +83,40 @@ struct ContentView: View {
         } else if core.status.folder.isEmpty || model.choosingFolder {
             FolderPicker()
         } else {
-            LibraryView()
+            LibraryView().modifier(MovesQuestion())
         }
+    }
+}
+
+/// Asks whether the user moved files on the primary: a sync found new
+/// files with the same name, size and time as library files gone from
+/// their paths, and waits for the answer before reading them.
+struct MovesQuestion: ViewModifier {
+    @EnvironmentObject var core: StatusModel
+    @State private var answered = false // until the core's status catches up
+    @State private var error: String?
+
+    func body(content: Content) -> some View {
+        let n = core.status.moves?.count ?? 0
+        content
+            .alert("Did you move \(n) \(n == 1 ? "file" : "files")?",
+                   isPresented: Binding(get: { n > 0 && !answered }, set: { _ in })) {
+                Button("Yes, I Moved Them") { answer(true) }
+                Button("No, Check Them") { answer(false) }
+            } message: {
+                Text("\(n == 1 ? "A file" : "\(n) files") on the primary \(n == 1 ? "has" : "have") the same name, size and date as \(n == 1 ? "a song" : "songs") gone from \(n == 1 ? "its" : "their") old place. If you moved them, MediaLayer keeps what it knows of them and doesn't download them again to check. If not, each is downloaded and checked.")
+            }
+            // After a failed answer, the question comes back once this is
+            // dismissed.
+            .alert("Couldn't answer", isPresented: Binding(get: { error != nil },
+                                                           set: { if !$0 { error = nil; answered = false } })) {
+            } message: { Text(error ?? "") }
+            .onChange(of: n) { _, now in if now == 0 { answered = false } }
+    }
+
+    private func answer(_ yes: Bool) {
+        answered = true
+        do { try Core.answerMoves(yes) } catch { self.error = error.localizedDescription }
     }
 }
 

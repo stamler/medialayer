@@ -608,6 +608,8 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			}
 		}
 	}
+	movesRan := false
+	syncer.BeforeReads = c.beforeReads(facts, folders[primary.ID], &movesRan)
 	syncer.Reading = func(done, total int, p string) {
 		c.setJob(func(j *jobStatus) {
 			if done >= total { // back to listing the Sources
@@ -627,6 +629,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	// not to another one that came up since) decides again with the yes.
 	plan := func() (*library.Plan, library.Input, error) {
 		c.setJob(func(j *jobStatus) { j.Step, j.Done, j.Total, j.Current = "listing", 0, 0, "" })
+		movesRan = false
 		pl, in, err := syncer.Plan(ctx)
 		if err != nil {
 			return nil, in, err
@@ -639,6 +642,9 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		}
 		if err := c.saveSettle(settle); err != nil {
 			fs.Errorf(nil, "%s: %v", settleFile, err)
+		}
+		if !movesRan {
+			c.clearMovesQuestion() // nothing read, so nothing to ask
 		}
 		return pl, in, nil
 	}

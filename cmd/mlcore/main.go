@@ -282,6 +282,18 @@ func MLApproveChanges(id *C.char) *C.char {
 	return errStr(c.ApproveChanges(C.GoString(id)))
 }
 
+// MLAnswerMoves answers the status's question about moved files: yes
+// (non-zero) keeps what was read of them, no reads them again.
+//
+//export MLAnswerMoves
+func MLAnswerMoves(yes C.int) *C.char {
+	c, err := get()
+	if err != nil {
+		return errStr(err)
+	}
+	return errStr(c.AnswerMoves(yes != 0))
+}
+
 // MLPromote makes a synced secondary the library's primary.
 //
 //export MLPromote

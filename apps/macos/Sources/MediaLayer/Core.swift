@@ -65,6 +65,10 @@ struct CoreStatus: Decodable, Equatable {
     /// The folder that keeps this device's playlists (its Personal
     /// Folder); empty until one is picked.
     var personalFolder: String?
+    /// A sync waits to ask whether the user moved this many files on the
+    /// primary.
+    struct Moves: Decodable, Equatable { var count: Int }
+    var moves: Moves?
     var error: String?
     /// The background audio-hash pass's progress.
     var audioHashes: AudioHashes?
@@ -300,6 +304,11 @@ enum Core {
 
     static func approveChanges(_ id: String) throws {
         try check(id.withCString { MLApproveChanges(UnsafeMutablePointer(mutating: $0)) })
+    }
+
+    /// Answers the status's question about moved files.
+    static func answerMoves(_ yes: Bool) throws {
+        try check(MLAnswerMoves(yes ? 1 : 0))
     }
 
     static func promote(_ id: String) throws {

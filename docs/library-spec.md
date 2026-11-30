@@ -2316,6 +2316,15 @@ something more exact than the text. Each one is tested.
     delete, not by the entry's id, which counts in one Catalog only. An
     entry that changed since the view was shown is an error, and nothing
     is done. An action that a Sync could not begin waits for the next.
+41. A new file on the Primary that has the same file name, size and
+    modification time as exactly one Library file gone from its path
+    (and the other way round) is asked about before it is read: "Did
+    you move N files?". Yes takes the facts this device kept for the old
+    path, so rule 8 finds the move by File Hash with nothing read; no
+    reads the files. Facts taken this way are not fresh, which rule 8
+    does not need. A move that MediaLayer makes (rule 8 on a Secondary,
+    or to a Trash) keeps the file's facts for its new path. See
+    sync.md, "When a sync asks first".
 
 **Not built yet**
 - The Personal Folder checks in the app's "Add a Source".

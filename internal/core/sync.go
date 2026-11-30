@@ -69,6 +69,8 @@ type Status struct {
 	Notice     string      `json:"notice,omitempty"`
 	// PersonalFolder keeps the playlists; "" until the user picks one.
 	PersonalFolder string `json:"personal_folder,omitempty"`
+	// Moves asks whether the user moved files on the primary (moves.go).
+	Moves *MovesQuestion `json:"moves,omitempty"`
 	// AudioHashes is the background pass that hashes every track's audio,
 	// once it has counted them.
 	AudioHashes *AudioHashStatus `json:"audio_hashes,omitempty"`
@@ -105,6 +107,7 @@ func (c *Core) Status() Status {
 	s.ProtonAccounts = protonAccounts()
 	s.SMBServers = smbServers()
 	s.Notice = c.notice
+	s.Moves = c.movesQuestionLocked()
 	if s.Notice == "" {
 		s.Notice = c.keyNotice
 	}
@@ -233,6 +236,12 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 			case ((c.primaryWrote && c.again < 2) || (c.pendingOp != nil && c.again < 4)) && !c.closed:
 				c.again++
 				c.primaryWrote, c.settleAgain = false, false
+				if err := c.startJobLocked(c.sync); err != nil {
+					c.job.Phase, c.job.Error = PhaseError, err.Error()
+				}
+				return
+			case c.movesAnswered && !c.closed:
+				c.movesAnswered = false
 				if err := c.startJobLocked(c.sync); err != nil {
 					c.job.Phase, c.job.Error = PhaseError, err.Error()
 				}

@@ -241,6 +241,26 @@ that changed since is asked again.
   a day.
 - **A demoted primary** asks before any file on it is replaced, moved or
   trashed (see "Sync after the switch"). New files on it are imported.
+- **Files that look moved on the Primary.** A file at a new path has no
+  facts yet, so finding that it is a Library file moved (rule 8) would
+  mean reading it, a whole download on a cloud. Before a Sync reads
+  anything, it pairs each new file that needs reading with a Library
+  file gone from its path that has the same file name, size and
+  modification time, and whose facts this device kept. A pair counts
+  only when it is one to one: two new files, or two gone files, with
+  the same name, size and time are read as before. When there are pairs,
+  the Sync leaves those files unread and does everything else (the gone
+  tracks wait, as they do for any unread file that may be them), and the
+  app asks once "Did you move N files?". Yes gives each new file the facts kept for
+  its old path, so the move is found with nothing read (the facts are
+  not fresh, but rule 8 only moves the track; nothing is removed or
+  replaced on them). No reads them as before. Either answer starts a
+  sync. Each answer is kept for those pairs until the app quits, so new
+  pairs alone are asked about next time; after a relaunch, pairs that
+  were never read are asked about again. `internal/core/moves.go`.
+- **Moves that MediaLayer makes keep their facts.** When a Sync moves a
+  file on a Secondary (rule 8 there) or to a Trash, what was read of it
+  is kept for its new path, so the next Sync does not read it again.
 
 ## Delete and the Trash
 
