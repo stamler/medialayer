@@ -128,14 +128,12 @@ stops until you choose View > Sort by Playlist Order. The search field
 filters a playlist too: matching songs keep playlist order, and
 dragging to reorder stops until you clear the search.
 
-Playlists are stored in the library's index, and the Go core makes every
-change to them:
-
-1. A change marks the index as changed.
-2. Five seconds after the last change, the app starts a sync. If a sync
-   is running, the app waits for it to end first.
-3. The sync publishes a new index version to the primary and every
-   secondary.
+Playlists are kept in the folder you choose when the app first opens
+the library (a folder in iCloud Drive keeps them on your other devices
+too; it can't be inside a music folder). The Go core saves each change
+there at once, in this Mac's own file; other devices' files in the same
+folder are shown too. The folder is saved in the app's `settings.json`
+(`personal_folder`).
 
 A song whose file is moved or renamed stays in its playlists: the
 indexer matches the file at its new path by size and SHA-256 (or, with
@@ -144,25 +142,11 @@ the library keeps its place but is hidden, and comes back if the file
 returns. To drop hidden songs, right-click the playlist and choose
 Remove Missing Songs.
 
-Choose Music Folder refuses to switch while playlist changes are not on
-the primary yet, and the message says what to do:
-
-- Update the library first, or delete the playlists to discard the
-  changes.
-- If the primary's cloud is full, an update can't save them. Free up
-  space there and update the library, or delete the playlists.
-
 Known limits:
 
 - A file moved onto a path that the index knows as missing (a file that
   was there before and was removed) takes that old file's id, not its
   own. The moved song leaves its playlists.
-- Each burst of playlist edits starts a full sync, which lists the
-  library and every source. A job that only publishes the index is
-  needed.
-- After a restore, a carried playlist that you edit before indexing
-  ends keeps your version: songs the restored index didn't list yet
-  aren't added back to it.
 
 ## Now Playing and media keys
 

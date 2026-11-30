@@ -19,9 +19,6 @@ struct SidebarView: View {
                 Label("Songs", systemImage: "music.note").tag(SidebarItem.songs)
             }
             Section("Playlists") {
-                // In the list, which scrolls, so it never pushes the
-                // sources off the bottom of the window.
-                PersonalFolderPrompt()
                 ForEach(model.playlists) { p in
                     PlaylistRow(playlist: p, isDropTarget: dropTarget == p.id)
                         .dropDestination(for: TrackDrag.self) { drops, _ in
@@ -83,30 +80,6 @@ private struct NewPlaylistButton: View {
             .help("New Playlist")
             .accessibilityLabel("New Playlist")
             .disabled(!model.showsLibrary)
-    }
-}
-
-/// Asks for a Personal Folder until one is picked: the playlists move
-/// there from the index. A row at the top of the playlists. Apart from
-/// SidebarView for the same reason as NewPlaylistButton.
-private struct PersonalFolderPrompt: View {
-    @EnvironmentObject var model: AppModel
-    @EnvironmentObject var core: StatusModel
-
-    var body: some View {
-        if model.showsLibrary, (core.status.personalFolder ?? "").isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Choose where to keep your playlists, play history and play counts.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("Choose Folder…") { model.choosePersonalFolder() }
-                    .controlSize(.small)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.vertical, 4)
-            .selectionDisabled()
-        }
     }
 }
 

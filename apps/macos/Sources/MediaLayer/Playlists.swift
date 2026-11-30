@@ -66,6 +66,7 @@ extension AppModel {
     /// playlist commands apply.
     var showsLibrary: Bool {
         startError == nil && status.connected && !status.folder.isEmpty && !choosingFolder && !status.dbPath.isEmpty
+            && !(status.personalFolder ?? "").isEmpty
     }
 
     var selectedPlaylist: Playlist? {
@@ -90,34 +91,11 @@ extension AppModel {
         p.items.reduce(0) { $0 + (trackByID[$1] == nil ? 1 : 0) }
     }
 
-    /// Runs a playlist change in the core, then rereads the playlists and,
-    /// while they are kept in the index, schedules the sync that saves the
-    /// change.
+    /// Runs a playlist change in the core, which saves it to the Personal
+    /// Folder, then rereads the playlists.
     private func change(_ action: () throws -> Void) {
         do { try action() } catch { playlistError = error.localizedDescription }
         do { try reloadPlaylists() } catch { playlistError = error.localizedDescription }
-        schedulePublish()
-    }
-
-    /// Starts a sync a few seconds after the last playlist change, so the
-    /// changes reach the primary and the secondaries soon. A sync that is
-    /// running then is waited for: it may have saved the index before the
-    /// change.
-    func schedulePublish() {
-        // Playlists in a Personal Folder are saved there at once.
-        if playlistsInFolder { return }
-        publishTask?.cancel()
-        publishTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
-            while !Task.isCancelled {
-                guard let self else { return }
-                if !self.status.isBusy {
-                    try? Core.startSync()
-                    return
-                }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-            }
-        }
     }
 
     func removeMissing(from id: String) {
@@ -139,7 +117,6 @@ extension AppModel {
             playlistError = error.localizedDescription
             try? reloadPlaylists()
         }
-        schedulePublish()
     }
 
     func renamePlaylist(_ id: String, to name: String) {

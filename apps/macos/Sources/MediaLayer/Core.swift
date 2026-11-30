@@ -330,15 +330,14 @@ enum Core {
 
     // MARK: Playlists
     //
-    // Once a Personal Folder is picked, the core keeps playlists in this
-    // device's file there, joined with other devices' files in the same
-    // folder. Before that it writes them into the index and marks it
-    // changed, so the next sync publishes them. Positions count from 0 over
+    // The core keeps playlists in this device's file in the Personal
+    // Folder, joined with other devices' files in the same folder; the
+    // library opens only once one is picked. Positions count from 0 over
     // all of a playlist's items, including ones whose file is missing;
     // `before` is the position to insert or move in front of, -1 for the end.
 
     /// The playlists from the Personal Folder. `on` is false while no
-    /// folder is picked: the index's playlists are the ones to show then.
+    /// folder is picked.
     static func playlists() -> (on: Bool, lists: [Playlist], error: String?) {
         struct Item: Decodable { var id: String; var name: String; var items: [String]? }
         struct Reply: Decodable { var on: Bool?; var playlists: [Item]?; var error: String? }

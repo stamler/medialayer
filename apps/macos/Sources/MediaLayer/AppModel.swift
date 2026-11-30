@@ -127,8 +127,6 @@ final class AppModel: ObservableObject {
     /// Every browser value of the library in display order, and each
     /// one's place in it (see values).
     private var browseRank: (rank: [String: Int], values: [String])?
-    /// Debounces the sync that publishes playlist changes (Playlists.swift).
-    var publishTask: Task<Void, Never>?
     /// The playlist whose name is being edited in the sidebar.
     @Published var renamingPlaylist: String?
     @Published var playlistError: String?
@@ -321,21 +319,13 @@ final class AppModel: ObservableObject {
 
     /// Rereads the playlists, after the core changed them or the index
     /// changed. A playlist shown that no longer exists goes back to Songs.
-    /// The playlists are kept in the Personal Folder, not the index.
-    var playlistsInFolder = false
-
     func reloadPlaylists() throws {
-        let read: [Playlist]
+        // From the Personal Folder; none until one is picked.
         let personal = Core.playlists()
-        playlistsInFolder = personal.on
-        if personal.on {
-            if let error = personal.error { throw CoreError(message: error) }
-            read = personal.lists.sorted {
-                let order = $0.name.localizedStandardCompare($1.name)
-                return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
-            }
-        } else {
-            read = try db?.playlists() ?? []
+        if let error = personal.error { throw CoreError(message: error) }
+        let read = personal.lists.sorted {
+            let order = $0.name.localizedStandardCompare($1.name)
+            return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
         if read != playlists { playlists = read }
         if let id = selectedPlaylistID, !playlists.contains(where: { $0.id == id }) {
@@ -344,8 +334,8 @@ final class AppModel: ObservableObject {
     }
 
     /// Picks the folder that keeps the playlists, play history and play
-    /// counts. The first time, the index's playlists move there.
-    func choosePersonalFolder() {
+    /// counts. Cancel does nothing.
+    func choosePersonalFolder() throws {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -354,13 +344,11 @@ final class AppModel: ObservableObject {
         panel.prompt = "Use This Folder"
         panel.message = "Where should MediaLayer keep your playlists, play history and play counts? A folder in iCloud Drive keeps them on your other devices too. It can't be inside a music folder."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try Core.setPersonalFolder(url.path)
-            refresh()
-            try reloadPlaylists()
-        } catch {
-            playlistError = error.localizedDescription
-        }
+        try Core.setPersonalFolder(url.path)
+        refresh()
+        // The folder is set; a playlist read that fails now shows as a
+        // playlist error, in the library.
+        do { try reloadPlaylists() } catch { playlistError = error.localizedDescription }
     }
 
     // MARK: Setup

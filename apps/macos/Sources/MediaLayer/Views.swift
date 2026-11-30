@@ -82,6 +82,8 @@ struct ContentView: View {
             ConnectView()
         } else if core.status.folder.isEmpty || model.choosingFolder {
             FolderPicker()
+        } else if (core.status.personalFolder ?? "").isEmpty {
+            PersonalFolderSetup()
         } else {
             LibraryView().modifier(MovesQuestion())
         }
@@ -121,6 +123,28 @@ struct MovesQuestion: ViewModifier {
 }
 
 // MARK: - Setup
+
+/// Asks for the Personal Folder, which keeps this Mac's playlists, play
+/// history and play counts, before the library opens (spec R23).
+struct PersonalFolderSetup: View {
+    @EnvironmentObject var model: AppModel
+    @State private var error: String?
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Choose a folder for your playlists", systemImage: "folder.badge.person.crop")
+        } description: {
+            Text("MediaLayer keeps your playlists, play history and play counts there. A folder in iCloud Drive keeps them on your other devices too. It can't be inside a music folder.")
+        } actions: {
+            Button("Choose Folder…") {
+                do { try model.choosePersonalFolder() } catch { self.error = error.localizedDescription }
+            }
+            .keyboardShortcut(.defaultAction)
+        }
+        .alert("Couldn't use that folder", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+        } message: { Text(error ?? "") }
+    }
+}
 
 struct ConnectView: View {
     @EnvironmentObject var model: AppModel
