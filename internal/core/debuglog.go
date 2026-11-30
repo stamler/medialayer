@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	rtdebug "runtime/debug"
 	"sync"
@@ -55,7 +56,7 @@ func setupLogging(dataDir string, debug bool) {
 				}
 			}
 		}
-		fs.SetLogger(slog.NewTextHandler(w, &slog.HandlerOptions{Level: &logging.level, ReplaceAttr: levelName}))
+		fs.SetLogger(quietHandler{slog.NewTextHandler(w, &slog.HandlerOptions{Level: &logging.level, ReplaceAttr: levelName})})
 	})
 	level := fs.LogLevelNotice
 	if debug {
@@ -78,6 +79,35 @@ func (c *Core) SetDebug(on bool) error {
 	setupLogging(c.dataDir, on)
 	fs.Logf(nil, "debug logging %s", map[bool]string{true: "on", false: "off"}[on])
 	return nil
+}
+
+// quietHandler logs Proton Drive's "already exists" answer as info, for
+// debug logging only. rclone's Proton backend writes each file by first
+// asking to create it, and on a file that exists that answer comes before
+// it adds a new version; it logged as two errors on every sync.
+type quietHandler struct{ slog.Handler }
+
+// protonExists is how the backend logs that answer to its request, and
+// only that: a returned error with the same code (a folder that exists, a
+// copy that failed) stays an error.
+var protonExists = regexp.MustCompile(`\b422 POST \S+/files: A file or folder with that name already exists \(Code=2500, Status=422\), Attempt \d+`)
+
+func (h quietHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Level > slog.LevelInfo && protonExists.MatchString(r.Message) {
+		r.Level = slog.LevelInfo
+		if !h.Handler.Enabled(ctx, r.Level) {
+			return nil
+		}
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
+func (h quietHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	return quietHandler{h.Handler.WithAttrs(as)}
+}
+
+func (h quietHandler) WithGroup(name string) slog.Handler {
+	return quietHandler{h.Handler.WithGroup(name)}
 }
 
 // levelName names rclone's levels as rclone does (NOTICE, not INFO+2).
