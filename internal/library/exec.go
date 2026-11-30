@@ -34,10 +34,11 @@ type Env struct {
 	// Done, if set, runs after each action that changed a file, for
 	// progress.
 	Done func(a Action)
-	// Trashed, if set, is told of each file moved to a Trash: from, the
-	// file as it was, and to, the file in the Trash. The caller keeps
-	// what it read of the file for it, so the Trash is not read again.
-	Trashed func(source string, from, to fs.Object)
+	// Moved, if set, is told of each file MediaLayer moved: to a Trash,
+	// or to a new path (rule 8's moves on a Secondary). from is the file
+	// as it was, and to the file where it is now. The caller keeps what
+	// it read of the file for it, so it is not read again there.
+	Moved func(source string, from, to fs.Object)
 }
 
 // ErrStopped wraps an error from Env.Before: Apply stopped everything.
@@ -302,17 +303,29 @@ func (x *executor) toTrash(ctx context.Context, f fs.Fs, p string) error {
 			continue
 		}
 		moved, err := operations.Move(ctx, f, nil, dst, o)
-		if err == nil && x.env.Trashed != nil {
-			if moved == nil {
-				moved, _ = f.NewObject(ctx, dst)
-			}
-			for id, sf := range x.env.Fs {
-				if sf == f && moved != nil {
-					x.env.Trashed(id, o, moved)
-				}
-			}
+		if err == nil {
+			x.moved(ctx, f, o, moved, dst)
 		}
 		return err
+	}
+}
+
+// moved tells Env.Moved of a file moved on f, from o to dst; to is
+// what the move returned, if anything.
+func (x *executor) moved(ctx context.Context, f fs.Fs, o, to fs.Object, dst string) {
+	if x.env.Moved == nil {
+		return
+	}
+	if to == nil {
+		to, _ = f.NewObject(ctx, dst)
+	}
+	if to == nil {
+		return
+	}
+	for id, sf := range x.env.Fs {
+		if sf == f {
+			x.env.Moved(id, o, to)
+		}
 	}
 }
 
@@ -331,8 +344,9 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 		from[rules.Key(a.Path)] = true
 	}
 	type pending struct {
-		tmp string
-		a   Action
+		tmp  string
+		a    Action
+		orig fs.Object // the file before its move to tmp
 	}
 	var later []pending
 	for _, a := range g {
@@ -345,15 +359,17 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 			if _, err := operations.Move(ctx, f, nil, tmp, o); err != nil {
 				return err
 			}
-			later = append(later, pending{tmp, a})
+			later = append(later, pending{tmp, a, o})
 			continue
 		}
 		if err := x.toTrash(ctx, f, a.To); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
 			return err
 		}
-		if _, err := operations.Move(ctx, f, nil, a.To, o); err != nil {
+		to, err := operations.Move(ctx, f, nil, a.To, o)
+		if err != nil {
 			return err
 		}
+		x.moved(ctx, f, o, to, a.To)
 		x.res.Done = append(x.res.Done, a)
 	}
 	for _, pm := range later {
@@ -365,9 +381,11 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 		if err := x.toTrash(ctx, f, pm.a.To); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
 			return err
 		}
-		if _, err := operations.Move(ctx, f, nil, pm.a.To, o); err != nil {
+		to, err := operations.Move(ctx, f, nil, pm.a.To, o)
+		if err != nil {
 			return err
 		}
+		x.moved(ctx, f, pm.orig, to, pm.a.To)
 		x.res.Done = append(x.res.Done, pm.a)
 	}
 	return nil

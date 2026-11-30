@@ -657,7 +657,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		return false, fmt.Errorf("%w: %s", errSyncStopped, pl.Reason)
 	}
 	env := library.Env{Fs: map[string]fs.Fs{primary.ID: f}, Prober: syncer.Prober,
-		Trashed: func(src string, from, to fs.Object) {
+		Moved: func(src string, from, to fs.Object) {
 			facts.moved(folders[src], from.Remote(), from.Size(), from.ModTime(ctx), to.Remote(), to.Size(), to.ModTime(ctx))
 		},
 		Before: func(ctx context.Context, a library.Action) error { return checkLease(ctx) },
