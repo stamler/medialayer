@@ -87,7 +87,8 @@ func TestLeftoversAreListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := in.Secondaries[0].Leftovers; !slices.Equal(got, []string{"B/b.flac.0a1b2c3d.partial", ".medialayer/tmp/abc-1"}) {
+	// The order is the listing's, which can vary.
+	if got := slices.Sorted(slices.Values(in.Secondaries[0].Leftovers)); !slices.Equal(got, []string{".medialayer/tmp/abc-1", "B/b.flac.0a1b2c3d.partial"}) {
 		t.Errorf("ssd leftovers %q", got)
 	}
 	if got := in.Primary.Leftovers; !slices.Equal(got, []string{".medialayer/tmp/abc-2"}) {
