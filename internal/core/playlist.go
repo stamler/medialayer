@@ -45,6 +45,9 @@ func (c *Core) playlistDB() (*index.DB, error) {
 
 // CreatePlaylist makes an empty playlist and returns its id.
 func (c *Core) CreatePlaylist(name string) (string, error) {
+	if c.personalOn() {
+		return c.createPersonal(name)
+	}
 	db, err := c.playlistDB()
 	if err != nil {
 		return "", err
@@ -55,6 +58,9 @@ func (c *Core) CreatePlaylist(name string) (string, error) {
 
 // RenamePlaylist renames a playlist.
 func (c *Core) RenamePlaylist(id, name string) error {
+	if c.personalOn() {
+		return c.renamePersonal(id, name)
+	}
 	db, err := c.playlistDB()
 	if err != nil {
 		return err
@@ -65,6 +71,9 @@ func (c *Core) RenamePlaylist(id, name string) error {
 
 // DeletePlaylist deletes a playlist; its files stay in the library.
 func (c *Core) DeletePlaylist(id string) error {
+	if c.personalOn() {
+		return c.deletePersonal(id)
+	}
 	db, err := c.playlistDB()
 	if err != nil {
 		return err
@@ -76,6 +85,9 @@ func (c *Core) DeletePlaylist(id string) error {
 // AddToPlaylist inserts files, by id, before the item at position before
 // (negative for the end).
 func (c *Core) AddToPlaylist(id string, fileIDs []string, before int) error {
+	if c.personalOn() {
+		return c.addPersonal(id, fileIDs, before)
+	}
 	db, err := c.playlistDB()
 	if err != nil {
 		return err
@@ -86,6 +98,9 @@ func (c *Core) AddToPlaylist(id string, fileIDs []string, before int) error {
 
 // RemoveFromPlaylist removes the items at the given positions.
 func (c *Core) RemoveFromPlaylist(id string, positions []int) error {
+	if c.personalOn() {
+		return c.removePersonal(id, positions)
+	}
 	db, err := c.playlistDB()
 	if err != nil {
 		return err
@@ -97,6 +112,9 @@ func (c *Core) RemoveFromPlaylist(id string, positions []int) error {
 // MovePlaylistItems moves the items at the given positions to just before
 // the item now at position before (negative for the end).
 func (c *Core) MovePlaylistItems(id string, positions []int, before int) error {
+	if c.personalOn() {
+		return c.movePersonal(id, positions, before)
+	}
 	db, err := c.playlistDB()
 	if err != nil {
 		return err
@@ -108,6 +126,9 @@ func (c *Core) MovePlaylistItems(id string, positions []int, before int) error {
 // RemoveMissingFromPlaylist removes the items whose file is missing from
 // the library now (the app hides them).
 func (c *Core) RemoveMissingFromPlaylist(id string) error {
+	if c.personalOn() {
+		return c.removeMissingPersonal(id)
+	}
 	db, err := c.playlistDB()
 	if err != nil {
 		return err
@@ -131,8 +152,11 @@ var (
 // folderChangeBlocked returns the reason a folder change would lose
 // playlist changes, or nil. db is the open index, or nil; primaryFull
 // says the last sync found the primary's cloud full. The caller holds
-// c.playlistMu.
+// c.playlistMu and c.mu.
 func (c *Core) folderChangeBlocked(db *index.DB, primaryFull bool) error {
+	if c.settings.PersonalFolder != "" && c.settings.PlaylistsMoved {
+		return nil // the playlists are in the Personal Folder, not the index
+	}
 	if db == nil {
 		// Carried playlists are added to the index at restore, so they
 		// wait outside it only if no index could be opened since.

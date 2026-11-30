@@ -48,6 +48,7 @@ struct SidebarView: View {
         // at the bottom.
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
+                PersonalFolderPrompt()
                 NewPlaylistButton()
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 6)
@@ -80,6 +81,31 @@ private struct NewPlaylistButton: View {
             .help("New Playlist")
             .accessibilityLabel("New Playlist")
             .disabled(!model.showsLibrary)
+    }
+}
+
+/// Asks for a Personal Folder until one is picked: the playlists move
+/// there from the index. Apart from SidebarView for the same reason as
+/// NewPlaylistButton.
+private struct PersonalFolderPrompt: View {
+    @EnvironmentObject var model: AppModel
+    @EnvironmentObject var core: StatusModel
+
+    var body: some View {
+        if model.showsLibrary, (core.status.personalFolder ?? "").isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Choose where to keep your playlists, play history and play counts.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Choose Folder…") { model.choosePersonalFolder() }
+                    .controlSize(.small)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            Divider()
+        }
     }
 }
 

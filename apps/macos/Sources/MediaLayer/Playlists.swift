@@ -90,8 +90,9 @@ extension AppModel {
         p.items.reduce(0) { $0 + (trackByID[$1] == nil ? 1 : 0) }
     }
 
-    /// Runs a playlist change in the core, then rereads the playlists and
-    /// schedules the sync that saves the change.
+    /// Runs a playlist change in the core, then rereads the playlists and,
+    /// while they are kept in the index, schedules the sync that saves the
+    /// change.
     private func change(_ action: () throws -> Void) {
         do { try action() } catch { playlistError = error.localizedDescription }
         do { try reloadPlaylists() } catch { playlistError = error.localizedDescription }
@@ -103,6 +104,8 @@ extension AppModel {
     /// running then is waited for: it may have saved the index before the
     /// change.
     func schedulePublish() {
+        // Playlists in a Personal Folder are saved there at once.
+        if playlistsInFolder { return }
         publishTask?.cancel()
         publishTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 5_000_000_000)

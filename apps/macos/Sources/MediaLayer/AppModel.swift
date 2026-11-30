@@ -321,11 +321,45 @@ final class AppModel: ObservableObject {
 
     /// Rereads the playlists, after the core changed them or the index
     /// changed. A playlist shown that no longer exists goes back to Songs.
+    /// The playlists are kept in the Personal Folder, not the index.
+    var playlistsInFolder = false
+
     func reloadPlaylists() throws {
-        let read = try db?.playlists() ?? []
+        let read: [Playlist]
+        let personal = Core.playlists()
+        playlistsInFolder = personal.on
+        if personal.on {
+            if let error = personal.error { throw CoreError(message: error) }
+            read = personal.lists.sorted {
+                let order = $0.name.localizedStandardCompare($1.name)
+                return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
+            }
+        } else {
+            read = try db?.playlists() ?? []
+        }
         if read != playlists { playlists = read }
         if let id = selectedPlaylistID, !playlists.contains(where: { $0.id == id }) {
             sidebarSelection = .songs
+        }
+    }
+
+    /// Picks the folder that keeps the playlists, play history and play
+    /// counts. The first time, the index's playlists move there.
+    func choosePersonalFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Use This Folder"
+        panel.message = "Where should MediaLayer keep your playlists, play history and play counts? A folder in iCloud Drive keeps them on your other devices too. It can't be inside a music folder."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try Core.setPersonalFolder(url.path)
+            refresh()
+            try reloadPlaylists()
+        } catch {
+            playlistError = error.localizedDescription
         }
     }
 

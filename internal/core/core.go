@@ -23,6 +23,8 @@ import (
 	"github.com/rclone/rclone/fs"
 
 	"github.com/stamler/medialayer/internal/index"
+	"github.com/stamler/medialayer/internal/library"
+	"github.com/stamler/medialayer/internal/personal"
 )
 
 // remoteName is the rclone remote the core creates for Google Drive, in
@@ -37,6 +39,13 @@ type Core struct {
 	// playlistMu serialises playlist changes with restore; take it
 	// before mu.
 	playlistMu sync.Mutex
+	// pers is the Personal Database, once opened (personal.go); under
+	// playlistMu.
+	pers *personal.Installation
+	// persCat is the index as a Catalog for the playlists, and the
+	// state of the index it was made from (playlistCatalog).
+	persCat    *library.Catalog
+	persCatKey string
 	settings   settings
 	fsys       fs.Fs            // the library folder, nil until one is picked
 	jobFs      map[string]fs.Fs // folders the running job opened, by fsKey
@@ -142,6 +151,12 @@ type settings struct {
 	// last let more than a day's imports go on (rule 18's pause).
 	ImportsRecent map[string][]recentChange `json:"imports_recent,omitempty"`
 	ImportsYes    map[string]time.Time      `json:"imports_yes,omitempty"`
+	// PersonalFolder keeps this Installation's playlists (personal.go),
+	// in the file named by InstallationID. PlaylistsMoved is set once the
+	// index's playlists were moved there.
+	PersonalFolder string `json:"personal_folder,omitempty"`
+	InstallationID string `json:"installation_id,omitempty"`
+	PlaylistsMoved bool   `json:"playlists_moved,omitempty"`
 }
 
 // New opens the core with its files in dataDir and its sign-ins

@@ -486,6 +486,47 @@ func MLEmptyTrash(idsJSON *C.char) *C.char {
 	return errStr(c.EmptyTrash(ids))
 }
 
+// MLPlaylists returns the playlists of the Personal Folder as JSON:
+// {"on": true, "playlists": [{"id", "name", "items": [file ids]}]}, or
+// {"on": false} while the playlists are still in the index, which the app
+// reads itself, or {"on": true, "error": "..."}.
+//
+//export MLPlaylists
+func MLPlaylists() *C.char {
+	type reply struct {
+		On        bool                    `json:"on"`
+		Playlists []core.PersonalPlaylist `json:"playlists"`
+		Error     string                  `json:"error,omitempty"`
+	}
+	c, err := get()
+	if err != nil {
+		return jsonStr(reply{Error: err.Error()})
+	}
+	if !c.PersonalOn() {
+		return jsonStr(reply{})
+	}
+	lists, err := c.PersonalPlaylists()
+	if err != nil {
+		return jsonStr(reply{On: true, Error: err.Error()})
+	}
+	if lists == nil {
+		lists = []core.PersonalPlaylist{}
+	}
+	return jsonStr(reply{On: true, Playlists: lists})
+}
+
+// MLSetPersonalFolder picks the folder that keeps the playlists, and
+// moves them there.
+//
+//export MLSetPersonalFolder
+func MLSetPersonalFolder(dir *C.char) *C.char {
+	c, err := get()
+	if err != nil {
+		return errStr(err)
+	}
+	return errStr(c.SetPersonalFolder(C.GoString(dir)))
+}
+
 // MLFree frees a string returned by any ML function.
 //
 //export MLFree

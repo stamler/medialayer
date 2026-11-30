@@ -67,6 +67,8 @@ type Status struct {
 	// SMBServers are the SMB servers and users connected.
 	SMBServers []SMBServer `json:"smb_servers"`
 	Notice     string      `json:"notice,omitempty"`
+	// PersonalFolder keeps the playlists; "" until the user picks one.
+	PersonalFolder string `json:"personal_folder,omitempty"`
 	// AudioHashes is the background pass that hashes every track's audio,
 	// once it has counted them.
 	AudioHashes *AudioHashStatus `json:"audio_hashes,omitempty"`
@@ -82,14 +84,15 @@ type Status struct {
 func (c *Core) Status() Status {
 	c.mu.Lock()
 	s := Status{
-		Connected:  c.connectedLocked(),
-		Folder:     c.settings.Folder,
-		DBEpoch:    c.dbEpoch,
-		ArtDir:     c.artDir(),
-		StreamBase: c.stream.base(),
-		Job:        c.job,
-		Debug:      !c.settings.DebugOff,
-		LogPath:    logging.path,
+		Connected:      c.connectedLocked(),
+		Folder:         c.settings.Folder,
+		DBEpoch:        c.dbEpoch,
+		PersonalFolder: c.settings.PersonalFolder,
+		ArtDir:         c.artDir(),
+		StreamBase:     c.stream.base(),
+		Job:            c.job,
+		Debug:          !c.settings.DebugOff,
+		LogPath:        logging.path,
 	}
 	s.Job.Failures = append([]string(nil), c.job.Failures...)
 	s.Sources = c.sourcesLocked()

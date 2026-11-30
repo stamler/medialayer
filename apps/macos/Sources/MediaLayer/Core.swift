@@ -62,6 +62,9 @@ struct CoreStatus: Decodable, Equatable {
     }
     var protonAccounts: [ProtonAccount]? = []
     var notice: String?
+    /// The folder that keeps this device's playlists (its Personal
+    /// Folder); empty until one is picked.
+    var personalFolder: String?
     var error: String?
     /// The background audio-hash pass's progress.
     var audioHashes: AudioHashes?
@@ -318,10 +321,30 @@ enum Core {
 
     // MARK: Playlists
     //
-    // The core writes playlists into the index and marks it changed, so the
-    // next sync publishes them. Positions count from 0 over all of a
-    // playlist's items, including ones whose file is missing; `before` is
-    // the position to insert or move in front of, -1 for the end.
+    // Once a Personal Folder is picked, the core keeps playlists in this
+    // device's file there, joined with other devices' files in the same
+    // folder. Before that it writes them into the index and marks it
+    // changed, so the next sync publishes them. Positions count from 0 over
+    // all of a playlist's items, including ones whose file is missing;
+    // `before` is the position to insert or move in front of, -1 for the end.
+
+    /// The playlists from the Personal Folder. `on` is false while no
+    /// folder is picked: the index's playlists are the ones to show then.
+    static func playlists() -> (on: Bool, lists: [Playlist], error: String?) {
+        struct Item: Decodable { var id: String; var name: String; var items: [String]? }
+        struct Reply: Decodable { var on: Bool?; var playlists: [Item]?; var error: String? }
+        guard let json = take(MLPlaylists()), let data = json.data(using: .utf8),
+              let reply = try? JSONDecoder().decode(Reply.self, from: data)
+        else { return (false, [], "The core's playlists couldn't be read.") }
+        let lists = (reply.playlists ?? []).map { Playlist(id: $0.id, name: $0.name, items: $0.items ?? []) }
+        return (reply.on ?? false, lists, reply.error)
+    }
+
+    /// Picks the folder that keeps the playlists, and moves the index's
+    /// playlists there the first time.
+    static func setPersonalFolder(_ path: String) throws {
+        try check(path.withCString { MLSetPersonalFolder(UnsafeMutablePointer(mutating: $0)) })
+    }
 
     private static func json<T: Encodable>(_ value: T) -> String {
         (try? JSONEncoder().encode(value)).map { String(decoding: $0, as: UTF8.self) } ?? "[]"
