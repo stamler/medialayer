@@ -19,6 +19,7 @@ import (
 	"time"
 
 	_ "github.com/rclone/rclone/backend/drive" // Google Drive
+	_ "github.com/rclone/rclone/backend/local" // local folders, and the Prober's temporary copies
 	"github.com/rclone/rclone/fs"
 
 	"github.com/stamler/medialayer/internal/index"
