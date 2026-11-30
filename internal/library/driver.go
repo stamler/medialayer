@@ -149,8 +149,10 @@ type Syncer struct {
 	ProbeBudget time.Duration
 	// OutOfTime is set when a plan left files unread for ProbeBudget.
 	OutOfTime bool
+	planStart time.Time // when Plan began, for Decide's budget
 	// Reading, if set, is told before each file is read for its facts:
 	// how many of this round's files were read, and how many there are.
+	// Once a listing's Trash files are read, it is told done == total.
 	Reading func(done, total int, path string)
 	// Probed, if set, is told each file read, so the caller can keep its
 	// facts (an Inventory of its own) for later Syncs.
@@ -171,6 +173,9 @@ func (s *Syncer) Plan(ctx context.Context) (*Plan, Input, error) {
 	if s.Settle == nil {
 		s.Settle = &Settle{}
 	}
+	// One ProbeBudget for the Trash reads of the listings and the
+	// plan's reads (Decide).
+	s.OutOfTime, s.planStart = false, time.Now()
 	in := Input{Writer: s.Writer, Device: s.Device, Now: now(), Catalog: s.Catalog,
 		OutsideChanges: s.OutsideChanges, AcceptChanges: s.AcceptChanges, RestoreOld: s.RestoreOld,
 		ContinueFewer: s.ContinueFewer}
@@ -188,9 +193,12 @@ func (s *Syncer) Plan(ctx context.Context) (*Plan, Input, error) {
 // plan needs facts of. A caller that changes the user's answers in in
 // (AcceptChanges, ContinueFewer) decides again without listing again.
 func (s *Syncer) Decide(ctx context.Context, in Input) (*Plan, Input, error) {
-	s.OutOfTime = false
+	start := s.planStart
+	s.planStart = time.Time{}
+	if start.IsZero() { // not from Plan: a fresh budget; OutOfTime stays Plan's
+		start = time.Now()
+	}
 	var pl *Plan
-	start := time.Now()
 	for round := 0; ; round++ {
 		pl = MakePlan(in)
 		need := pl.Of(OpNeedFacts)
@@ -245,55 +253,41 @@ func (s *Syncer) config(id string) *SourceConfig {
 // returns how many it read; it stops starting reads once ProbeBudget is
 // spent.
 func (s *Syncer) readAll(ctx context.Context, in *Input, need []Action, start time.Time) (int, error) {
-	n := max(fs.GetConfig(ctx).Transfers, 1)
 	var (
 		mu      sync.Mutex // in, read, started and the callbacks
 		read    int
 		started int
-		wg      sync.WaitGroup
 	)
-	next := func() (Action, bool) {
+	s.parallel(ctx, len(need), func() (int, bool) {
 		mu.Lock()
 		defer mu.Unlock()
 		if started == len(need) || ctx.Err() != nil {
-			return Action{}, false
+			return 0, false
 		}
 		if s.ProbeBudget > 0 && time.Since(start) > s.ProbeBudget {
 			s.OutOfTime = true
-			return Action{}, false
+			return 0, false
 		}
-		a := need[started]
 		if s.Reading != nil {
-			s.Reading(started, len(need), a.Path)
+			s.Reading(started, len(need), need[started].Path)
 		}
 		started++
-		return a, true
-	}
-	for range min(n, len(need)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				a, ok := next()
-				if !ok {
-					return
-				}
-				got, ok := s.probe(ctx, a.Source, a.Path)
-				if !ok {
-					continue
-				}
-				mu.Lock()
-				if s.Probed != nil {
-					s.Probed(a.Source, got)
-				}
-				if s.fill(in, a.Source, a.Path, got) {
-					read++
-				}
-				mu.Unlock()
-			}
-		}()
-	}
-	wg.Wait()
+		return started - 1, true
+	}, func(i int) {
+		a := need[i]
+		got, ok := s.probe(ctx, a.Source, a.Path)
+		if !ok {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if s.Probed != nil {
+			s.Probed(a.Source, got)
+		}
+		if s.fill(in, a.Source, a.Path, got) {
+			read++
+		}
+	})
 	return read, ctx.Err()
 }
 
@@ -428,8 +422,9 @@ func (s *Syncer) list(ctx context.Context, sc SourceConfig, primary bool, now ti
 	for i := range src.Trash {
 		src.Trash[i].Settled = true
 	}
-	// Trash files are read when the hash is not listed or known: they are
-	// few.
+	// Trash files are read when the hash is not listed or known, as many
+	// at once as the files of a plan (readAll).
+	var unread []int
 	for i := range src.Trash {
 		tf := &src.Trash[i]
 		if tf.Hashes.SHA256 == "" && sc.Inventory != nil {
@@ -438,25 +433,68 @@ func (s *Syncer) list(ctx context.Context, sc SourceConfig, primary bool, now ti
 				tf.Format, tf.AudioHash, tf.Decodes, tf.Tags = inv.Format, inv.AudioHash, inv.Decodes, inv.Tags
 			}
 		}
-		if tf.Hashes.SHA256 != "" || s.Prober == nil {
-			continue
+		if tf.Hashes.SHA256 == "" && s.Prober != nil {
+			unread = append(unread, i)
 		}
-		o, err := sc.Fs.NewObject(ctx, tf.Path)
-		if err != nil {
-			continue
+	}
+	var mu sync.Mutex // the Trash entries and the callbacks
+	started := 0
+	s.parallel(ctx, len(unread), func() (int, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		if started == len(unread) || ctx.Err() != nil {
+			return 0, false
 		}
-		got, err := s.Prober.Probe(ctx, o)
-		if err != nil {
-			continue
+		if s.ProbeBudget > 0 && time.Since(s.planStart) > s.ProbeBudget/2 {
+			// Half the budget at most, so Library files are read too;
+			// the rest wait for the next Sync, unknown.
+			s.OutOfTime = true
+			return 0, false
 		}
+		i := unread[started]
+		if s.Reading != nil {
+			s.Reading(started, len(unread), src.Trash[i].Path)
+		}
+		started++
+		return i, true
+	}, func(i int) {
+		got, ok := s.probe(ctx, sc.ID, src.Trash[i].Path)
+		if !ok {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		tf := &src.Trash[i]
 		tf.Hashes = tf.Hashes.Merge(got.Hashes)
 		tf.Format, tf.AudioHash, tf.Decodes, tf.Fresh = got.Format, got.AudioHash, got.Decodes, true
 		if s.Probed != nil {
-			got.Path, got.Size, got.ModTime = tf.Path, o.Size(), o.ModTime(ctx)
 			s.Probed(sc.ID, got)
 		}
+	})
+	if len(unread) > 0 && s.Reading != nil {
+		s.Reading(len(unread), len(unread), "") // done: back to listing
 	}
 	return src
+}
+
+// parallel runs do on what next hands out, as many at once as rclone's
+// --transfers (4 by default), until next has no more.
+func (s *Syncer) parallel(ctx context.Context, n int, next func() (int, bool), do func(int)) {
+	var wg sync.WaitGroup
+	for range min(max(fs.GetConfig(ctx).Transfers, 1), n) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i, ok := next()
+				if !ok {
+					return
+				}
+				do(i)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // readLibraryID reads the library id from repo.json.

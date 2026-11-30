@@ -34,6 +34,10 @@ type Env struct {
 	// Done, if set, runs after each action that changed a file, for
 	// progress.
 	Done func(a Action)
+	// Trashed, if set, is told of each file moved to a Trash: from, the
+	// file as it was, and to, the file in the Trash. The caller keeps
+	// what it read of the file for it, so the Trash is not read again.
+	Trashed func(source string, from, to fs.Object)
 }
 
 // ErrStopped wraps an error from Env.Before: Apply stopped everything.
@@ -297,7 +301,17 @@ func (x *executor) toTrash(ctx context.Context, f fs.Fs, p string) error {
 		if _, err := f.NewObject(ctx, dst); err == nil {
 			continue
 		}
-		_, err = operations.Move(ctx, f, nil, dst, o)
+		moved, err := operations.Move(ctx, f, nil, dst, o)
+		if err == nil && x.env.Trashed != nil {
+			if moved == nil {
+				moved, _ = f.NewObject(ctx, dst)
+			}
+			for id, sf := range x.env.Fs {
+				if sf == f && moved != nil {
+					x.env.Trashed(id, o, moved)
+				}
+			}
+		}
 		return err
 	}
 }
