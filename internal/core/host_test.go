@@ -23,7 +23,7 @@ import (
 func writeHostLibrary(t *testing.T, cover []byte) string {
 	t.Helper()
 	lib := writeLibrary(t, cover)
-	write(t, filepath.Join(lib, "C/Real/01.flac"), encodedFLAC(t, "Real", 1, 4096))
+	write(t, filepath.Join(lib, "audio/music/C/Real/01.flac"), encodedFLAC(t, "Real", 1, 4096))
 	// A device made it when the folder was picked; the helper never does.
 	if err := os.Mkdir(filepath.Join(lib, repoDir), 0o755); err != nil {
 		t.Fatal(err)
@@ -126,7 +126,7 @@ func TestHostHelperWritesInventory(t *testing.T) {
 		if r.SHA256 == "" || r.SHA1 == "" || r.MD5 == "" {
 			t.Errorf("row %s has no content hashes", r.Path)
 		}
-		if r.Path == "notes.txt" {
+		if r.Path == "audio/music/notes.txt" {
 			if r.Info != nil || r.Change == "" {
 				t.Errorf("row %+v", r)
 			}
@@ -134,7 +134,7 @@ func TestHostHelperWritesInventory(t *testing.T) {
 		}
 		// writeLibrary's tracks have no real audio: their hashes fail.
 		hashed := r.AudioSHA256 != "" && r.HashError == ""
-		if r.Info == nil || r.Change == "" || r.Error != "" || hashed != (r.Path == "C/Real/01.flac") {
+		if r.Info == nil || r.Change == "" || r.Error != "" || hashed != (r.Path == "audio/music/C/Real/01.flac") {
 			t.Errorf("row %+v", r)
 		}
 	}
@@ -159,14 +159,14 @@ func TestHostHelperWritesInventory(t *testing.T) {
 
 	// A file retagged: the next scan reads it again and keeps the others'
 	// rows, hashes and all.
-	p := filepath.Join(lib, "B/Other/01.flac")
+	p := filepath.Join(lib, "audio/music/B/Other/01.flac")
 	if err := os.WriteFile(p, testFLAC([]string{"TITLE=Three again", "ARTIST=B"}, nil, 50_000), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	runHostOnce(t, lib)
 	inv2 := readHostInventory(t, lib)
 	for i, r := range inv2.Files {
-		if r.Path == "B/Other/01.flac" {
+		if r.Path == "audio/music/B/Other/01.flac" {
 			if got := r.Info.mediaInfo().Tags[0].Value; got != "Three again" || r.HashError == "" {
 				t.Errorf("retagged row: %q, %+v", got, r)
 			}
@@ -185,12 +185,12 @@ func TestIndexTakesTagsAndArtFromHelper(t *testing.T) {
 	lib := writeHostLibrary(t, cover)
 	runHostOnce(t, lib)
 	// A title only the inventory has shows its rows were used.
-	editHostInventory(t, lib, func(inv *hostInventory) { retitle(inv, "A/Album/01.flac", "From the helper") })
+	editHostInventory(t, lib, func(inv *hostInventory) { retitle(inv, "audio/music/A/Album/01.flac", "From the helper") })
 	c := newTestCore(t, lib)
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := indexedTitle(t, c, "A/Album/01.flac"); got != "From the helper" {
+	if got := indexedTitle(t, c, "audio/music/A/Album/01.flac"); got != "From the helper" {
 		t.Errorf("title = %q, want the helper's", got)
 	}
 	var arts, links int
@@ -212,7 +212,7 @@ func TestIndexIgnoresHelperRowsThatDontFit(t *testing.T) {
 		"another time": func(t *testing.T, lib string, inv *hostInventory) {
 			// The file changed since the helper's row: the helper is behind.
 			later := time.Now().Add(time.Hour)
-			if err := os.Chtimes(filepath.Join(lib, "A/Album/01.flac"), later, later); err != nil {
+			if err := os.Chtimes(filepath.Join(lib, "audio/music/A/Album/01.flac"), later, later); err != nil {
 				t.Fatal(err)
 			}
 		},
@@ -229,14 +229,14 @@ func TestIndexIgnoresHelperRowsThatDontFit(t *testing.T) {
 			lib := writeHostLibrary(t, cover)
 			runHostOnce(t, lib)
 			editHostInventory(t, lib, func(inv *hostInventory) {
-				retitle(inv, "A/Album/01.flac", "From the helper")
+				retitle(inv, "audio/music/A/Album/01.flac", "From the helper")
 				edit(t, lib, inv)
 			})
 			c := newTestCore(t, lib)
 			if err := c.sync(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if got := indexedTitle(t, c, "A/Album/01.flac"); got != "One" {
+			if got := indexedTitle(t, c, "audio/music/A/Album/01.flac"); got != "One" {
 				t.Errorf("title = %q, want the file's own", got)
 			}
 			if st := c.Status(); st.Tracks != 4 || st.Job.Failed != 0 {
@@ -249,13 +249,13 @@ func TestIndexIgnoresHelperRowsThatDontFit(t *testing.T) {
 func TestHashPassTakesHelperHashesIntoIndexOnly(t *testing.T) {
 	ctx := context.Background()
 	lib := writeHostLibrary(t, nil)
-	write(t, filepath.Join(lib, "C/Real/02.flac"), encodedFLAC(t, "Real two", 2, 4096))
+	write(t, filepath.Join(lib, "audio/music/C/Real/02.flac"), encodedFLAC(t, "Real two", 2, 4096))
 	runHostOnce(t, lib)
 	fake := bytes.Repeat([]byte{0xab}, 32)
 	var right string
 	editHostInventory(t, lib, func(inv *hostInventory) {
 		for i := range inv.Files {
-			if inv.Files[i].Path == "C/Real/02.flac" {
+			if inv.Files[i].Path == "audio/music/C/Real/02.flac" {
 				right = inv.Files[i].AudioSHA256
 				inv.Files[i].AudioSHA256 = hex.EncodeToString(fake)
 			}
@@ -271,7 +271,7 @@ func TestHashPassTakesHelperHashesIntoIndexOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got []byte
-	if err := dbQueryRow(db, `SELECT audio_sha256 FROM file WHERE path = 'C/Real/02.flac'`, &got); err != nil {
+	if err := dbQueryRow(db, `SELECT audio_sha256 FROM file WHERE path = 'audio/music/C/Real/02.flac'`, &got); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(got, fake) {
@@ -280,8 +280,8 @@ func TestHashPassTakesHelperHashesIntoIndexOnly(t *testing.T) {
 	// The other files' hashes are the helper's too, and right: the same
 	// as this device makes.
 	var other []byte
-	_ = dbQueryRow(db, `SELECT audio_sha256 FROM file WHERE path = 'C/Real/01.flac'`, &other)
-	o, _ := c.fsys.NewObject(ctx, "C/Real/01.flac")
+	_ = dbQueryRow(db, `SELECT audio_sha256 FROM file WHERE path = 'audio/music/C/Real/01.flac'`, &other)
+	o, _ := c.fsys.NewObject(ctx, "audio/music/C/Real/01.flac")
 	own, err := hashAudio(ctx, o)
 	if err != nil || !bytes.Equal(other, own) {
 		t.Errorf("helper's hash %x, this device's %x (%v)", other, own, err)

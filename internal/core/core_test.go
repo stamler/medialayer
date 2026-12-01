@@ -100,10 +100,10 @@ func writeLibrary(t *testing.T, cover []byte) string {
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string][]byte{
-		"A/Album/01.flac": testFLAC([]string{"TITLE=One", "ARTIST=A", "ALBUM=Album", "GENRE=Rock"}, cover, 100_000),
-		"A/Album/02.flac": testFLAC([]string{"TITLE=Two", "ARTIST=A", "ALBUM=Album", "GENRE=Rock"}, cover, 100_000),
-		"B/Other/01.flac": testFLAC([]string{"TITLE=Three", "ARTIST=B", "ALBUM=Other"}, nil, 50_000),
-		"notes.txt":       []byte("not media"),
+		"audio/music/A/Album/01.flac": testFLAC([]string{"TITLE=One", "ARTIST=A", "ALBUM=Album", "GENRE=Rock"}, cover, 100_000),
+		"audio/music/A/Album/02.flac": testFLAC([]string{"TITLE=Two", "ARTIST=A", "ALBUM=Album", "GENRE=Rock"}, cover, 100_000),
+		"audio/music/B/Other/01.flac": testFLAC([]string{"TITLE=Three", "ARTIST=B", "ALBUM=Other"}, nil, 50_000),
+		"audio/music/notes.txt":       []byte("not media"),
 	}
 	for p, b := range files {
 		full := filepath.Join(dir, p)
@@ -187,10 +187,10 @@ func TestSyncNoticesChangesAndRemovals(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(lib, "B/Other/01.flac")); err != nil {
+	if err := os.Remove(filepath.Join(lib, "audio/music/B/Other/01.flac")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(lib, "A/Album/02.flac"),
+	if err := os.WriteFile(filepath.Join(lib, "audio/music/A/Album/02.flac"),
 		testFLAC([]string{"TITLE=Two (remaster)", "ARTIST=A"}, nil, 120_000), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestSyncNoticesChangesAndRemovals(t *testing.T) {
 	}
 	var title string
 	if err := dbQueryRow(c.currentDB(), `SELECT t.value FROM tag t JOIN file f ON f.id = t.file_id
-		WHERE f.path = 'A/Album/02.flac' AND t.key = 'TITLE'`, &title); err != nil {
+		WHERE f.path = 'audio/music/A/Album/02.flac' AND t.key = 'TITLE'`, &title); err != nil {
 		t.Fatal(err)
 	}
 	if title != "Two (remaster)" {
@@ -221,10 +221,10 @@ func TestStreamServesRanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	var id string
-	if err := dbQueryRow(c.currentDB(), `SELECT id FROM file WHERE path = 'A/Album/01.flac'`, &id); err != nil {
+	if err := dbQueryRow(c.currentDB(), `SELECT id FROM file WHERE path = 'audio/music/A/Album/01.flac'`, &id); err != nil {
 		t.Fatal(err)
 	}
-	want, _ := os.ReadFile(filepath.Join(lib, "A/Album/01.flac"))
+	want, _ := os.ReadFile(filepath.Join(lib, "audio/music/A/Album/01.flac"))
 	url := c.Status().StreamBase + id + ".flac"
 
 	get := func(rng string) (*http.Response, []byte) {
@@ -355,26 +355,26 @@ func TestTwoFirstDevicesShareFileIDs(t *testing.T) {
 	lib := writeLibrary(t, nil)
 	a, b := newTestCore(t, lib), newTestCore(t, lib)
 	// B indexes a version of 01.flac with a cover, making an art pack ...
-	orig, err := os.ReadFile(filepath.Join(lib, "A/Album/01.flac"))
+	orig, err := os.ReadFile(filepath.Join(lib, "audio/music/A/Album/01.flac"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	withCover := testFLAC([]string{"TITLE=One"}, bytes.Repeat([]byte("art"), 100), 100_000)
-	if err := os.WriteFile(filepath.Join(lib, "A/Album/01.flac"), withCover, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(lib, "audio/music/A/Album/01.flac"), withCover, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.index(ctx, b.fsys); err != nil {
 		t.Fatal(err)
 	}
 	// ... but the file changes back and A publishes first.
-	if err := os.WriteFile(filepath.Join(lib, "A/Album/01.flac"), orig, 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(lib, "audio/music/A/Album/01.flac"), orig, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if err := a.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	// A change after A's publish makes B publish too.
-	if err := os.WriteFile(filepath.Join(lib, "B/Other/01.flac"),
+	if err := os.WriteFile(filepath.Join(lib, "audio/music/B/Other/01.flac"),
 		testFLAC([]string{"TITLE=Three (live)"}, nil, 50_000), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -450,12 +450,12 @@ func TestFolderCoverForTracksWithoutEmbeddedArt(t *testing.T) {
 	lib := writeLibrary(t, embedded) // A/Album has embedded art, B/Other none
 	cover := testPNG(t, 3)
 	for name, data := range map[string][]byte{
-		"B/Other/00-b-other-cd-flac-2006.jpg":   cover,
-		"B/Other/._00-b-other-cd-flac-2006.jpg": []byte("AppleDouble"),
-		"B/Other/back.jpg":                      testPNG(t, 4),
-		"A/Album/folder.jpg":                    testPNG(t, 5),
-		"C/Box/cover.png":                       testPNG(t, 6),
-		"C/Box/CD2/01.flac":                     testFLAC([]string{"TITLE=Disc two"}, nil, 1000),
+		"audio/music/B/Other/00-b-other-cd-flac-2006.jpg":   cover,
+		"audio/music/B/Other/._00-b-other-cd-flac-2006.jpg": []byte("AppleDouble"),
+		"audio/music/B/Other/back.jpg":                      testPNG(t, 4),
+		"audio/music/A/Album/folder.jpg":                    testPNG(t, 5),
+		"audio/music/C/Box/cover.png":                       testPNG(t, 6),
+		"audio/music/C/Box/CD2/01.flac":                     testFLAC([]string{"TITLE=Disc two"}, nil, 1000),
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(lib, name)), 0o755); err != nil {
 			t.Fatal(err)
@@ -477,11 +477,11 @@ func TestFolderCoverForTracksWithoutEmbeddedArt(t *testing.T) {
 		t.Errorf("%d files have no art", n)
 	}
 	var sha []byte
-	if err := dbQueryRow(db, `SELECT a.art_sha256 FROM file_art a JOIN file f ON f.id = a.file_id WHERE f.path = 'B/Other/01.flac'`, &sha); err != nil {
+	if err := dbQueryRow(db, `SELECT a.art_sha256 FROM file_art a JOIN file f ON f.id = a.file_id WHERE f.path = 'audio/music/B/Other/01.flac'`, &sha); err != nil {
 		t.Fatal(err)
 	}
 	if want := sha256.Sum256(cover); !bytes.Equal(sha, want[:]) {
-		t.Error("B/Other got the wrong image")
+		t.Error("audio/music/B/Other got the wrong image")
 	}
 	var arts int
 	if err := dbQueryRow(db, `SELECT count(*) FROM art`, &arts); err != nil {
@@ -510,8 +510,8 @@ func TestFolderCoverFallsBackAfterBadImage(t *testing.T) {
 	lib := writeLibrary(t, bytes.Repeat([]byte("embedded"), 100))
 	front := testPNG(t, 7)
 	for name, data := range map[string][]byte{
-		"B/Other/cover.jpg": []byte("RIFF....WEBP not a jpeg"),
-		"B/Other/front.jpg": front,
+		"audio/music/B/Other/cover.jpg": []byte("RIFF....WEBP not a jpeg"),
+		"audio/music/B/Other/front.jpg": front,
 	} {
 		if err := os.WriteFile(filepath.Join(lib, name), data, 0o644); err != nil {
 			t.Fatal(err)
@@ -528,11 +528,11 @@ func TestFolderCoverFallsBackAfterBadImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	var sha []byte
-	if err := dbQueryRow(c.currentDB(), `SELECT a.art_sha256 FROM file_art a JOIN file f ON f.id = a.file_id WHERE f.path = 'B/Other/01.flac'`, &sha); err != nil {
+	if err := dbQueryRow(c.currentDB(), `SELECT a.art_sha256 FROM file_art a JOIN file f ON f.id = a.file_id WHERE f.path = 'audio/music/B/Other/01.flac'`, &sha); err != nil {
 		t.Fatal(err)
 	}
 	if want := sha256.Sum256(front); !bytes.Equal(sha, want[:]) {
-		t.Error("B/Other did not fall back to front.jpg")
+		t.Error("audio/music/B/Other did not fall back to front.jpg")
 	}
 }
 
@@ -630,11 +630,11 @@ func TestStreamServesDecodedFLAC(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		write(t, filepath.Join(lib, "D", name), b)
+		write(t, filepath.Join(lib, "audio/music/D", name), b)
 		if name == "flac32.flac" || name == "flac16.oga" { // and a copy with a damaged frame
 			b = bytes.Clone(b)
 			b[len(b)/2] ^= 0x40
-			write(t, filepath.Join(lib, "D", "damaged"+filepath.Ext(name)), b)
+			write(t, filepath.Join(lib, "audio/music/D", "damaged"+filepath.Ext(name)), b)
 		}
 	}
 	c := newTestCore(t, lib)
@@ -645,7 +645,7 @@ func TestStreamServesDecodedFLAC(t *testing.T) {
 	for _, name := range []string{"flac32.flac", "flac16.oga", "flac24-51.ogg", "damaged.flac", "damaged.oga"} {
 		t.Run(name, func(t *testing.T) {
 			var id string
-			if err := c.currentDB().SQL().QueryRow(`SELECT id FROM file WHERE path = ?`, "D/"+name).Scan(&id); err != nil {
+			if err := c.currentDB().SQL().QueryRow(`SELECT id FROM file WHERE path = ?`, "audio/music/D/"+name).Scan(&id); err != nil {
 				t.Fatal(err)
 			}
 			url := c.Status().StreamBase + id + ".wav"

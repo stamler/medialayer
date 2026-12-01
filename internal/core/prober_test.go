@@ -27,7 +27,7 @@ func TestProberReadsACloudFile(t *testing.T) {
 		t.Fatal("the memory backend says it is local")
 	}
 	b := encodedFLAC(t, "Cloud", 1, 4096)
-	o, err := f.Put(ctx, bytes.NewReader(b), object.NewStaticObjectInfo("A/01.flac", time.Now(), int64(len(b)), true, nil, f))
+	o, err := f.Put(ctx, bytes.NewReader(b), object.NewStaticObjectInfo("audio/music/A/01.flac", time.Now(), int64(len(b)), true, nil, f))
 	if err != nil {
 		t.Fatal(err)
 	}

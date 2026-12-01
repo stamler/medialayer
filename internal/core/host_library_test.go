@@ -30,7 +30,7 @@ func TestHostHelperDropsHashesOnChangeTime(t *testing.T) {
 	}
 	h := &hostScanner{opt: HostOptions{Folder: lib}, folder: lib, root: root, f: f, logf: t.Logf}
 	h.load()
-	p := filepath.Join(lib, "C/Real/01.flac")
+	p := filepath.Join(lib, "audio/music/C/Real/01.flac")
 	st, _ := os.Stat(p)
 	time.Sleep(10 * time.Millisecond)
 	if err := os.Chmod(p, 0o600); err != nil { // the change time moves
@@ -42,11 +42,11 @@ func TestHostHelperDropsHashesOnChangeTime(t *testing.T) {
 	}
 	for _, r := range h.inv.Files {
 		switch r.Path {
-		case "C/Real/01.flac":
+		case "audio/music/C/Real/01.flac":
 			if r.SHA256 != "" || r.AudioSHA256 != "" {
 				t.Errorf("hashes kept after a change-time move: %+v", r)
 			}
-		case "notes.txt":
+		case "audio/music/notes.txt":
 			if r.SHA256 == "" {
 				t.Errorf("an unchanged file lost its hash: %+v", r)
 			}
@@ -56,7 +56,7 @@ func TestHostHelperDropsHashesOnChangeTime(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range h.inv.Files {
-		if r.Path == "C/Real/01.flac" && (r.SHA256 == "" || r.AudioSHA256 == "") {
+		if r.Path == "audio/music/C/Real/01.flac" && (r.SHA256 == "" || r.AudioSHA256 == "") {
 			t.Errorf("not hashed again: %+v", r)
 		}
 	}
@@ -82,7 +82,7 @@ func TestHostHelperAnswersFreshScan(t *testing.T) {
 	if facts == nil {
 		t.Fatal("no inventory")
 	}
-	o, err := f.NewObject(ctx, "C/Real/01.flac")
+	o, err := f.NewObject(ctx, "audio/music/C/Real/01.flac")
 	if err != nil {
 		t.Fatal(err)
 	}

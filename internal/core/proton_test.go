@@ -179,7 +179,7 @@ func TestIndexKeepsFilesOnCoarseTimes(t *testing.T) {
 	ctx := context.Background()
 	lib := writeLibrary(t, nil)
 	base := time.Date(2026, 1, 2, 3, 4, 5, 678_000_000, time.UTC)
-	for _, p := range []string{"A/Album/01.flac", "A/Album/02.flac", "B/Other/01.flac"} {
+	for _, p := range []string{"audio/music/A/Album/01.flac", "audio/music/A/Album/02.flac", "audio/music/B/Other/01.flac"} {
 		if err := os.Chtimes(filepath.Join(lib, p), base, base); err != nil {
 			t.Fatal(err)
 		}
@@ -200,10 +200,10 @@ func TestIndexKeepsFilesOnCoarseTimes(t *testing.T) {
 		}
 	}
 	// Unreadable now: indexing it again would fail.
-	if err := os.WriteFile(filepath.Join(lib, "B/Other/01.flac"), make([]byte, fileSize(filepath.Join(lib, "B/Other/01.flac"))), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(lib, "audio/music/B/Other/01.flac"), make([]byte, fileSize(filepath.Join(lib, "audio/music/B/Other/01.flac"))), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(filepath.Join(lib, "B/Other/01.flac"), whole, whole); err != nil {
+	if err := os.Chtimes(filepath.Join(lib, "audio/music/B/Other/01.flac"), whole, whole); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.index(ctx, coarseFs{f}); err != nil {
@@ -225,7 +225,7 @@ func TestIndexKeepsFilesOnCoarseTimes(t *testing.T) {
 	if !sameTime(f, whole.UnixMilli(), base.UnixMilli()) {
 		t.Error("a whole-second row doesn't match a finer time within its second")
 	}
-	ok, err := c.currentDB().SetAudioSHA("A/Album/01.flac", known["A/Album/01.flac"].Size, whole.UnixMilli(), make([]byte, 32))
+	ok, err := c.currentDB().SetAudioSHA("audio/music/A/Album/01.flac", known["audio/music/A/Album/01.flac"].Size, whole.UnixMilli(), make([]byte, 32))
 	if err != nil || !ok {
 		t.Errorf("SetAudioSHA at the cloud's whole second = %v, %v; want the row found", ok, err)
 	}

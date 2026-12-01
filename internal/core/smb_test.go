@@ -150,7 +150,7 @@ func TestSMBSecondary(t *testing.T) {
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Copies != 64 || s.Error != "" {
 		t.Fatalf("secondary = %+v, want synced with 64 copies", s)
 	}
-	for _, p := range []string{"A/Album/01.flac", "Extras/59.txt", ".medialayer/repo.json"} {
+	for _, p := range []string{"audio/music/A/Album/01.flac", "audio/music/Extras/59.txt", ".medialayer/repo.json"} {
 		want, _ := os.ReadFile(filepath.Join(lib, p))
 		got, err := os.ReadFile(filepath.Join(local, p))
 		if err != nil || !bytes.Equal(got, want) {

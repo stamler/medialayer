@@ -27,7 +27,7 @@ func newMirrorCore(t *testing.T) (c *Core, lib, sec string) {
 	t.Helper()
 	lib = writeLibrary(t, nil)
 	for i := range 60 {
-		write(t, filepath.Join(lib, fmt.Sprintf("Extras/%02d.txt", i)), []byte(fmt.Sprint("extra ", i)))
+		write(t, filepath.Join(lib, fmt.Sprintf("audio/music/Extras/%02d.txt", i)), []byte(fmt.Sprint("extra ", i)))
 	}
 	sec = filepath.Join(t.TempDir(), "Backup")
 	c = newTestCore(t, lib)
@@ -85,7 +85,7 @@ func TestMirrorCopiesLibraryAndRepository(t *testing.T) {
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Copies != 64 || s.Error != "" {
 		t.Fatalf("secondary = %+v, want synced with 64 copies", s)
 	}
-	for _, p := range []string{"A/Album/01.flac", "notes.txt", "Extras/59.txt", ".medialayer/repo.json", ".medialayer/snapshots/000001.sqlite"} {
+	for _, p := range []string{"audio/music/A/Album/01.flac", "audio/music/notes.txt", "audio/music/Extras/59.txt", ".medialayer/repo.json", ".medialayer/snapshots/000001.sqlite"} {
 		want, _ := os.ReadFile(filepath.Join(lib, p))
 		got, err := os.ReadFile(filepath.Join(sec, p))
 		if err != nil || !bytes.Equal(got, want) {
@@ -127,10 +127,10 @@ func TestMirrorRestoresRemovedAndReplacesEditedFiles(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(lib, "notes.txt")); err != nil {
+	if err := os.Remove(filepath.Join(lib, "audio/music/notes.txt")); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(sec, "Extras/01.txt"), []byte("edited on the secondary"))
+	write(t, filepath.Join(sec, "audio/music/Extras/01.txt"), []byte("edited on the secondary"))
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -138,17 +138,17 @@ func TestMirrorRestoresRemovedAndReplacesEditedFiles(t *testing.T) {
 		t.Fatalf("secondary = %+v, want 1 replace and no deletes", s)
 	}
 	for _, dir := range []string{lib, sec} {
-		if _, err := os.Stat(filepath.Join(dir, "notes.txt")); err != nil {
+		if _, err := os.Stat(filepath.Join(dir, "audio/music/notes.txt")); err != nil {
 			t.Errorf("notes.txt: %v", err)
 		}
 	}
-	if b, _ := os.ReadFile(filepath.Join(sec, "Extras/01.txt")); string(b) != "extra 1" {
-		t.Errorf("Extras/01.txt = %q, want the primary's copy", b)
+	if b, _ := os.ReadFile(filepath.Join(sec, "audio/music/Extras/01.txt")); string(b) != "extra 1" {
+		t.Errorf("audio/music/Extras/01.txt = %q, want the primary's copy", b)
 	}
-	if got := strings.Join(trashed(t, sec), ","); got != "Extras/01.txt" {
+	if got := strings.Join(trashed(t, sec), ","); got != "audio/music/Extras/01.txt" {
 		t.Errorf("trash holds %q", got)
 	}
-	b, _ := os.ReadFile(filepath.Join(sec, ".medialayer/trash", firstDir(t, filepath.Join(sec, ".medialayer/trash")), "Extras/01.txt"))
+	b, _ := os.ReadFile(filepath.Join(sec, ".medialayer/trash", firstDir(t, filepath.Join(sec, ".medialayer/trash")), "audio/music/Extras/01.txt"))
 	if string(b) != "edited on the secondary" {
 		t.Errorf("trash has %q, want the secondary's edit", b)
 	}
@@ -172,7 +172,7 @@ func TestMirrorStopsOnMassChange(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(filepath.Join(lib, "Extras")); err != nil {
+	if err := os.RemoveAll(filepath.Join(lib, "audio/music/Extras")); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.sync(ctx); err != nil {
@@ -182,10 +182,10 @@ func TestMirrorStopsOnMassChange(t *testing.T) {
 	if s.State != MirrorPaused || !strings.Contains(s.Error, "far fewer files") {
 		t.Fatalf("secondary = %+v, want paused: far fewer files", s)
 	}
-	if _, err := os.Stat(filepath.Join(sec, "Extras/00.txt")); err != nil {
+	if _, err := os.Stat(filepath.Join(sec, "audio/music/Extras/00.txt")); err != nil {
 		t.Error("a stopped sync removed files")
 	}
-	if _, err := os.Stat(filepath.Join(lib, "Extras/00.txt")); err == nil {
+	if _, err := os.Stat(filepath.Join(lib, "audio/music/Extras/00.txt")); err == nil {
 		t.Error("a stopped sync restored files")
 	}
 	if b, _ := os.ReadFile(filepath.Join(sec, ".medialayer/member.json")); !strings.Contains(string(b), `"state":"synced"`) {
@@ -216,7 +216,7 @@ func TestMirrorStopsOnMassChange(t *testing.T) {
 		t.Fatalf("secondary = %+v, want synced with no deletes", s)
 	}
 	for i := range 60 {
-		if _, err := os.Stat(filepath.Join(lib, fmt.Sprintf("Extras/%02d.txt", i))); err != nil {
+		if _, err := os.Stat(filepath.Join(lib, fmt.Sprintf("audio/music/Extras/%02d.txt", i))); err != nil {
 			t.Fatalf("not restored to the Primary: %v", err)
 		}
 	}
@@ -261,7 +261,7 @@ func TestMirrorRefusesOtherLibraryAndNewerGeneration(t *testing.T) {
 			if _, err := os.Stat(filepath.Join(sec, "mine.txt")); err != nil {
 				t.Error("the secondary was changed")
 			}
-			if _, err := os.Stat(filepath.Join(sec, "notes.txt")); err == nil {
+			if _, err := os.Stat(filepath.Join(sec, "audio/music/notes.txt")); err == nil {
 				t.Error("files were copied to the secondary")
 			}
 			_ = lib
@@ -282,7 +282,7 @@ func TestEmptyTrashAfter30Days(t *testing.T) {
 	recent := now.Add(-29*24*time.Hour).Format(trashStamp) + "-abc-1"
 	for _, dir := range []string{lib, sec} {
 		for _, d := range []string{old, recent, "not-a-time"} {
-			write(t, filepath.Join(dir, ".medialayer/trash", d, "a/b.flac"), []byte("x"))
+			write(t, filepath.Join(dir, ".medialayer/trash", d, "audio/music/a/b.flac"), []byte("x"))
 		}
 	}
 	if err := c.sync(ctx); err != nil {
@@ -290,7 +290,7 @@ func TestEmptyTrashAfter30Days(t *testing.T) {
 	}
 	for _, dir := range []string{lib, sec} {
 		for d, want := range map[string]bool{old: false, recent: true, "not-a-time": true} {
-			_, err := os.Stat(filepath.Join(dir, ".medialayer/trash", d, "a/b.flac"))
+			_, err := os.Stat(filepath.Join(dir, ".medialayer/trash", d, "audio/music/a/b.flac"))
 			if (err == nil) != want {
 				t.Errorf("%s: %s kept = %v, want %v", dir, d, err == nil, want)
 			}
@@ -400,7 +400,7 @@ func TestMirrorIgnoresSystemFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, filepath.Join(sec, ".DS_Store"), []byte("finder"))
-	write(t, filepath.Join(sec, "A/._01.flac"), []byte("appledouble"))
+	write(t, filepath.Join(sec, "audio/music/A/._01.flac"), []byte("appledouble"))
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -436,7 +436,7 @@ func TestMirrorResumesCutShortFirstCopy(t *testing.T) {
 	if err := os.Remove(filepath.Join(sec, ".medialayer/repo.json")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(sec, "notes.txt")); err != nil {
+	if err := os.Remove(filepath.Join(sec, "audio/music/notes.txt")); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.sync(ctx); err != nil {
@@ -453,7 +453,7 @@ func TestMirrorResumesCutShortFirstCopy(t *testing.T) {
 func TestMirrorMatchesDecomposedNames(t *testing.T) {
 	ctx := context.Background()
 	c, lib, sec := newMirrorCore(t)
-	composed, decomposed := "Extras/Caf\u00e9.txt", "Extras/Cafe\u0301.txt"
+	composed, decomposed := "audio/music/Extras/Caf\u00e9.txt", "audio/music/Extras/Cafe\u0301.txt"
 	write(t, filepath.Join(lib, composed), []byte("same"))
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
@@ -489,7 +489,7 @@ func TestMirrorCarriesEachIndexVersion(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(lib, "C/New/01.flac"), testFLAC([]string{"TITLE=New"}, nil, 1000))
+	write(t, filepath.Join(lib, "audio/music/C/New/01.flac"), testFLAC([]string{"TITLE=New"}, nil, 1000))
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -600,14 +600,14 @@ func TestPromoteCatchesUpFirst(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	write(t, filepath.Join(lib, "New/added.txt"), []byte("added after the sync"))
-	if err := os.Remove(filepath.Join(sec, "Extras/00.txt")); err != nil {
+	write(t, filepath.Join(lib, "audio/music/New/added.txt"), []byte("added after the sync"))
+	if err := os.Remove(filepath.Join(sec, "audio/music/Extras/00.txt")); err != nil {
 		t.Fatal(err)
 	}
 	if err := promote(t, c, "sec1"); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"New/added.txt", "Extras/00.txt"} {
+	for _, p := range []string{"audio/music/New/added.txt", "audio/music/Extras/00.txt"} {
 		for _, dir := range []string{lib, sec} {
 			if _, err := os.Stat(filepath.Join(dir, p)); err != nil {
 				t.Errorf("%s: %v", filepath.Join(dir, p), err)
@@ -630,18 +630,18 @@ func TestDemotedPrimaryAsksFirst(t *testing.T) {
 	c.mu.Lock()
 	c.settings.ReviewFirst = "sec1"
 	c.mu.Unlock()
-	write(t, filepath.Join(sec, "Extras/01.txt"), []byte("edited on the secondary"))
-	write(t, filepath.Join(sec, "Stray/one.flac"), encodedFLAC(t, "New", 9, 4096))
+	write(t, filepath.Join(sec, "audio/music/Extras/01.txt"), []byte("edited on the secondary"))
+	write(t, filepath.Join(sec, "audio/music/Stray/one.flac"), encodedFLAC(t, "New", 9, 4096))
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused || s.Replaces != 1 || !strings.Contains(s.Error, "was the primary") {
 		t.Fatalf("secondary = %+v, want a pause for one replace", s)
 	}
-	if b, _ := os.ReadFile(filepath.Join(sec, "Extras/01.txt")); string(b) != "edited on the secondary" {
+	if b, _ := os.ReadFile(filepath.Join(sec, "audio/music/Extras/01.txt")); string(b) != "edited on the secondary" {
 		t.Errorf("the edit went: %q", b)
 	}
-	if _, err := os.Stat(filepath.Join(lib, "Stray/one.flac")); err != nil {
+	if _, err := os.Stat(filepath.Join(lib, "audio/music/Stray/one.flac")); err != nil {
 		t.Errorf("the new file wasn't imported: %v", err)
 	}
 	if err := c.ApproveChanges("sec1"); err != nil {
@@ -651,8 +651,8 @@ func TestDemotedPrimaryAsksFirst(t *testing.T) {
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced {
 		t.Fatalf("after approval = %+v", s)
 	}
-	if b, _ := os.ReadFile(filepath.Join(sec, "Extras/01.txt")); string(b) != "extra 1" {
-		t.Errorf("Extras/01.txt = %q after approval", b)
+	if b, _ := os.ReadFile(filepath.Join(sec, "audio/music/Extras/01.txt")); string(b) != "extra 1" {
+		t.Errorf("audio/music/Extras/01.txt = %q after approval", b)
 	}
 	c.mu.Lock()
 	left := c.settings.ReviewFirst
@@ -766,14 +766,14 @@ func TestMirrorCountsChangesOverADay(t *testing.T) {
 	ctx := context.Background()
 	c, lib, sec := newMirrorCore(t)
 	for i := range 8 {
-		write(t, filepath.Join(lib, fmt.Sprintf("Rip/%02d.flac", i)), encodedFLAC(t, "Old", int64(i), 4096))
+		write(t, filepath.Join(lib, fmt.Sprintf("audio/music/Rip/%02d.flac", i)), encodedFLAC(t, "Old", int64(i), 4096))
 	}
 	if err := c.sync(ctx); err != nil { // 72 files: 4 a day go ahead
 		t.Fatal(err)
 	}
 	newAudio := func(from, to int) {
 		for i := from; i < to; i++ {
-			write(t, filepath.Join(lib, fmt.Sprintf("Rip/%02d.flac", i)), encodedFLAC(t, "Old", int64(100+i), 4096))
+			write(t, filepath.Join(lib, fmt.Sprintf("audio/music/Rip/%02d.flac", i)), encodedFLAC(t, "Old", int64(100+i), 4096))
 		}
 	}
 	same := func(p string) bool {
@@ -785,14 +785,14 @@ func TestMirrorCountsChangesOverADay(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Replaces != 3 || !same("Rip/02.flac") {
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Replaces != 3 || !same("audio/music/Rip/02.flac") {
 		t.Fatalf("secondary = %+v, want synced with 3 replaces", s)
 	}
 	newAudio(3, 5)
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused || same("Rip/03.flac") {
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused || same("audio/music/Rip/03.flac") {
 		t.Fatalf("secondary = %+v, want paused, 3 + 2 changes in a day", s)
 	}
 	// Waiting does not count them again.
@@ -815,7 +815,7 @@ func TestMirrorCountsChangesOverADay(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || !same("Rip/04.flac") {
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || !same("audio/music/Rip/04.flac") {
 		t.Fatalf("secondary = %+v, want synced a day later", s)
 	}
 }
@@ -824,7 +824,7 @@ func TestMirrorDoesNotCountTagEdits(t *testing.T) {
 	ctx := context.Background()
 	c, lib, sec := newMirrorCore(t)
 	for i := range 8 {
-		write(t, filepath.Join(lib, fmt.Sprintf("Rip/%02d.flac", i)), encodedFLAC(t, "Old", int64(i), 4096))
+		write(t, filepath.Join(lib, fmt.Sprintf("audio/music/Rip/%02d.flac", i)), encodedFLAC(t, "Old", int64(i), 4096))
 	}
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
@@ -832,7 +832,7 @@ func TestMirrorDoesNotCountTagEdits(t *testing.T) {
 	// Retagging all eight changes no audio, and neither does encoding
 	// the same audio another way, as a re-encode at another level would.
 	for i := range 8 {
-		write(t, filepath.Join(lib, fmt.Sprintf("Rip/%02d.flac", i)), encodedFLAC(t, "A new, longer title", int64(i), 1024))
+		write(t, filepath.Join(lib, fmt.Sprintf("audio/music/Rip/%02d.flac", i)), encodedFLAC(t, "A new, longer title", int64(i), 1024))
 	}
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
@@ -840,8 +840,8 @@ func TestMirrorDoesNotCountTagEdits(t *testing.T) {
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Replaces != 8 || s.TagOnly != 8 {
 		t.Fatalf("secondary = %+v, want synced with 8 tag-only replaces", s)
 	}
-	got, _ := os.ReadFile(filepath.Join(sec, "Rip/03.flac"))
-	if want, _ := os.ReadFile(filepath.Join(lib, "Rip/03.flac")); !bytes.Equal(got, want) {
+	got, _ := os.ReadFile(filepath.Join(sec, "audio/music/Rip/03.flac"))
+	if want, _ := os.ReadFile(filepath.Join(lib, "audio/music/Rip/03.flac")); !bytes.Equal(got, want) {
 		t.Error("the retagged file wasn't copied")
 	}
 	if m := readMember(t, sec); len(m.Recent) != 0 {
@@ -850,7 +850,7 @@ func TestMirrorDoesNotCountTagEdits(t *testing.T) {
 	// The primary's hashes are in the index, and on this device.
 	var n int
 	if err := c.currentDB().SQL().QueryRow(
-		`SELECT count(*) FROM file WHERE path LIKE 'Rip/%' AND length(audio_sha256) = 32`).Scan(&n); err != nil || n != 8 {
+		`SELECT count(*) FROM file WHERE path LIKE 'audio/music/Rip/%' AND length(audio_sha256) = 32`).Scan(&n); err != nil || n != 8 {
 		t.Errorf("%d retagged files have audio_sha256 in the index (%v), want 8", n, err)
 	}
 	if _, err := os.Stat(filepath.Join(c.dataDir, factsFile)); err != nil {
@@ -860,18 +860,18 @@ func TestMirrorDoesNotCountTagEdits(t *testing.T) {
 	// New audio in five files is a real change: past the limit (4 of 72
 	// files), it pauses, and those five are not copied.
 	for i := range 5 {
-		write(t, filepath.Join(lib, fmt.Sprintf("Rip/%02d.flac", i)), encodedFLAC(t, "A new, longer title", int64(100+i), 1024))
+		write(t, filepath.Join(lib, fmt.Sprintf("audio/music/Rip/%02d.flac", i)), encodedFLAC(t, "A new, longer title", int64(100+i), 1024))
 	}
 	// And a tag edit in another, which is not counted, and is copied
 	// during the pause.
-	write(t, filepath.Join(lib, "Rip/07.flac"), encodedFLAC(t, "Again", 7, 1024))
+	write(t, filepath.Join(lib, "audio/music/Rip/07.flac"), encodedFLAC(t, "Again", 7, 1024))
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused || s.Replaces != 1 || s.TagOnly != 1 {
 		t.Fatalf("secondary = %+v, want paused with 1 tag-only replace", s)
 	}
-	for i, p := range []string{"Rip/00.flac", "Rip/07.flac"} {
+	for i, p := range []string{"audio/music/Rip/00.flac", "audio/music/Rip/07.flac"} {
 		got, _ := os.ReadFile(filepath.Join(sec, p))
 		want, _ := os.ReadFile(filepath.Join(lib, p))
 		if bytes.Equal(got, want) != (i == 1) {
@@ -886,8 +886,8 @@ func TestMirrorDoesNotCountTagEdits(t *testing.T) {
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced {
 		t.Fatalf("after accepting = %+v (job %+v)", s, c.Status().Job)
 	}
-	got, _ = os.ReadFile(filepath.Join(sec, "Rip/00.flac"))
-	if want, _ := os.ReadFile(filepath.Join(lib, "Rip/00.flac")); !bytes.Equal(got, want) {
+	got, _ = os.ReadFile(filepath.Join(sec, "audio/music/Rip/00.flac"))
+	if want, _ := os.ReadFile(filepath.Join(lib, "audio/music/Rip/00.flac")); !bytes.Equal(got, want) {
 		t.Error("an accepted change wasn't copied")
 	}
 }

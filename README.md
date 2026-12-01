@@ -17,8 +17,9 @@ The macOS app ([apps/macos](apps/macos/README.md)):
 
 - **Google sign-in** with MediaLayer's own OAuth client, and more than one
   Google account.
-- **Indexing.** You pick a music folder on Drive. The core reads only the
-  file headers into a SQLite index. It resumes if interrupted, and later
+- **Indexing.** You pick a library folder on Drive; its music lives in
+  `audio/music/` (see [docs/sync.md](docs/sync.md#where-the-music-lives)).
+  The core reads only the file headers into a SQLite index. It resumes if interrupted, and later
   syncs index only new and changed files. It reads FLAC (`.flac`), FLAC
   in Ogg (`.oga`, `.ogg`), MP3, ALAC or AAC in MP4 (`.m4a`, `.mp4`,
   `.m4b`), and ALAC in CAF (`.caf`). Files with those extensions holding
@@ -26,7 +27,7 @@ The macOS app ([apps/macos](apps/macos/README.md)):
   skipped, not counted as failures. CAF has no cover art of its own.
 - **The `.medialayer` folder.** The core saves the index (as numbered
   versions), the cover art packs and the library record (`repo.json`) in
-  the music folder. A new device restores the library from it in seconds.
+  the library folder. A new device restores the library from it in seconds.
 - **Cover art.** The app uses embedded art first, then a cover image in the
   album folder (for example `cover.jpg` or `folder.jpg`).
 - **Browsing and playback.** A column browser (Genres, Composers, Artists,

@@ -90,8 +90,8 @@ func TestListingSkipsPartialUploads(t *testing.T) {
 	}
 	ctx := context.Background()
 	dir := t.TempDir()
-	write(t, filepath.Join(dir, "A/01.flac"), []byte("a"))
-	write(t, filepath.Join(dir, "A/02.flac.0a1b2c3d.partial"), []byte("half"))
+	write(t, filepath.Join(dir, "audio/music/A/01.flac"), []byte("a"))
+	write(t, filepath.Join(dir, "audio/music/A/02.flac.0a1b2c3d.partial"), []byte("half"))
 	f, err := openSource(ctx, source{Folder: dir})
 	if err != nil {
 		t.Fatal(err)
@@ -100,7 +100,7 @@ func TestListingSkipsPartialUploads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(l.files) != 1 || l.files["A/01.flac"] == nil {
+	if len(l.files) != 1 || l.files["audio/music/A/01.flac"] == nil {
 		t.Errorf("listed %v, want only A/01.flac", l.files)
 	}
 }
@@ -189,8 +189,8 @@ func TestMirrorRemovesPartialUploads(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	onSec := filepath.Join(sec, "A/02.flac.0a1b2c3d.partial")
-	onLib := filepath.Join(lib, "A/03.flac.0a1b2c3d.partial")
+	onSec := filepath.Join(sec, "audio/music/A/02.flac.0a1b2c3d.partial")
+	onLib := filepath.Join(lib, "audio/music/A/03.flac.0a1b2c3d.partial")
 	write(t, onSec, []byte("half a file"))
 	write(t, onLib, []byte("half a file"))
 	if err := c.sync(ctx); err != nil {
@@ -208,7 +208,7 @@ func TestMirrorRemovesPartialUploads(t *testing.T) {
 	if _, err := os.Stat(onLib); err != nil {
 		t.Errorf("the primary's partial upload went: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(sec, "A/03.flac.0a1b2c3d.partial")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(sec, "audio/music/A/03.flac.0a1b2c3d.partial")); !os.IsNotExist(err) {
 		t.Errorf("the primary's partial upload was copied (%v)", err)
 	}
 }

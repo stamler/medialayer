@@ -175,6 +175,15 @@ func FreePath(p string, taken func(key string) bool, key func(string) string) st
 	}
 }
 
+// MusicDir is the folder of a Source that holds its music. The index
+// shows only the audio files under it. The folders beside it are for
+// the media to come: video/movies, video/shows, video/personal and
+// photos.
+const MusicDir = "audio/music"
+
+// InMusic reports whether p is under MusicDir.
+func InMusic(p string) bool { return strings.HasPrefix(p, MusicDir+"/") }
+
 // Ignored reports a path that MediaLayer ignores on every Source (Part
 // 3, "Files that MediaLayer ignores"): each top-level folder whose name
 // starts with ".medialayer" (the folder itself, and the renamed folders

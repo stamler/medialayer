@@ -20,7 +20,7 @@ func TestHashPassHashesEveryTrack(t *testing.T) {
 	c.settings.Secondaries = nil
 	c.mu.Unlock()
 	for i := range 4 {
-		write(t, filepath.Join(lib, fmt.Sprintf("Rip/%02d.flac", i)), encodedFLAC(t, "Track", int64(i), 4096))
+		write(t, filepath.Join(lib, fmt.Sprintf("audio/music/Rip/%02d.flac", i)), encodedFLAC(t, "Track", int64(i), 4096))
 	}
 	if st := runSync(t, c); st.Job.Phase != PhaseDone {
 		t.Fatalf("job = %+v", st.Job)
@@ -61,7 +61,7 @@ func TestHashPassHashesEveryTrack(t *testing.T) {
 func slowLibrary(t *testing.T, c *Core, lib string, n int) (release func()) {
 	t.Helper()
 	for i := range n {
-		write(t, filepath.Join(lib, fmt.Sprintf("Slow/%03d.flac", i)), encodedFLAC(t, "Slow", int64(i), 4096))
+		write(t, filepath.Join(lib, fmt.Sprintf("audio/music/Slow/%03d.flac", i)), encodedFLAC(t, "Slow", int64(i), 4096))
 	}
 	gate := make(chan struct{})
 	var once sync.Once
@@ -180,9 +180,9 @@ func TestIndexAndHashALAC(t *testing.T) {
 	c.settings.Secondaries = nil
 	c.mu.Unlock()
 	for name, to := range map[string]string{
-		"alac16-tagged.m4a": "M4A/01.m4a", "flac16.flac": "M4A/same.flac", "aac-tagged.m4a": "M4A/02.m4a",
-		"alac16-mono.mp4": "M4A/03.mp4", "alac16.caf": "M4A/04.caf",
-		"flac16.oga": "M4A/05.oga", "opus.ogg": "M4A/06.ogg",
+		"alac16-tagged.m4a": "audio/music/M4A/01.m4a", "flac16.flac": "audio/music/M4A/same.flac", "aac-tagged.m4a": "audio/music/M4A/02.m4a",
+		"alac16-mono.mp4": "audio/music/M4A/03.mp4", "alac16.caf": "audio/music/M4A/04.caf",
+		"flac16.oga": "audio/music/M4A/05.oga", "opus.ogg": "audio/music/M4A/06.ogg",
 	} {
 		b, err := os.ReadFile(filepath.Join("..", "media", "testdata", name))
 		if err != nil {
@@ -196,7 +196,7 @@ func TestIndexAndHashALAC(t *testing.T) {
 		t.Fatal(err)
 	}
 	copy(pcm[bytes.Index(pcm, []byte("desc"))+20:], "lpcm")
-	write(t, filepath.Join(lib, "M4A", "pcm.caf"), pcm)
+	write(t, filepath.Join(lib, "audio/music/M4A", "pcm.caf"), pcm)
 	if st := runSync(t, c); st.Job.Phase != PhaseDone || st.Job.Failed != 0 {
 		t.Fatalf("job = %+v", st.Job)
 	}
@@ -205,16 +205,16 @@ func TestIndexAndHashALAC(t *testing.T) {
 	var format, title string
 	var bits int
 	if err := db.QueryRow(`SELECT f.format, f.bit_depth, t.value FROM file f JOIN tag t ON t.file_id = f.id AND t.key = 'TITLE'
-		WHERE f.path = 'M4A/01.m4a'`).Scan(&format, &bits, &title); err != nil || format != "m4a" || bits != 16 || title != "A Title" {
+		WHERE f.path = 'audio/music/M4A/01.m4a'`).Scan(&format, &bits, &title); err != nil || format != "m4a" || bits != 16 || title != "A Title" {
 		t.Fatalf("01.m4a indexed as %q, %d bits, %q (%v)", format, bits, title, err)
 	}
 	var art int
-	_ = db.QueryRow(`SELECT count(*) FROM file_art a JOIN file f ON f.id = a.file_id WHERE f.path = 'M4A/01.m4a'`).Scan(&art)
+	_ = db.QueryRow(`SELECT count(*) FROM file_art a JOIN file f ON f.id = a.file_id WHERE f.path = 'audio/music/M4A/01.m4a'`).Scan(&art)
 	if art != 1 {
 		t.Errorf("01.m4a has %d covers", art)
 	}
 	hashes := map[string]string{}
-	rows, err := db.Query(`SELECT path, hex(audio_sha256) FROM file WHERE path LIKE 'M4A/%'`)
+	rows, err := db.Query(`SELECT path, hex(audio_sha256) FROM file WHERE path LIKE 'audio/music/M4A/%'`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,12 +225,12 @@ func TestIndexAndHashALAC(t *testing.T) {
 	}
 	_ = rows.Close()
 	if err := db.QueryRow(`SELECT f.format, f.bit_depth, t.value FROM file f JOIN tag t ON t.file_id = f.id AND t.key = 'TITLE'
-		WHERE f.path = 'M4A/04.caf'`).Scan(&format, &bits, &title); err != nil || format != "caf" || bits != 16 || title != "A Title" {
+		WHERE f.path = 'audio/music/M4A/04.caf'`).Scan(&format, &bits, &title); err != nil || format != "caf" || bits != 16 || title != "A Title" {
 		t.Fatalf("04.caf indexed as %q, %d bits, %q (%v)", format, bits, title, err)
 	}
-	if len(hashes) != 6 || hashes["M4A/05.oga"] != hashes["M4A/same.flac"] || hashes["M4A/01.m4a"] == "" || hashes["M4A/01.m4a"] != hashes["M4A/same.flac"] ||
-		hashes["M4A/04.caf"] != hashes["M4A/same.flac"] ||
-		hashes["M4A/02.m4a"] == "" || hashes["M4A/03.mp4"] == "" {
+	if len(hashes) != 6 || hashes["audio/music/M4A/05.oga"] != hashes["audio/music/M4A/same.flac"] || hashes["audio/music/M4A/01.m4a"] == "" || hashes["audio/music/M4A/01.m4a"] != hashes["audio/music/M4A/same.flac"] ||
+		hashes["audio/music/M4A/04.caf"] != hashes["audio/music/M4A/same.flac"] ||
+		hashes["audio/music/M4A/02.m4a"] == "" || hashes["audio/music/M4A/03.mp4"] == "" {
 		t.Fatalf("hashes = %v, want ALAC and FLAC of the same audio to match", hashes)
 	}
 }

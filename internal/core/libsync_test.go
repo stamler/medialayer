@@ -36,7 +36,7 @@ func TestDeleteRestoreAndEmptyTrash(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	const p = "A/Album/01.flac"
+	const p = "audio/music/A/Album/01.flac"
 	if err := c.DeleteTracks([]string{indexID(t, c, p)}); err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +154,7 @@ func TestDeleteUnknownTrackRefused(t *testing.T) {
 func TestDeleteUnreadTrackRefused(t *testing.T) {
 	c, _, _ := newMirrorCore(t)
 	cat := library.NewCatalog("LIB")
-	cat.Tracks["T"] = &library.Track{FileID: "T", Path: "A/01.flac"}
+	cat.Tracks["T"] = &library.Track{FileID: "T", Path: "audio/music/A/01.flac"}
 	_, err := c.trashOp(cat, library.Input{Primary: &library.Source{ID: "p"}}, &pendingOp{kind: "delete", ids: []string{"T"}}, "Mac")
 	if !errors.Is(err, errNoHash) {
 		t.Fatalf("err = %v, want errNoHash", err)
@@ -241,7 +241,7 @@ func TestPrimaryOnlyStopIsShown(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(filepath.Join(lib, "Extras")); err != nil {
+	if err := os.RemoveAll(filepath.Join(lib, "audio/music/Extras")); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.sync(ctx); err != nil {
@@ -287,7 +287,7 @@ func TestOneYesForOnePause(t *testing.T) {
 	ctx := context.Background()
 	c, lib, sec := newMirrorCore(t)
 	for i := range 8 {
-		write(t, filepath.Join(lib, "Rip", string(rune('a'+i))+".flac"), encodedFLAC(t, "Old", int64(i), 4096))
+		write(t, filepath.Join(lib, "audio/music/Rip", string(rune('a'+i))+".flac"), encodedFLAC(t, "Old", int64(i), 4096))
 	}
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
@@ -295,9 +295,9 @@ func TestOneYesForOnePause(t *testing.T) {
 	c.mu.Lock()
 	c.settings.ReviewFirst = "sec1"
 	c.mu.Unlock()
-	write(t, filepath.Join(sec, "Extras/01.txt"), []byte("edited on the old primary"))
+	write(t, filepath.Join(sec, "audio/music/Extras/01.txt"), []byte("edited on the old primary"))
 	for i := range 5 { // past the limit of 4 for 72 files
-		write(t, filepath.Join(lib, "Rip", string(rune('a'+i))+".flac"), encodedFLAC(t, "Old", int64(100+i), 4096))
+		write(t, filepath.Join(lib, "audio/music/Rip", string(rune('a'+i))+".flac"), encodedFLAC(t, "Old", int64(100+i), 4096))
 	}
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
@@ -319,7 +319,7 @@ func TestOneYesForOnePause(t *testing.T) {
 	if s.State != MirrorPaused || !strings.Contains(s.Error, "was the primary") {
 		t.Fatalf("secondary = %+v, want the old primary's hold next", s)
 	}
-	if b, _ := os.ReadFile(filepath.Join(sec, "Extras/01.txt")); string(b) != "edited on the old primary" {
+	if b, _ := os.ReadFile(filepath.Join(sec, "audio/music/Extras/01.txt")); string(b) != "edited on the old primary" {
 		t.Errorf("the old primary's edit went without a yes: %q", b)
 	}
 	if err := c.ApproveChanges("sec1"); err != nil {
@@ -329,8 +329,8 @@ func TestOneYesForOnePause(t *testing.T) {
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced {
 		t.Fatalf("after the second yes = %+v", s)
 	}
-	if b, _ := os.ReadFile(filepath.Join(sec, "Extras/01.txt")); string(b) != "extra 1" {
-		t.Errorf("Extras/01.txt = %q", b)
+	if b, _ := os.ReadFile(filepath.Join(sec, "audio/music/Extras/01.txt")); string(b) != "extra 1" {
+		t.Errorf("audio/music/Extras/01.txt = %q", b)
 	}
 }
 
@@ -345,14 +345,14 @@ func TestReviewFirstEndsAfterACleanSync(t *testing.T) {
 	c.mu.Lock()
 	c.settings.ReviewFirst = "sec1"
 	c.mu.Unlock()
-	write(t, filepath.Join(lib, "New/added.txt"), []byte("new"))
+	write(t, filepath.Join(lib, "audio/music/New/added.txt"), []byte("new"))
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced {
 		t.Fatalf("secondary = %+v, want synced", s)
 	}
-	if !exists(filepath.Join(sec, "New/added.txt")) {
+	if !exists(filepath.Join(sec, "audio/music/New/added.txt")) {
 		t.Error("the new file wasn't copied")
 	}
 	c.mu.Lock()
@@ -450,7 +450,7 @@ func TestTrashKeepsWhatWasRead(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	const p = "A/Album/01.flac"
+	const p = "audio/music/A/Album/01.flac"
 	var mu sync.Mutex
 	var readTrash []string
 	c.mu.Lock()

@@ -24,6 +24,7 @@ import (
 	"github.com/rclone/rclone/fs/walk"
 
 	"github.com/stamler/medialayer/internal/index"
+	"github.com/stamler/medialayer/internal/library"
 	"github.com/stamler/medialayer/internal/media"
 )
 
@@ -58,7 +59,8 @@ func mediaFormat(p string) string {
 	return ""
 }
 
-// index lists the library folder and indexes every new or changed file.
+// index lists the library folder and indexes every new or changed file
+// in its music folder (library.MusicDir).
 // Files already indexed with the same size and modification time are
 // skipped, so an interrupted run resumes where it stopped.
 func (c *Core) index(ctx context.Context, f fs.Fs) error {
@@ -72,7 +74,8 @@ func (c *Core) index(ctx context.Context, f fs.Fs) error {
 			if ok {
 				all.add(o)
 			}
-			if !ok || strings.HasPrefix(o.Remote(), repoDir+"/") {
+			// Only the music folder's files are indexed (library.MusicDir).
+			if !ok || !library.InMusic(o.Remote()) {
 				continue
 			}
 			if isImage(o.Remote()) {

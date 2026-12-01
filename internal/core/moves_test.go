@@ -55,10 +55,10 @@ func TestMovedFilesYesSkipsTheReads(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	one, two := indexID(t, c, "A/Album/01.flac"), indexID(t, c, "A/Album/02.flac")
-	moveFile(t, lib, "A/Album/01.flac", "Moved/01.flac")
-	moveFile(t, lib, "A/Album/02.flac", "Moved/02.flac")
-	reads := readsUnder(c, "Moved/")
+	one, two := indexID(t, c, "audio/music/A/Album/01.flac"), indexID(t, c, "audio/music/A/Album/02.flac")
+	moveFile(t, lib, "audio/music/A/Album/01.flac", "audio/music/Moved/01.flac")
+	moveFile(t, lib, "audio/music/A/Album/02.flac", "audio/music/Moved/02.flac")
+	reads := readsUnder(c, "audio/music/Moved/")
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -79,10 +79,10 @@ func TestMovedFilesYesSkipsTheReads(t *testing.T) {
 		t.Errorf("read after a yes: %v", r)
 	}
 	ids := fileIDs(t, c)
-	if ids["Moved/01.flac"] != one || ids["Moved/02.flac"] != two {
+	if ids["audio/music/Moved/01.flac"] != one || ids["audio/music/Moved/02.flac"] != two {
 		t.Errorf("tracks not moved with their ids: %v", ids)
 	}
-	if _, ok := ids["A/Album/01.flac"]; ok {
+	if _, ok := ids["audio/music/A/Album/01.flac"]; ok {
 		t.Error("the old path is still in the index")
 	}
 	// The next Sync knows them at their new paths: no question, no read.
@@ -101,9 +101,9 @@ func TestMovedFilesNoReadsThem(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	one := indexID(t, c, "A/Album/01.flac")
-	moveFile(t, lib, "A/Album/01.flac", "Moved/01.flac")
-	reads := readsUnder(c, "Moved/")
+	one := indexID(t, c, "audio/music/A/Album/01.flac")
+	moveFile(t, lib, "audio/music/A/Album/01.flac", "audio/music/Moved/01.flac")
+	reads := readsUnder(c, "audio/music/Moved/")
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -120,8 +120,8 @@ func TestMovedFilesNoReadsThem(t *testing.T) {
 	if r := reads(); len(r) != 1 {
 		t.Errorf("reads after a no = %v, want the moved file", r)
 	}
-	if id := fileIDs(t, c)["Moved/01.flac"]; id != one {
-		t.Errorf("Moved/01.flac = %q, want the track %q", id, one)
+	if id := fileIDs(t, c)["audio/music/Moved/01.flac"]; id != one {
+		t.Errorf("audio/music/Moved/01.flac = %q, want the track %q", id, one)
 	}
 }
 
@@ -130,12 +130,12 @@ func TestMovedFilesNoReadsThem(t *testing.T) {
 func TestMovedFilesNotOneToOneAreRead(t *testing.T) {
 	ctx := context.Background()
 	c, lib, _ := newMirrorCore(t)
-	b, err := os.ReadFile(filepath.Join(lib, "A/Album/01.flac"))
+	b, err := os.ReadFile(filepath.Join(lib, "audio/music/A/Album/01.flac"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	when := time.Date(2020, 1, 2, 3, 4, 5, 0, time.UTC)
-	for _, p := range []string{"X/Same.flac", "Y/Same.flac"} {
+	for _, p := range []string{"audio/music/X/Same.flac", "audio/music/Y/Same.flac"} {
 		write(t, filepath.Join(lib, p), b)
 		if err := os.Chtimes(filepath.Join(lib, p), when, when); err != nil {
 			t.Fatal(err)
@@ -144,9 +144,9 @@ func TestMovedFilesNotOneToOneAreRead(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	moveFile(t, lib, "X/Same.flac", "Z1/Same.flac")
-	moveFile(t, lib, "Y/Same.flac", "Z2/Same.flac")
-	reads := readsUnder(c, "Z")
+	moveFile(t, lib, "audio/music/X/Same.flac", "audio/music/Z1/Same.flac")
+	moveFile(t, lib, "audio/music/Y/Same.flac", "audio/music/Z2/Same.flac")
+	reads := readsUnder(c, "audio/music/Z")
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}

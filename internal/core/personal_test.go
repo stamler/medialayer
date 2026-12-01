@@ -34,7 +34,7 @@ func TestPersonalFolderKeepsPlaylists(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := fileIDs(t, c)
-	one, two, three := ids["A/Album/01.flac"], ids["A/Album/02.flac"], ids["B/Other/01.flac"]
+	one, two, three := ids["audio/music/A/Album/01.flac"], ids["audio/music/A/Album/02.flac"], ids["audio/music/B/Other/01.flac"]
 	if _, err := c.PersonalPlaylists(); err == nil {
 		t.Fatal("playlists read from a Personal Folder before one was picked")
 	}
@@ -112,7 +112,7 @@ func TestPersonalFolderJoinsOtherDevices(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := fileIDs(t, c)
-	one := ids["A/Album/01.flac"]
+	one := ids["audio/music/A/Album/01.flac"]
 	lib, err := c.currentDB().Meta("library_id")
 	if err != nil {
 		t.Fatal(err)
@@ -149,7 +149,7 @@ func TestPersonalFolderPlace(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.SetPersonalFolder(filepath.Join(lib, "A")); err == nil {
+	if err := c.SetPersonalFolder(filepath.Join(lib, "audio/music/A")); err == nil {
 		t.Error("a folder in the primary was taken")
 	}
 	first, second := t.TempDir(), t.TempDir()
