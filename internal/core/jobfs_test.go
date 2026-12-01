@@ -119,9 +119,7 @@ func TestMirrorReusesTheIndexersListing(t *testing.T) {
 func TestSyncRefusesNestedSecondaryAgain(t *testing.T) {
 	c, lib, _ := newMirrorCore(t)
 	c.mu.Lock()
-	// Under audio/music/: at the top, the move into audio/music/ (a
-	// TEMPORARY step, layoutmigrate.go) stops the whole sync instead.
-	c.settings.Secondaries = []source{{ID: "sec1", Folder: filepath.Join(lib, "audio/music/Backup")}}
+	c.settings.Secondaries = []source{{ID: "sec1", Folder: filepath.Join(lib, "Backup")}}
 	c.mu.Unlock()
 	n := countLists(t, lib)
 	for i := range 3 {

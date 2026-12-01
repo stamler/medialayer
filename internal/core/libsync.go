@@ -539,11 +539,8 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	if err != nil {
 		return false, fmt.Errorf("open the Catalog: %w", err)
 	}
-	layoutCatalog(cat) // TEMPORARY: layout
 	facts := openFacts(filepath.Join(c.dataDir, factsFile))
-	facts.layout() // TEMPORARY: layout
 	settle := c.loadSettle()
-	layoutSettle(settle) // TEMPORARY: layout
 	settle.Window = c.settleWindow
 	cfg := func(s source, fsys fs.Fs) library.SourceConfig {
 		folder := fsKey(s)

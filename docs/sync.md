@@ -150,43 +150,6 @@ are kept for the media to come: `video/movies/`, `video/shows/`,
 `video/personal/` and `photos/`. Sync still copies every file of the
 Source, wherever it is, and `.medialayer` stays at the top.
 
-**Moving an older library (temporary).** Libraries made before this kept
-their music at the top of each Source. Until every library has moved,
-each sync does this under the sync lock (`internal/core/layoutmigrate.go`):
-
-1. Before indexing, whatever is at the top of the Primary (except
-   `.medialayer`, `audio`, `video`, `photos` and the system's files) is
-   moved into `audio/music/` on the cloud's own servers: one move per
-   top-level folder where the cloud moves folders (Drive, Proton, SMB, a
-   local disk), else one per file. Nothing is downloaded or uploaded; a
-   cloud that can only copy is refused. A file that is already at its
-   new path stops the sync with both paths named, rather than replace
-   either. The system's folders at the top of a disk or share
-   (`lost+found`, `.Trash-…`, `.snapshot`, `#snapshot`, `@Recycle`,
-   `$RECYCLE.BIN` and the like) stay. A folder holding a library of its
-   own, a top-level `Audio`, `Video` or `Photos` spelled in another case,
-   or an `audio/` holding anything but `music/` stops the move until it
-   is fixed by hand.
-2. The index's paths get the prefix in place, so every file keeps its
-   id, its play history and its places in playlists, and the next
-   version carries the new paths to the Sources and other devices.
-3. Each Secondary that holds a copy of this library and passed every
-   check moves its top-level files the same way; one that can't be
-   reached (an offline disk) is moved at its next sync, and is not
-   synced before.
-4. The Catalog, the facts read of files (`facts.json.gz`), `settle.json`
-   and the path-keyed entries of `audio-hashes.json` get the prefix too,
-   so nothing is read again.
-
-Every device that syncs the library needs this build before it runs:
-an older one indexes the moved files as new ones. A path already
-indexed in `audio/music/` keeps that row, and the old row is marked
-missing. Every step skips what is already in place, so a sync cut short goes on
-from where it stopped. The playlists in the Personal Folder name tracks
-by id and are not changed. Trash folders keep the paths files had when
-they were trashed; a restore puts a track at its Catalog path, which
-has the prefix.
-
 ## Checks before anything is written
 
 A secondary is synced only if it is safe to write:
