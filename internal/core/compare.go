@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -44,6 +45,7 @@ const (
 	CompareOnly      = "only there"    // nothing on the primary matches
 	CompareOther     = "not music"     // not a file MediaLayer plays
 	CompareUnread    = "couldn't read" // a file that failed to hash or parse
+	CompareOutside   = "outside music" // a media file beside audio/music, not compared
 )
 
 // CompareEntry is one file of the other folder.
@@ -86,19 +88,48 @@ func Compare(ctx context.Context, primary, other CompareSide, progress func(stri
 		}
 	}
 	fold := cases.Fold() // not safe to share between goroutines
-	key := func(p string) string { return fold.String(library.PrimaryKey(p)) }
+	// Each side's music is compared from its music folder (audio/music),
+	// or from its top if it has none, as a folder of music from outside
+	// MediaLayer has; a path is matched as it is below that folder.
+	pdir, err := musicDir(ctx, primary.Fs)
+	if err != nil {
+		return nil, fmt.Errorf("list the primary: %w", err)
+	}
+	odir, err := musicDir(ctx, other.Fs)
+	if err != nil {
+		return nil, fmt.Errorf("list the other folder: %w", err)
+	}
+	key := func(dir, p string) string {
+		if dir != "" {
+			p = strings.TrimPrefix(p, dir+"/")
+		}
+		return fold.String(library.PrimaryKey(p))
+	}
 	say("listing the primary")
-	pfiles, _, err := compareList(ctx, primary.Fs)
+	pfiles, _, pout, err := compareList(ctx, primary.Fs, pdir)
 	if err != nil {
 		return nil, fmt.Errorf("list the primary: %w", err)
 	}
 	say("listing the other folder")
-	ofiles, rest, err := compareList(ctx, other.Fs)
+	ofiles, rest, oout, err := compareList(ctx, other.Fs, odir)
 	if err != nil {
 		return nil, fmt.Errorf("list the other folder: %w", err)
 	}
-	res := &Comparison{PrimaryFiles: len(pfiles), OtherFiles: len(ofiles) + len(rest),
+	res := &Comparison{PrimaryFiles: len(pfiles), OtherFiles: len(ofiles) + len(rest) + len(oout),
 		Counts: map[string]int{}, Bytes: map[string]int64{}}
+	if len(pout) > 0 {
+		res.Notes = append(res.Notes, fmt.Sprintf("The primary has %d media files outside %s/, which weren't compared.", len(pout), pdir))
+	}
+	if pdir != odir {
+		from := func(d string) string {
+			if d == "" {
+				return "its top"
+			}
+			return d + "/"
+		}
+		res.Notes = append(res.Notes, fmt.Sprintf("The primary's music is compared from %s and the other folder's from %s, so a path matches when it is the same below those folders.",
+			from(pdir), from(odir)))
+	}
 	add := func(e CompareEntry) {
 		res.Entries = append(res.Entries, e)
 		res.Counts[e.Group]++
@@ -106,6 +137,10 @@ func Compare(ctx context.Context, primary, other CompareSide, progress func(stri
 	}
 	for _, o := range rest {
 		add(CompareEntry{Group: CompareOther, Path: o.Remote(), Size: o.Size()})
+	}
+	for _, f := range oout {
+		add(CompareEntry{Group: CompareOutside, Path: f.o.Remote(), Size: f.o.Size(),
+			Detail: "the folder's music is compared from " + odir + "/"})
 	}
 
 	// What each side knows of its files.
@@ -166,7 +201,7 @@ func Compare(ctx context.Context, primary, other CompareSide, progress func(stri
 	usedAudio := map[string]bool{}
 	usedTags := map[string]bool{}
 	for _, f := range pfiles {
-		byPath[key(f.o.Remote())] = f
+		byPath[key(pdir, f.o.Remote())] = f
 		if f.audio != nil {
 			byAudio[string(f.audio)] = f
 		}
@@ -176,7 +211,7 @@ func Compare(ctx context.Context, primary, other CompareSide, progress func(stri
 	}
 	for _, f := range ofiles {
 		e := CompareEntry{Path: f.o.Remote(), Size: f.o.Size()}
-		p := byPath[key(f.o.Remote())]
+		p := byPath[key(odir, f.o.Remote())]
 		var matched *cmpFile // the primary file whose track this is
 		switch {
 		case f.err != "":
@@ -238,24 +273,41 @@ func Compare(ctx context.Context, primary, other CompareSide, progress func(stri
 	return res, nil
 }
 
-// compareList lists a folder's media files, and its other files apart,
-// leaving out its .medialayer and system files.
-func compareList(ctx context.Context, f fs.Fs) (media []*cmpFile, rest []fs.Object, err error) {
+// musicDir is the folder of f to compare: its music folder
+// (library.MusicDir) if it has one, else its top.
+func musicDir(ctx context.Context, f fs.Fs) (string, error) {
+	_, err := f.List(ctx, library.MusicDir)
+	switch {
+	case err == nil:
+		return library.MusicDir, nil
+	case errors.Is(err, fs.ErrorDirNotFound):
+		return "", nil
+	}
+	return "", err
+}
+
+// compareList lists a folder's media files under dir, its other files,
+// and its media files outside dir apart, leaving out its .medialayer and
+// system files.
+func compareList(ctx context.Context, f fs.Fs, dir string) (media []*cmpFile, rest []fs.Object, outside []*cmpFile, err error) {
 	err = walk.ListR(ctx, f, "", true, -1, walk.ListObjects, func(entries fs.DirEntries) error {
 		for _, e := range entries {
 			o, ok := e.(fs.Object)
 			if !ok || strings.HasPrefix(o.Remote(), repoDir+"/") || systemFile(o.Remote()) {
 				continue
 			}
-			if mediaFormat(o.Remote()) != "" {
+			switch {
+			case mediaFormat(o.Remote()) != "" && dir != "" && !strings.HasPrefix(o.Remote(), dir+"/"):
+				outside = append(outside, &cmpFile{o: o})
+			case mediaFormat(o.Remote()) != "":
 				media = append(media, &cmpFile{o: o})
-			} else {
+			default:
 				rest = append(rest, o)
 			}
 		}
 		return nil
 	})
-	return media, rest, err
+	return media, rest, outside, err
 }
 
 // systemFile reports files an operating system leaves in folders.

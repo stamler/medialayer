@@ -14,11 +14,11 @@ func TestCompareGroupsTheOtherFolder(t *testing.T) {
 	pdir, odir := t.TempDir(), t.TempDir()
 	put := func(dir, p string, b []byte) { write(t, filepath.Join(dir, p), b) }
 	one, three := encodedFLAC(t, "One", 1, 4096), encodedFLAC(t, "Three", 3, 4096)
-	put(pdir, "A/1.flac", one)
-	put(pdir, "A/2.flac", encodedFLAC(t, "Two", 2, 4096))
-	put(pdir, "A/3.flac", three)
-	put(pdir, "B/4.flac", encodedFLAC(t, "Four", 4, 4096))
-	put(pdir, "B/6.flac", encodedFLAC(t, "Six", 6, 4096))
+	put(pdir, "audio/music/A/1.flac", one)
+	put(pdir, "audio/music/A/2.flac", encodedFLAC(t, "Two", 2, 4096))
+	put(pdir, "audio/music/A/3.flac", three)
+	put(pdir, "audio/music/B/4.flac", encodedFLAC(t, "Four", 4, 4096))
+	put(pdir, "audio/music/B/6.flac", encodedFLAC(t, "Six", 6, 4096))
 
 	put(odir, "a/1.flac", one)                                                // same, by another case
 	put(odir, "A/2.flac", encodedFLAC(t, "Two, retagged at length", 2, 4096)) // same audio
@@ -28,6 +28,8 @@ func TestCompareGroupsTheOtherFolder(t *testing.T) {
 	put(odir, "A/cover.jpg", []byte("jpeg"))
 	put(odir, "A/.DS_Store", []byte("x"))
 	before := treeFiles(t, odir)
+	// The primary keeps its music under audio/music; the other folder,
+	// from outside MediaLayer, at its top.
 
 	open := func(dir string) fs.Fs {
 		f, err := fs.NewFs(ctx, dir)
@@ -52,7 +54,7 @@ func TestCompareGroupsTheOtherFolder(t *testing.T) {
 			t.Errorf("%s: %s (%s), want %s", e.Path, e.Group, e.Primary, want[e.Path])
 		}
 	}
-	if res.OnlyPrimary != 2 || res.PrimaryFiles != 5 || len(res.Notes) != 0 {
+	if res.OnlyPrimary != 2 || res.PrimaryFiles != 5 || len(res.Notes) != 1 {
 		t.Errorf("only primary %d, primary %d, notes %v", res.OnlyPrimary, res.PrimaryFiles, res.Notes)
 	}
 	if after := treeFiles(t, odir); len(after) != len(before) {
@@ -64,7 +66,7 @@ func TestCompareGroupsTheOtherFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Notes) != 1 || res.Counts[CompareElsewhere] != 0 || res.Counts[CompareOnly] != 2 {
+	if len(res.Notes) != 2 || res.Counts[CompareElsewhere] != 0 || res.Counts[CompareOnly] != 2 {
 		t.Errorf("slow primary: %v %v", res.Counts, res.Notes)
 	}
 
@@ -77,7 +79,18 @@ func TestCompareGroupsTheOtherFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Notes) != 0 || res.Counts[CompareElsewhere] != 1 || res.Counts[CompareConflict] != 1 || res.Counts[CompareOnly] != 1 {
+	if len(res.Notes) != 1 || res.Counts[CompareElsewhere] != 1 || res.Counts[CompareConflict] != 1 || res.Counts[CompareOnly] != 1 {
 		t.Errorf("with the helper: %v %v", res.Counts, res.Notes)
+	}
+
+	// A folder with its own audio/music is compared from it; music beside
+	// it is listed, not compared.
+	put(odir, "audio/music/A/1.flac", one)
+	res, err = Compare(ctx, CompareSide{Fs: open(pdir), Read: true}, CompareSide{Fs: open(odir), Read: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Notes) != 0 || res.Counts[CompareSame] != 1 || res.Counts[CompareOutside] != 5 || res.OnlyPrimary != 4 {
+		t.Errorf("both with audio/music: %v %v, only primary %d", res.Counts, res.Notes, res.OnlyPrimary)
 	}
 }

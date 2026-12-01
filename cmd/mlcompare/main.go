@@ -90,6 +90,7 @@ func main() {
 		{core.CompareOnly, "nothing on the primary matches: what bringing it in would add"},
 		{core.CompareUnread, "couldn't be read"},
 		{core.CompareOther, "not music (covers, text, video...)"},
+		{core.CompareOutside, "music outside its audio/music folder, not compared"},
 	}
 	for _, g := range groups {
 		if n := res.Counts[g.name]; n > 0 {
