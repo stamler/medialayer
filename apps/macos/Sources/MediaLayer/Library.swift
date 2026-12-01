@@ -70,10 +70,8 @@ extension Track {
 struct IndexVersion: Equatable {
     var version = 0
     var dirty = false
-    /// The changes since that version include file rows, not only
-    /// playlists. An index from before the core recorded this counts as
-    /// such a change.
-    var filesDirty = true
+    /// The changes since that version include file rows.
+    var filesDirty = false
     /// The files are as that version has them.
     var filesMatchVersion: Bool { !dirty || !filesDirty }
 }
