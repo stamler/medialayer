@@ -309,6 +309,8 @@ struct DriveFolderPicker: View {
     /// Offer to make a new folder inside the current one; MediaLayer
     /// creates it when it first writes there.
     var allowNew = false
+    /// The top of the drive can be picked too.
+    var allowRoot = false
     let onPick: (String) throws -> Void
 
     @State private var newName = ""
@@ -359,7 +361,7 @@ struct DriveFolderPicker: View {
                     do { try onPick(current) } catch { self.error = error.localizedDescription }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(path.isEmpty)
+                .disabled(path.isEmpty && !allowRoot)
             }
         }
         .padding(24)
@@ -910,6 +912,7 @@ struct StatusBar: View {
             case "indexing": Text("Indexing \(j.done) of \(j.total)" + (j.failed > 0 ? ", \(j.failed) failed" : ""))
             case "publishing": Text("Saving the library to \(primaryCloud)…")
             case "promoting": Text("Switching the primary…")
+            case "moving": Text("Moving “\(j.current ?? "")”…")
             case "waiting": Text("Syncing on \(j.holder ?? "another device"). This Mac will sync after it.")
             case "mirroring":
                 let count = j.total > 0 ? " \(j.done) of \(j.total)" : ""
@@ -967,6 +970,7 @@ struct SourcesList: View {
     @EnvironmentObject var core: StatusModel
     @State private var approving: CoreStatus.Source?
     @State private var promoting: CoreStatus.Source?
+    @State private var moving: CoreStatus.Source?
     @State private var error: String?
 
     var body: some View {
@@ -1012,6 +1016,19 @@ struct SourcesList: View {
         } message: { source in
             Text("“\(source.name)” becomes the library's source of truth, and the current primary becomes a copy that follows it. Nothing is moved: the copy already holds every file. You can switch back the same way once the old primary shows as synced.")
         }
+        .sheet(item: $moving) { source in
+            DriveFolderPicker(
+                remote: source.remote,
+                rootName: rootName(source),
+                title: "Move “\(source.name)”",
+                message: "Pick the folder to move it into. \(SourceIcon.label(source.type)) moves it on its own servers, so nothing is copied, and the library keeps syncing from its new place.",
+                onCancel: { moving = nil },
+                allowRoot: source.type != "smb"
+            ) { into in
+                try model.moveSource(source.id, into: into)
+                moving = nil
+            }
+        }
         .alert("Couldn't change the source", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
         } message: { Text(error ?? "") }
     }
@@ -1036,6 +1053,10 @@ struct SourcesList: View {
             if source.state == "paused" {
                 Button("Review Changes…") { approving = source }
             }
+            if ["drive", "protondrive", "smb", "local"].contains(source.type) {
+                Button("Move…") { move(source) }
+                    .disabled(core.status.isBusy || source.state == "offline")
+            }
             if !source.primary {
                 Button("Make Primary…") { promoting = source }
                     .disabled(source.state != "synced" || core.status.isBusy)
@@ -1046,6 +1067,29 @@ struct SourcesList: View {
             }
         }
         .onTapGesture { if source.state == "paused" { approving = source } }
+    }
+
+    /// Move…: a folder picker on the source's own account.
+    private func move(_ source: CoreStatus.Source) {
+        guard source.type == "local" else { moving = source; return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Move Here"
+        panel.message = "Pick the folder to move “\(source.name)” into. It must be on the same disk, so it moves without copying."
+        panel.directoryURL = URL(fileURLWithPath: source.folder).deletingLastPathComponent()
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do { try model.moveSource(source.id, into: url.path) } catch { self.error = error.localizedDescription }
+    }
+
+    /// The name of the top of a source's account, for the folder picker.
+    private func rootName(_ source: CoreStatus.Source) -> String {
+        switch source.type {
+        case "protondrive": "Proton Drive"
+        case "smb": core.status.smbServers?.first { $0.remote == source.remote }?.host ?? "Network share"
+        default: "My Drive"
+        }
     }
 
     @ViewBuilder private func badge(_ source: CoreStatus.Source) -> some View {

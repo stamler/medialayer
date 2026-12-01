@@ -109,7 +109,7 @@ struct CoreStatus: Decodable, Equatable {
         var failed: Int64 = 0
     }
 
-    var isBusy: Bool { ["opening", "listing", "indexing", "publishing", "mirroring", "promoting"].contains(job.phase) }
+    var isBusy: Bool { ["opening", "listing", "indexing", "publishing", "mirroring", "promoting", "moving"].contains(job.phase) }
 }
 
 struct CoreError: LocalizedError {
@@ -313,6 +313,12 @@ enum Core {
 
     static func promote(_ id: String) throws {
         try check(id.withCString { MLPromote(UnsafeMutablePointer(mutating: $0)) })
+    }
+
+    static func moveSource(_ id: String, into: String) throws {
+        try check(id.withCString { i in
+            into.withCString { d in MLMoveSource(UnsafeMutablePointer(mutating: i), UnsafeMutablePointer(mutating: d)) }
+        })
     }
 
     static func startSync() throws {

@@ -704,6 +704,11 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 		if repo == nil {
 			return errors.New("the primary has no repo.json yet")
 		}
+		if c.healPrimaryFolder(repo) {
+			if err := c.writeRepo(ctx, f, repo); err != nil && !isFull(err) {
+				return err
+			}
+		}
 	} else if repo, err = c.updateMembers(ctx, f, secs); err != nil {
 		return fmt.Errorf("update the library's members: %w", err)
 	}
@@ -1120,6 +1125,7 @@ func (c *Core) updateMembers(ctx context.Context, f fs.Fs, secs []source) (*repo
 	if repo == nil {
 		return nil, errors.New("the primary has no repo.json yet")
 	}
+	healed := c.healPrimaryFolder(repo)
 	want := []member{repo.Primary}
 	for _, s := range secs {
 		want = append(want, member{Replica: s.ID, Type: s.sourceType(), Remote: s.Remote, Folder: s.Folder})
@@ -1128,7 +1134,7 @@ func (c *Core) updateMembers(ctx context.Context, f fs.Fs, secs []source) (*repo
 	for i := 0; same && i < len(want); i++ {
 		same = want[i] == repo.Members[i]
 	}
-	if same {
+	if same && !healed {
 		return repo, nil
 	}
 	repo.Members = want
@@ -1140,6 +1146,26 @@ func (c *Core) updateMembers(ctx context.Context, f fs.Fs, secs []source) (*repo
 		fs.Errorf(f, "can't update members in the full primary's repo.json: %v", err)
 	}
 	return repo, nil
+}
+
+// healPrimaryFolder names this device's primary folder in repo after
+// this device moved it (Move…), and reports a change. Only the device
+// that moved it does: another may reach the same folder by another path.
+func (c *Core) healPrimaryFolder(repo *repoRecord) bool {
+	c.mu.Lock()
+	id, folder, heal := c.primaryID(), c.settings.Folder, c.healPrimary
+	c.healPrimary = false
+	c.mu.Unlock()
+	if !heal || repo.Primary.Replica != id || repo.Primary.Folder == folder {
+		return false
+	}
+	repo.Primary.Folder = folder
+	for i := range repo.Members {
+		if repo.Members[i].Replica == id {
+			repo.Members[i].Folder = folder
+		}
+	}
+	return true
 }
 
 // writeRepo uploads repo.json to f.

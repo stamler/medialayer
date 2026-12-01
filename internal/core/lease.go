@@ -351,11 +351,43 @@ func (c *Core) leaseWriteErr(err error) error {
 	return fmt.Errorf("write the sync lock: %w", err)
 }
 
+// leaseOf is the lease ctx's work holds on f, or nil.
+func leaseOf(ctx context.Context, f fs.Fs) *lease {
+	ls, _ := ctx.Value(leasesKey{}).([]*lease)
+	for _, l := range ls {
+		if l.f == f {
+			return l
+		}
+	}
+	return nil
+}
+
+// follow runs move, which moves the folder that holds the claim, with
+// no renewal at the same time. When the folder moved, the claim is kept
+// in move's new folder; with none (it couldn't be opened), the lease is
+// lost, and nothing writes the claim at the old place again.
+func (l *lease) follow(move func() (f fs.Fs, moved bool, err error)) error {
+	if l == nil {
+		return errors.New("the sync lock isn't held")
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	f, moved, err := move()
+	switch {
+	case moved && f != nil:
+		l.f = f
+	case moved:
+		l.f = nil
+		l.lost = cmp.Or(l.lost, fmt.Errorf("%w: its folder moved: %v", errLeaseLost, err))
+	}
+	return err
+}
+
 // release marks the claim released, best effort.
 func (l *lease) release(ctx context.Context) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.rec.State == claimReleased {
+	if l.rec.State == claimReleased || l.f == nil {
 		return
 	}
 	l.rec.State, l.rec.Seq = claimReleased, l.rec.Seq+1
@@ -370,6 +402,9 @@ func (l *lease) release(ctx context.Context) {
 func (l *lease) renew(ctx context.Context) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.f == nil {
+		return cmp.Or(l.lost, errLeaseLost)
+	}
 	if err := l.valid(); err != nil {
 		return err
 	}

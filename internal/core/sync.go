@@ -20,6 +20,7 @@ const (
 	PhasePublishing = "publishing" // writing .medialayer to the cloud
 	PhaseMirroring  = "mirroring"  // copying changes to the secondaries
 	PhasePromoting  = "promoting"  // switching the primary
+	PhaseMoving     = "moving"     // moving a source's folder; Current names it
 	PhaseWaiting    = "waiting"    // another device holds the sync lock; Holder names it
 	PhaseDone       = "done"
 	PhaseError      = "error"
@@ -348,9 +349,21 @@ func (c *Core) checkPrimary(ctx context.Context, f fs.Fs) error {
 			return err
 		}
 	}
-	if repo, err := readRepo(ctx, f); err != nil {
+	repo, err := readRepo(ctx, f)
+	if err != nil {
 		return fmt.Errorf("read the library's repo.json: %w", err)
-	} else if repo != nil && repo.Primary.Replica != "" {
+	}
+	if repo == nil {
+		// A known library whose folder is gone (moved or removed
+		// elsewhere) is not made again there: that would write a new,
+		// empty library over its place and drop the secondaries.
+		if id, _ := c.currentDB().Meta("library_id"); id != "" {
+			if _, err := f.List(ctx, ""); errors.Is(err, fs.ErrorDirNotFound) {
+				return fmt.Errorf("the library folder %s is gone; if it was moved, pick it again with Choose Music Folder (and add this device's copies again)", c.folder())
+			}
+		}
+	}
+	if repo != nil && repo.Primary.Replica != "" {
 		c.mu.Lock()
 		picked := c.settings.Picked
 		c.mu.Unlock()

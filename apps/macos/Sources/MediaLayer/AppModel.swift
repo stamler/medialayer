@@ -434,6 +434,13 @@ final class AppModel: ObservableObject {
         refresh()
     }
 
+    /// Moves a source's folder into another folder on the same account.
+    /// The core does it as a background job, then syncs.
+    func moveSource(_ id: String, into: String) throws {
+        try Core.moveSource(id, into: into)
+        refresh()
+    }
+
     func approveChanges(_ id: String) throws {
         try Core.approveChanges(id)
         refresh()

@@ -78,7 +78,10 @@ type Core struct {
 	// loaded from audio-hashes.json on first use.
 	audioHashes      map[string]string
 	audioHashesDirty bool
-	hash             hashState // the background hash pass
+	// healPrimary: this device moved the primary (Move…), so the next
+	// write of repo.json names its new folder (healPrimaryFolder).
+	healPrimary bool
+	hash        hashState // the background hash pass
 	// hashWrite is held by the hash pass while it writes the index; a job
 	// takes it once after stopping the pass, so no write lands after.
 	hashWrite sync.Mutex

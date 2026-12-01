@@ -150,6 +150,42 @@ are kept for the media to come: `video/movies/`, `video/shows/`,
 `video/personal/` and `photos/`. Sync still copies every file of the
 Source, wherever it is, and `.medialayer` stays at the top.
 
+## Moving a source's folder
+
+Right-click a source and choose Move… to put its folder (the primary's
+or a copy's) inside another folder on the same account, keeping its
+name. Built in `internal/core/move.go`.
+
+- **On the provider's servers only.** Google Drive and Proton Drive move
+  the folder in one step; an SMB share renames it, within the same share;
+  a local disk renames it, on the same disk. A move to another share or
+  disk, or on any other kind of cloud, is refused rather than done by
+  copying every file. A folder of that name already in the destination
+  is refused too, as is a place inside, or holding, another of the
+  library's folders.
+- **Under the sync lock.** The job takes the primary's sync lock, so no
+  device syncs meanwhile; if another device holds it, nothing moves and
+  the app says so. Moving the primary moves the lock's claim with
+  it, and the claim is renewed and released in the new place. (If the
+  moved folder can't be opened, the sync stops there and other devices
+  wait the 10 minutes a stale claim takes.)
+- **Then a sync.** The new place is saved in the settings (if that fails,
+  the folder is moved back), the primary's `repo.json` names it, and a
+  sync writes the new member list to every copy. The facts read of the
+  folder's files and the primary's audio hashes follow it, so nothing
+  is read again, and the index keeps every file id.
+- **A move the provider reports as failed** is checked: a folder found
+  at its new place and gone from the old counts as moved. The request
+  runs to its end even if the app quits meanwhile.
+- **Other devices** keep the old place in their settings. A sync never
+  makes a known library again in a folder that is gone: it stops with
+  "the library folder … is gone; if it was moved, pick it again", and
+  nothing is written there. Picking it again with Choose Music Folder
+  keeps every file id (the index comes back from the folder's
+  `.medialayer`), but that device's copies need adding again. A moved copy shows its error the same way
+  until it is added again at its new place. A share's Host Helper (`mlhost`) scans the folder it was
+  started with, so start it again with the new path.
+
 ## Checks before anything is written
 
 A secondary is synced only if it is safe to write:
