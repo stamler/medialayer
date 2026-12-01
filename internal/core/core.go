@@ -136,6 +136,11 @@ type settings struct {
 	// ListedMembers is set while this device has listed secondaries in the
 	// primary's repo.json, so it clears them there when the last goes.
 	ListedMembers bool `json:"listed_members,omitempty"`
+	// WrittenKept is set once the secondaries' Written flags are kept.
+	// Settings from before have every secondary taken as written to, so
+	// one that went missing before the upgrade isn't made again either;
+	// one never filled is still filled, as its folder is there.
+	WrittenKept bool `json:"written_kept,omitempty"`
 	// ReviewFirst is a demoted primary whose next sync pauses before any
 	// removal or replacement, as anything it would change there was
 	// changed on it after the last check.
@@ -222,12 +227,22 @@ func (c *Core) settingsPath() string { return filepath.Join(c.dataDir, "settings
 func (c *Core) loadSettings() error {
 	b, err := os.ReadFile(c.settingsPath())
 	if errors.Is(err, os.ErrNotExist) {
+		c.settings.WrittenKept = true // new: every flag is kept from the start
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return json.Unmarshal(b, &c.settings)
+	if err := json.Unmarshal(b, &c.settings); err != nil {
+		return err
+	}
+	if !c.settings.WrittenKept {
+		for i := range c.settings.Secondaries {
+			c.settings.Secondaries[i].Written = true
+		}
+		c.settings.WrittenKept = true
+	}
+	return nil
 }
 
 func (c *Core) saveSettings() error {

@@ -1032,3 +1032,164 @@ func TestInterruptedSwitchSyncsAgain(t *testing.T) {
 		t.Fatalf("old primary's repo.json = %+v", r)
 	}
 }
+
+// A copy that was written to and is now gone, or emptied, is not filled
+// again from scratch, and a copy on a disk that isn't connected is
+// offline, not an error; both sync again once they are back.
+func TestMirrorNeverRefillsAGoneCopy(t *testing.T) {
+	ctx := context.Background()
+	c, _, sec := newMirrorCore(t)
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	written := c.settings.Secondaries[0].Written
+	c.mu.Unlock()
+	if !written {
+		t.Fatal("a synced secondary isn't recorded as written to")
+	}
+	aside := sec + "-aside"
+	if err := os.Rename(sec, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorError || !strings.Contains(s.Error, "won't make it again") {
+		t.Errorf("gone copy = %+v", s)
+	}
+	if _, err := os.Stat(sec); err == nil {
+		t.Error("the gone copy's folder was made again")
+	}
+	if err := os.Rename(aside, sec); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced {
+		t.Errorf("back again = %+v", s)
+	}
+	// Emptied of its .medialayer, the music still there: not taken over.
+	if err := os.Rename(filepath.Join(sec, ".medialayer"), aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorError {
+		t.Errorf("emptied copy = %+v", s)
+	}
+	if err := os.Rename(aside, filepath.Join(sec, ".medialayer")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// On a disk: offline while its volume isn't mounted. (Here the
+	// "volumes" folder is on the same device as its parent, so nothing
+	// under it is a mount point.)
+	vols := t.TempDir()
+	old := volumesDir
+	volumesDir = vols
+	t.Cleanup(func() { volumesDir = old })
+	c.mu.Lock()
+	c.settings.Secondaries = append(c.settings.Secondaries, source{ID: "disk", Folder: filepath.Join(vols, "Disk", "Music")})
+	c.mu.Unlock()
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := mirrorOf(t, c, "disk"); s.State != MirrorOffline {
+		t.Errorf("unmounted disk = %+v", s)
+	}
+	if _, err := os.Stat(filepath.Join(vols, "Disk")); err == nil {
+		t.Error("wrote to an unmounted disk's folder")
+	}
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced {
+		t.Errorf("the other copy = %+v", s)
+	}
+}
+
+// A copy synced before Written was kept is recorded by check() when it
+// finds the library there, even in a sync that then refuses it.
+func TestMirrorRecordsOlderCopiesAsWritten(t *testing.T) {
+	ctx := context.Background()
+	c, _, sec := newMirrorCore(t)
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.settings.Secondaries[0].Written = false
+	c.mu.Unlock()
+	// A newer generation there: refused after check, before any write.
+	p := filepath.Join(sec, ".medialayer", "repo.json")
+	var repo map[string]any
+	b, _ := os.ReadFile(p)
+	if err := json.Unmarshal(b, &repo); err != nil {
+		t.Fatal(err)
+	}
+	repo["generation"] = repo["generation"].(float64) + 5
+	b, _ = json.Marshal(repo)
+	write(t, p, b)
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorError {
+		t.Fatalf("secondary = %+v, want refused", s)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.settings.Secondaries[0].Written {
+		t.Error("not recorded")
+	}
+}
+
+// Settings from before Written was kept take every secondary as written
+// to; new ones keep the flags as they are.
+func TestSettingsFromBeforeTakeSecondariesAsWritten(t *testing.T) {
+	dir := t.TempDir()
+	write(t, filepath.Join(dir, "settings.json"), []byte(`{"folder":"Music","device_id":"d","secondaries":[{"id":"s","folder":"/x"}]}`))
+	c, err := New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.settings.Secondaries[0].Written || !c.settings.WrittenKept {
+		t.Errorf("settings = %+v", c.settings)
+	}
+	_ = c.Close()
+	c2, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c2.Close()
+	if !c2.settings.WrittenKept {
+		t.Error("new settings don't keep the flags")
+	}
+}
+
+func TestDiskOffline(t *testing.T) {
+	vols := t.TempDir()
+	old := volumesDir
+	volumesDir = vols
+	t.Cleanup(func() { volumesDir = old })
+	if err := os.Mkdir(filepath.Join(vols, "Left over"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/", filepath.Join(vols, "Macintosh HD")); err != nil {
+		t.Fatal(err)
+	}
+	for folder, want := range map[string]bool{
+		filepath.Join(vols, "Gone", "Music"):         true,  // not there at all
+		filepath.Join(vols, "Left over", "Music"):    true,  // a folder, not a mounted disk
+		filepath.Join(vols, "Macintosh HD", "Music"): false, // the startup disk's link
+		"/Users/me/Music":                            false,
+	} {
+		if got := diskOffline(folder); got != want {
+			t.Errorf("diskOffline(%s) = %v", folder, got)
+		}
+	}
+	if _, err := os.Stat("/proc/self"); err == nil && !isMountPoint("/proc") {
+		t.Error("/proc isn't taken for a mount point")
+	}
+}

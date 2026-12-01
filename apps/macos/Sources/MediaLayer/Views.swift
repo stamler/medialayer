@@ -1055,6 +1055,7 @@ struct SourcesList: View {
         case "syncing": ProgressView().controlSize(.mini)
         case "paused": Image(systemName: "pause.circle.fill").foregroundStyle(.orange)
         case "error": Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red)
+        case "offline": Image(systemName: "powerplug").font(.caption).foregroundStyle(.secondary)
         case "synced": Image(systemName: "checkmark").font(.caption2).foregroundStyle(.tertiary)
         default: EmptyView()
         }
@@ -1069,6 +1070,7 @@ struct SourcesList: View {
         switch s.state {
         case "paused": return "Paused: \(approvalMessage(s)) Click to review. \(place)"
         case "error": return "Couldn't sync: \(s.error ?? ""). \(place)"
+        case "offline": return "Offline: its disk isn't connected. MediaLayer syncs it again when it is. \(place)"
         case "syncing":
             let why = (s.error ?? "").isEmpty ? "" : "\n\(s.error!)\n"
             switch s.activity {

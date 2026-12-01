@@ -180,6 +180,20 @@ final class AppModel: ObservableObject {
             MainActor.assumeIsolated { self?.refresh() }
         }
         RunLoop.main.add(timer, forMode: .common) // keep polling while menus are open
+        // A copy on a disk that was offline catches up when it is plugged in.
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didMountNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.status.sources?.contains(where: { $0.state == "offline" }) == true else { return }
+                // A sync under way may have checked the disk already: the
+                // next one starts when it ends.
+                Task { @MainActor [weak self] in
+                    while self?.status.isBusy == true { try? await Task.sleep(nanoseconds: 1_000_000_000) }
+                    self?.resync()
+                }
+            }
+        }
         self.timer = timer
         // Space plays and pauses anywhere in the library window. A menu
         // shortcut with no modifier never sees it: the table and lists

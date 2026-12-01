@@ -61,6 +61,10 @@ type source struct {
 	ID     string `json:"id"`
 	Remote string `json:"remote"` // rclone remote in the core's config; "" for a local folder
 	Folder string `json:"folder"` // on the remote, or an absolute local path
+	// Written is set once a sync has written the secondary's member.json
+	// (or found it, or this library's repo.json, there). From then on a
+	// missing folder is never taken for an empty one to fill again.
+	Written bool `json:"written,omitempty"`
 }
 
 // sourceType is the rclone backend, such as "drive", or "local".
@@ -96,7 +100,31 @@ const (
 	MirrorSynced  = "synced"
 	MirrorPaused  = "paused" // waiting for ApproveChanges
 	MirrorError   = "error"
+	MirrorOffline = "offline" // its disk isn't connected; synced when it is
 )
+
+// errOffline: a secondary on a disk that isn't connected.
+var errOffline = errors.New("its disk isn't connected")
+
+// volumesDir is where macOS mounts disks other than the startup disk.
+var volumesDir = "/Volumes"
+
+// diskOffline reports whether a local folder is on a disk under
+// /Volumes that isn't mounted now. An unmounted disk's folder would
+// otherwise be a folder on the startup disk (where /Volumes/<name> can't
+// be made), or on another disk that took the same name.
+func diskOffline(folder string) bool {
+	rel, ok := strings.CutPrefix(filepath.Clean(folder), volumesDir+string(filepath.Separator))
+	if !ok {
+		return false
+	}
+	name, _, _ := strings.Cut(rel, string(filepath.Separator))
+	disk := filepath.Join(volumesDir, name)
+	if st, err := os.Lstat(disk); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return false // the startup disk's own link (/Volumes/Macintosh HD), or one the user made
+	}
+	return !isMountPoint(disk)
+}
 
 // What a syncing secondary waits for once a sync ends, as SourceStatus
 // reports it ("" for anything else).
@@ -695,6 +723,12 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 		if isFull(err) {
 			err = fmt.Errorf("this cloud is full, so the copy here can't be kept up to date (%w)", err)
 		}
+		if errors.Is(err, errOffline) {
+			c.setMirror(s.ID, func(m *mirrorState) {
+				*m = mirrorState{state: MirrorOffline, err: err.Error(), synced: m.synced, version: m.version}
+			})
+			return
+		}
 		c.setMirror(s.ID, func(m *mirrorState) { m.state, m.err, m.approved = MirrorError, err.Error(), "" })
 	}
 	var targets []target
@@ -805,6 +839,9 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 			continue
 		}
 		targets[i].member = m
+		if !t.s.Written {
+			c.markWritten(t.s.ID)
+		}
 	}
 	var live []target
 	for _, t := range targets {
@@ -877,11 +914,23 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 // file and, before the first copy, its member record.
 func (c *Core) check(ctx context.Context, f fs.Fs, s source, repo *repoRecord, device, run string) (target, error) {
 	t := target{s: s, probe: repoDir + "/probe/" + device + "-" + s.ID}
+	if s.Remote == "" && diskOffline(s.Folder) {
+		return t, errOffline
+	}
 	dst, err := c.openJobSource(ctx, s)
 	if err != nil {
 		return t, err
 	}
 	t.dst = dst
+	// Written to before, and now gone: not filled again from scratch (a
+	// folder deleted or moved by hand, a disk not mounted where it was).
+	// One emptied by hand is filled again; one holding files but no
+	// library is refused below, as any such folder is.
+	if s.Written {
+		if _, err := dst.List(ctx, ""); errors.Is(err, fs.ErrorDirNotFound) {
+			return t, errors.New("this copy's folder is missing, so MediaLayer won't make it again and fill it from scratch. If you moved or deleted it on purpose, remove this source and add the folder again")
+		}
+	}
 	have, err := listLibrary(ctx, dst, true)
 	if err != nil {
 		return t, fmt.Errorf("list %s: %w", s.Folder, err)
@@ -904,6 +953,9 @@ func (c *Core) check(ctx context.Context, f fs.Fs, s source, repo *repoRecord, d
 		}
 	} else if !absent(err) {
 		return t, err
+	}
+	if !s.Written && (mine.LibraryID == repo.LibraryID || theirs != nil && theirs.LibraryID == repo.LibraryID) {
+		c.markWritten(s.ID) // a copy from before this was recorded
 	}
 	switch {
 	case theirs == nil && mine.LibraryID != "" && mine.LibraryID != repo.LibraryID:
@@ -964,6 +1016,20 @@ func (c *Core) check(ctx context.Context, f fs.Fs, s source, repo *repoRecord, d
 		t.member = mine
 	}
 	return t, nil
+}
+
+// markWritten records that a secondary has been written to.
+func (c *Core) markWritten(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i := range c.settings.Secondaries {
+		if c.settings.Secondaries[i].ID == id && !c.settings.Secondaries[i].Written {
+			c.settings.Secondaries[i].Written = true
+			if err := c.saveSettings(); err != nil {
+				fs.Errorf(nil, "save settings: %v", err)
+			}
+		}
+	}
 }
 
 // isFull reports errors that mean the cloud or disk has no room left.

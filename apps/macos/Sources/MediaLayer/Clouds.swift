@@ -91,6 +91,7 @@ struct CloudState: Equatable {
             case "syncing": "the sync to \(place) isn't done yet"
             case "paused": "the sync to \(place) is paused"
             case "error": "the last sync to \(place) failed"
+            case "offline": "\(place) isn't connected"
             case "synced": "\(place) has an earlier version of the library; the next sync updates it"
             default: "\(place) hasn't been synced since MediaLayer opened"
             }
