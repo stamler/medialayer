@@ -13,12 +13,14 @@ func TestConfigKeyEncryptsSignIns(t *testing.T) {
 	dir := t.TempDir()
 	conf := filepath.Join(dir, "rclone.conf")
 	t.Cleanup(config.ClearConfigPassword)
-	// A plain config from before the key.
-	write(t, conf, []byte("[proton]\ntype = protondrive\nusername = a@proton.me\nclient_access_token = secret\n"))
 	notice, err := setupConfig(conf, "key-one")
 	if err != nil || notice != "" {
 		t.Fatalf("setupConfig = %q, %v", notice, err)
 	}
+	config.FileSetValue("proton", "type", protonType)
+	config.FileSetValue("proton", "username", "a@proton.me")
+	config.FileSetValue("proton", "client_access_token", "secret")
+	config.SaveConfig()
 	b, _ := os.ReadFile(conf)
 	if !strings.Contains(string(b), encryptedHeader) || strings.Contains(string(b), "secret") {
 		t.Fatalf("config not encrypted:\n%s", b)

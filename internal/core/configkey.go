@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -25,8 +24,7 @@ import (
 const encryptedHeader = "RCLONE_ENCRYPT_V0:"
 
 // setupConfig installs the rclone config at path, encrypted with key
-// when key isn't "". A plain config from before is encrypted now. A
-// config that can't be read with key (the key was lost or replaced) is
+// when key isn't "". A config that can't be read with key (the key was lost or replaced) is
 // set aside, as rclone stops the process on a config it can't read; the
 // returned notice then says the clouds need signing in again.
 func setupConfig(path, key string) (notice string, err error) {
@@ -45,8 +43,7 @@ func setupConfig(path, key string) (notice string, err error) {
 	// An error opening the file is returned, so the app says so and the
 	// user can try again: only a file that opens but can't be read as a
 	// config is set aside.
-	encrypted, err := isEncryptedConfig(path)
-	if err != nil {
+	if _, err := isEncryptedConfig(path); err != nil {
 		return "", err
 	}
 	{
@@ -59,7 +56,6 @@ func setupConfig(path, key string) (notice string, err error) {
 			}
 			fs.Errorf(nil, "couldn't read %s (%v); moved it to %s", path, err, aside)
 			notice = "MediaLayer couldn't unlock its saved sign-ins, so its clouds need connecting again."
-			encrypted = false
 		}
 		config.ClearConfigPassword()
 		if key != "" {
@@ -69,19 +65,6 @@ func setupConfig(path, key string) (notice string, err error) {
 		}
 	}
 	configfile.Install()
-	if key != "" && !encrypted && fileSize(path) > 0 {
-		config.SaveConfig() // encrypts the plain config from before
-		if enc, err := isEncryptedConfig(path); err != nil || !enc {
-			return notice, fmt.Errorf("couldn't encrypt %s", path)
-		}
-		// rclone keeps a plain backup when a save fails partway.
-		old, _ := filepath.Glob(path + ".old*")
-		for _, p := range old {
-			if err := os.Remove(p); err != nil {
-				fs.Errorf(nil, "remove the plain %s: %v", p, err)
-			}
-		}
-	}
 	// rclone reloads the file when it changes, and a file it can't then
 	// decrypt clears the key, so its next save would be plain. Nothing but
 	// this core writes the file.

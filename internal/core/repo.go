@@ -339,8 +339,7 @@ func (c *Core) currentVersion(db *index.DB, newest int, generation int64) (int, 
 		return 0, "", err
 	}
 	local := c.localSnapshot(version)
-	// An index from before versions had ids gets a new version, once.
-	if _, err := os.Stat(local); version > 0 && dirty != "1" && id != "" && err == nil {
+	if _, err := os.Stat(local); version > 0 && dirty != "1" && err == nil {
 		return version, local, nil
 	}
 	version = max(version, newest) + 1
@@ -423,7 +422,7 @@ func (c *Core) publish(ctx context.Context, f fs.Fs) error {
 		}
 	}
 	_, statErr := os.Stat(c.localSnapshot(version))
-	if repo != nil && dirty != "1" && version > 0 && versionID != "" && onPrimary >= version && statErr == nil {
+	if repo != nil && dirty != "1" && version > 0 && onPrimary >= version && statErr == nil {
 		return nil
 	}
 	c.setJob(func(j *jobStatus) { j.Phase, j.Done, j.Total, j.Current = PhasePublishing, 0, 0, "" })

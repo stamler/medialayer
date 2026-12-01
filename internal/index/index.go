@@ -94,10 +94,6 @@ CREATE TABLE IF NOT EXISTS location (
 CREATE INDEX IF NOT EXISTS tag_lookup ON tag (key, value);
 CREATE INDEX IF NOT EXISTS file_sha ON file (sha256);
 CREATE INDEX IF NOT EXISTS file_audio ON file (audio_sha256);
-
--- Playlists were kept here once; they are in the Personal Folder now.
-DROP TABLE IF EXISTS playlist_item;
-DROP TABLE IF EXISTS playlist;
 `
 
 // DB is an open index.

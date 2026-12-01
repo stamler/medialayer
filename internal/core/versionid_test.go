@@ -11,8 +11,7 @@ import (
 	"github.com/rclone/rclone/fs"
 )
 
-// Each version gets an id, naming the one before as its parent; an index
-// from before ids gets one at the next sync.
+// Each version gets an id, naming the one before as its parent.
 func TestVersionsHaveIDs(t *testing.T) {
 	ctx := context.Background()
 	c, _, _ := newMirrorCore(t)
@@ -24,27 +23,14 @@ func TestVersionsHaveIDs(t *testing.T) {
 	if first == "" {
 		t.Fatal("the first version has no id")
 	}
-	v1, _ := metaInt(db, "version")
-	// As an index made before ids were.
-	if err := db.SetMeta("version_id", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := c.sync(ctx); err != nil {
-		t.Fatal(err)
-	}
-	second, _ := db.Meta("version_id")
-	v2, _ := metaInt(db, "version")
-	if second == "" || second == first || v2 != v1+1 {
-		t.Fatalf("after a sync of an index with no id: version %d id %q (was %d %q)", v2, second, v1, first)
-	}
 	_ = db.SetMeta("dirty", "1")
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	third, _ := db.Meta("version_id")
+	second, _ := db.Meta("version_id")
 	parent, _ := db.Meta("version_parent")
-	if third == second || parent != second {
-		t.Fatalf("version id %q, parent %q; want a new id whose parent is %q", third, parent, second)
+	if second == first || parent != first {
+		t.Fatalf("version id %q, parent %q; want a new id whose parent is %q", second, parent, first)
 	}
 }
 

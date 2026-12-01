@@ -139,8 +139,7 @@ another library. The index holds no playlists: they are in each
 device's Personal Folder.
 
 A cloud that gives no hash or size for the snapshot counts as holding
-this device's. An index from before versions had ids gets a new version
-at its next sync. The check hashes the local snapshot on each sync (a few
+this device's. The check hashes the local snapshot on each sync (a few
 MB).
 
 ## Checks before anything is written
