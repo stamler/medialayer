@@ -806,6 +806,19 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 			fail(t.s, inside)
 			continue
 		}
+		// TEMPORARY: layout. A copy of this library that passed every
+		// check moves its music into audio/music/ too (layoutmigrate.go).
+		if t.theirs != nil || t.member.LibraryID == repo.LibraryID {
+			if n, err := moveToLayout(ctx, t.dst); err != nil {
+				if errors.Is(err, errLeaseLost) || ctx.Err() != nil {
+					return err
+				}
+				fail(t.s, fmt.Errorf("move its music into %s: %w", library.MusicDir, err))
+				continue
+			} else if n > 0 {
+				c.stream.forgetAll()
+			}
+		}
 		c.setMirror(t.s.ID, func(m *mirrorState) { m.state, m.err, m.activity = MirrorSyncing, "", "" })
 		good = append(good, t)
 	}

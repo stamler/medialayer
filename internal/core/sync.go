@@ -9,6 +9,8 @@ import (
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/config"
+
+	"github.com/stamler/medialayer/internal/library"
 )
 
 // Phases of the sync job, as Status reports them.
@@ -296,6 +298,15 @@ func (c *Core) syncHeld(ctx context.Context) error {
 	if err := c.checkPrimary(ctx, f); err != nil {
 		return err
 	}
+	// TEMPORARY: layout. Music moves into audio/music/ (layoutmigrate.go).
+	if n, err := moveToLayout(ctx, f); err != nil {
+		return fmt.Errorf("move the primary's music into %s: %w", library.MusicDir, err)
+	} else if n > 0 {
+		c.stream.forgetAll()
+	}
+	c.mu.Lock()
+	c.layoutAudioHashes()
+	c.mu.Unlock()
 	// A second pass happens only when the primary holds a version this
 	// device didn't make or take: another device published the library
 	// while this one indexed it from scratch, or published a newer
@@ -304,6 +315,9 @@ func (c *Core) syncHeld(ctx context.Context) error {
 	for range 2 {
 		if err := c.restore(ctx, f); err != nil {
 			return fmt.Errorf("open the library's .medialayer: %w", err)
+		}
+		if err := layoutIndex(c.currentDB()); err != nil { // TEMPORARY: layout
+			return fmt.Errorf("move the index's paths into %s: %w", library.MusicDir, err)
 		}
 		if err := c.index(ctx, f); err != nil {
 			return err
