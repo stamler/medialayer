@@ -394,10 +394,6 @@ func (c *Core) publish(ctx context.Context, f fs.Fs) error {
 	if err != nil {
 		return err
 	}
-	versionID, err := db.Meta("version_id")
-	if err != nil {
-		return err
-	}
 	// The primary's newest snapshot must be one this device made or
 	// took. Another device's newer version (or another index under this
 	// device's number) is taken rather than overwritten; so is the primary's when this
