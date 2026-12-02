@@ -315,9 +315,14 @@ enum Core {
         try check(id.withCString { MLPromote(UnsafeMutablePointer(mutating: $0)) })
     }
 
-    static func moveSource(_ id: String, into: String) throws {
+    static func moveSource(_ id: String, into: String, name: String) throws {
         try check(id.withCString { i in
-            into.withCString { d in MLMoveSource(UnsafeMutablePointer(mutating: i), UnsafeMutablePointer(mutating: d)) }
+            into.withCString { d in
+                name.withCString { n in
+                    MLMoveSource(UnsafeMutablePointer(mutating: i), UnsafeMutablePointer(mutating: d),
+                                 UnsafeMutablePointer(mutating: n))
+                }
+            }
         })
     }
 

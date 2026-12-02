@@ -306,17 +306,17 @@ func MLPromote(id *C.char) *C.char {
 }
 
 // MLMoveSource moves a source's folder (the primary's or a
-// secondary's) into the folder into on the same account, on the
-// provider's servers, and syncs. It returns at once; MLStatus shows
+// secondary's) into the folder into on the same account, named name
+// ("" keeps its name), on the provider's servers, and syncs. It returns at once; MLStatus shows
 // progress.
 //
 //export MLMoveSource
-func MLMoveSource(id, into *C.char) *C.char {
+func MLMoveSource(id, into, name *C.char) *C.char {
 	c, err := get()
 	if err != nil {
 		return errStr(err)
 	}
-	return errStr(c.MoveSource(C.GoString(id), C.GoString(into)))
+	return errStr(c.MoveSource(C.GoString(id), C.GoString(into), C.GoString(name)))
 }
 
 // MLStartSync re-reads the library folder: restore, index new and changed

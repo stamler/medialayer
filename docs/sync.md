@@ -152,9 +152,11 @@ Source, wherever it is, and `.medialayer` stays at the top.
 
 ## Moving a source's folder
 
-Right-click a source and choose Move… to put its folder (the primary's
-or a copy's) inside another folder on the same account, keeping its
-name. Built in `internal/core/move.go`.
+Right-click a source and choose Move To… to move its folder (the
+primary's or a copy's), with everything in it, into another folder on
+the same account, under a name you give (its current name to start
+with); keeping the place and changing the name renames it. Built in
+`internal/core/move.go`.
 
 - **On the provider's servers only.** Google Drive and Proton Drive move
   the folder in one step; an SMB share renames it, within the same share;

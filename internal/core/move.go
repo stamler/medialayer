@@ -37,12 +37,20 @@ func movable(t string) error {
 	return fmt.Errorf("a %s folder can't be moved here", t)
 }
 
-// moveTarget is where folder goes when moved into into, on a source of
-// type t: into/<the folder's name>. It refuses what would not be one
-// quick move on the provider.
-func moveTarget(t, folder, into string) (string, error) {
+// moveTarget is where folder goes when moved into into under the name
+// name ("" keeps its name), on a source of type t: into/name. It
+// refuses what would not be one quick move on the provider.
+func moveTarget(t, folder, into, name string) (string, error) {
 	if err := movable(t); err != nil {
 		return "", err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		name = path.Base(filepath.ToSlash(folder))
+	}
+	if name == "." || name == ".." || strings.ContainsAny(name, "/\x00") ||
+		(t == smbType && strings.ContainsAny(name, `\:*?"<>|`)) {
+		return "", fmt.Errorf("%q can't be a folder's name", name)
 	}
 	var to string
 	if t == "local" {
@@ -50,7 +58,7 @@ func moveTarget(t, folder, into string) (string, error) {
 			return "", fmt.Errorf("%q is not a folder path", into)
 		}
 		into = filepath.Clean(into)
-		to = filepath.Join(into, filepath.Base(folder))
+		to = filepath.Join(into, name)
 		if to == folder {
 			return "", errors.New("the folder is there already")
 		}
@@ -65,7 +73,7 @@ func moveTarget(t, folder, into string) (string, error) {
 			return "", fmt.Errorf("%q is not a folder path", into)
 		}
 	}
-	to = path.Join(into, path.Base(folder))
+	to = path.Join(into, name)
 	if to == folder {
 		return "", errors.New("the folder is there already")
 	}
@@ -85,10 +93,10 @@ func moveTarget(t, folder, into string) (string, error) {
 }
 
 // MoveSource moves the folder of source id (the primary or a secondary)
-// into the folder into on the same account, keeping its name, and then
-// syncs. into is a folder on the source's remote ("" for the top of the
-// drive), or an absolute path for a local folder.
-func (c *Core) MoveSource(id, into string) error {
+// into the folder into on the same account, as name ("" keeps its
+// name), and then syncs. into is a folder on the source's remote (""
+// for the top of the drive), or an absolute path for a local folder.
+func (c *Core) MoveSource(id, into, name string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.jobDone != nil {
@@ -101,7 +109,7 @@ func (c *Core) MoveSource(id, into string) error {
 	if !ok {
 		return fmt.Errorf("no source %s", id)
 	}
-	to, err := moveTarget(s.sourceType(), s.Folder, into)
+	to, err := moveTarget(s.sourceType(), s.Folder, into, name)
 	if err != nil {
 		return err
 	}

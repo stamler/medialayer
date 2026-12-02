@@ -11,24 +11,31 @@ import (
 
 func TestMoveTarget(t *testing.T) {
 	for _, tc := range []struct {
-		typ, folder, into, want, err string
+		typ, folder, into, name, want, err string
 	}{
-		{"drive", "Music", "Media", "Media/Music", ""},
-		{"drive", "Old/Music", "", "Music", ""},
-		{"drive", "Music", "Music/Sub", "", "into itself"},
-		{"drive", "Music", "Music", "", "into itself"},
-		{"drive", "Old/Music", "Old", "", "there already"},
-		{"drive", "Music", "MusicB", "MusicB/Music", ""},
-		{"protondrive", "Music", "A/B", "A/B/Music", ""},
-		{"smb", "share/Music", "share/Media", "share/Media/Music", ""},
-		{"smb", "share/Music", "other/Media", "", "another share"},
-		{"smb", "share/Music", "", "", "inside a share"},
-		{"local", "/Volumes/D/Music", "/Volumes/D/Media", "/Volumes/D/Media/Music", ""},
-		{"local", "/Volumes/D/Music", "relative", "", "not a folder path"},
-		{"local", "/Volumes/D/Music", "/Volumes/D/Music/x", "", "into itself"},
-		{"s3", "bucket/Music", "bucket/Media", "", "can't be moved"},
+		{"drive", "Music", "Media", "", "Media/Music", ""},
+		{"drive", "Old/Music", "", "", "Music", ""},
+		{"drive", "Music", "Music/Sub", "", "", "into itself"},
+		{"drive", "Music", "Music", "", "", "into itself"},
+		{"drive", "Old/Music", "Old", "", "", "there already"},
+		{"drive", "Music", "MusicB", "", "MusicB/Music", ""},
+		{"protondrive", "Music", "A/B", "", "A/B/Music", ""},
+		{"smb", "share/Music", "share/Media", "", "share/Media/Music", ""},
+		{"smb", "share/Music", "other/Media", "", "", "another share"},
+		{"smb", "share/Music", "", "", "", "inside a share"},
+		{"local", "/Volumes/D/Music", "/Volumes/D/Media", "", "/Volumes/D/Media/Music", ""},
+		{"local", "/Volumes/D/Music", "relative", "", "", "not a folder path"},
+		{"local", "/Volumes/D/Music", "/Volumes/D/Music/x", "", "", "into itself"},
+		{"s3", "bucket/Music", "bucket/Media", "", "", "can't be moved"},
+		{"drive", "Music", "Media", "Tunes", "Media/Tunes", ""},
+		{"drive", "Old/Music", "Old", "Tunes", "Old/Tunes", ""},
+		{"drive", "Music", "", "  ", "", "there already"},
+		{"drive", "Music", "Media", "a/b", "", "can't be a folder's name"},
+		{"drive", "Music", "Media", "..", "", "can't be a folder's name"},
+		{"smb", "share/Music", "share/Media", "a:b", "", "can't be a folder's name"},
+		{"local", "/Volumes/D/Music", "/Volumes/D", "Tunes", "/Volumes/D/Tunes", ""},
 	} {
-		got, err := moveTarget(tc.typ, tc.folder, tc.into)
+		got, err := moveTarget(tc.typ, tc.folder, tc.into, tc.name)
 		if tc.err != "" {
 			if err == nil || !strings.Contains(err.Error(), tc.err) {
 				t.Errorf("%s %s into %q: err = %v, want %q", tc.typ, tc.folder, tc.into, err, tc.err)
@@ -41,9 +48,9 @@ func TestMoveTarget(t *testing.T) {
 	}
 }
 
-func moveJob(t *testing.T, c *Core, id, into string) {
+func moveJob(t *testing.T, c *Core, id, into, name string) {
 	t.Helper()
-	if err := c.MoveSource(id, into); err != nil {
+	if err := c.MoveSource(id, into, name); err != nil {
 		t.Fatal(err)
 	}
 	c.mu.Lock()
@@ -69,8 +76,8 @@ func TestMoveSources(t *testing.T) {
 	reads := readsUnder(c, "")
 
 	into := t.TempDir()
-	moveJob(t, c, "sec1", into)
-	sec2 := filepath.Join(into, filepath.Base(sec))
+	moveJob(t, c, "sec1", into, "Renamed copy")
+	sec2 := filepath.Join(into, "Renamed copy")
 	if _, err := os.Stat(filepath.Join(sec2, "audio/music/A/Album/01.flac")); err != nil {
 		t.Fatal(err)
 	}
@@ -83,7 +90,7 @@ func TestMoveSources(t *testing.T) {
 
 	lib2 := filepath.Join(t.TempDir(), filepath.Base(lib))
 	id := c.Status().Sources[0].ID
-	moveJob(t, c, id, filepath.Dir(lib2))
+	moveJob(t, c, id, filepath.Dir(lib2), "")
 	if c.Status().Folder != lib2 {
 		t.Errorf("library folder = %s, want %s", c.Status().Folder, lib2)
 	}
@@ -130,15 +137,15 @@ func TestMoveSourceRefusals(t *testing.T) {
 	if err := c.sync(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.MoveSource("sec1", lib); err == nil || !strings.Contains(err.Error(), "another of the library's folders") {
+	if err := c.MoveSource("sec1", lib, ""); err == nil || !strings.Contains(err.Error(), "another of the library's folders") {
 		t.Errorf("into the primary: err = %v", err)
 	}
-	if err := c.MoveSource("nope", t.TempDir()); err == nil {
+	if err := c.MoveSource("nope", t.TempDir(), ""); err == nil {
 		t.Error("moved an unknown source")
 	}
 	into := t.TempDir()
 	write(t, filepath.Join(into, filepath.Base(sec), "x"), []byte("x"))
-	if err := c.MoveSource("sec1", into); err != nil {
+	if err := c.MoveSource("sec1", into, ""); err != nil {
 		t.Fatal(err)
 	}
 	c.mu.Lock()

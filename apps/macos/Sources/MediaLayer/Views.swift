@@ -311,6 +311,8 @@ struct DriveFolderPicker: View {
     var allowNew = false
     /// The top of the drive can be picked too.
     var allowRoot = false
+    /// Moving a folder: the name it takes inside the folder picked.
+    var moveName: Binding<String>?
     let onPick: (String) throws -> Void
 
     @State private var newName = ""
@@ -358,14 +360,21 @@ struct DriveFolderPicker: View {
                     .disabled(["", ".", ".."].contains(trimmedName) || trimmedName.contains("/"))
                 }
             }
+            if let moveName {
+                TextField("Name", text: moveName).textFieldStyle(.roundedBorder)
+                let name = moveName.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                Text("It becomes “\(path.last ?? rootName)/\(name)”.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
             HStack {
                 if let onCancel { Button("Cancel", action: onCancel).keyboardShortcut(.cancelAction) }
                 Spacer()
-                Button("Use “\(path.last ?? rootName)”") {
+                Button(moveName == nil ? "Use “\(path.last ?? rootName)”" : "Move Into “\(path.last ?? rootName)”") {
                     do { try onPick(current) } catch { self.error = error.localizedDescription }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(path.isEmpty && !allowRoot)
+                .disabled((path.isEmpty && !allowRoot) ||
+                          moveName?.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true)
             }
         }
         .padding(24)
@@ -975,6 +984,7 @@ struct SourcesList: View {
     @State private var approving: CoreStatus.Source?
     @State private var promoting: CoreStatus.Source?
     @State private var moving: CoreStatus.Source?
+    @State private var moveName = ""
     @State private var error: String?
 
     var body: some View {
@@ -1024,12 +1034,13 @@ struct SourcesList: View {
             DriveFolderPicker(
                 remote: source.remote,
                 rootName: rootName(source),
-                title: "Move “\(source.name)”",
-                message: "Pick the folder to move it into. \(SourceIcon.label(source.type)) moves it on its own servers, so nothing is copied, and the library keeps syncing from its new place.",
+                title: "Move “\(source.name)” To…",
+                message: "Open the folder it should go in, and give it a name. The whole folder, with everything in it, is moved there under that name. \(SourceIcon.label(source.type)) moves it on its own servers, so nothing is copied, and the library keeps syncing from its new place.",
                 onCancel: { moving = nil },
-                allowRoot: source.type != "smb"
+                allowRoot: source.type != "smb",
+                moveName: $moveName
             ) { into in
-                try model.moveSource(source.id, into: into)
+                try model.moveSource(source.id, into: into, name: moveName.trimmingCharacters(in: .whitespacesAndNewlines))
                 moving = nil
             }
             .frame(width: 560)
@@ -1059,7 +1070,7 @@ struct SourcesList: View {
                 Button("Review Changes…") { approving = source }
             }
             if ["drive", "protondrive", "smb", "local"].contains(source.type) {
-                Button("Move…") { move(source) }
+                Button("Move To…") { move(source) }
                     .disabled(core.status.isBusy || source.state == "offline")
             }
             if !source.primary {
@@ -1074,18 +1085,24 @@ struct SourcesList: View {
         .onTapGesture { if source.state == "paused" { approving = source } }
     }
 
-    /// Move…: a folder picker on the source's own account.
+    /// Move To…: where on the source's own account, and the name.
     private func move(_ source: CoreStatus.Source) {
-        guard source.type == "local" else { moving = source; return }
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        guard source.type == "local" else {
+            moveName = source.name
+            moving = source
+            return
+        }
+        let panel = NSSavePanel()
         panel.canCreateDirectories = true
-        panel.prompt = "Move Here"
-        panel.message = "Pick the folder to move “\(source.name)” into. It must be on the same disk, so it moves without copying."
+        panel.prompt = "Move"
+        panel.nameFieldLabel = "Name:"
+        panel.nameFieldStringValue = source.name
+        panel.message = "Choose where “\(source.name)” goes and its name. The whole folder is moved there; it must stay on the same disk, so nothing is copied. Pick a name not in use there: if macOS offers to replace a folder, MediaLayer replaces nothing and refuses the move."
         panel.directoryURL = URL(fileURLWithPath: source.folder).deletingLastPathComponent()
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try model.moveSource(source.id, into: url.path) } catch { self.error = error.localizedDescription }
+        do {
+            try model.moveSource(source.id, into: url.deletingLastPathComponent().path, name: url.lastPathComponent)
+        } catch { self.error = error.localizedDescription }
     }
 
     /// The name of the top of a source's account, for the folder picker.
