@@ -326,6 +326,7 @@ struct DriveFolderPicker: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.title)
             Text(message).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 4) {
                 Button(rootName) { path = [] }.buttonStyle(.link)
                 ForEach(path.indices, id: \.self) { i in
@@ -341,6 +342,9 @@ struct DriveFolderPicker: View {
                 }
                 .buttonStyle(.plain)
             }
+            // In a sheet, which sizes to its content, a List with no
+            // height of its own shrinks to a row or two.
+            .frame(minHeight: 120, idealHeight: 360)
             .overlay { if loading { ProgressView() } }
             if let error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
             if allowNew {
@@ -1028,6 +1032,7 @@ struct SourcesList: View {
                 try model.moveSource(source.id, into: into)
                 moving = nil
             }
+            .frame(width: 560)
         }
         .alert("Couldn't change the source", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
         } message: { Text(error ?? "") }
