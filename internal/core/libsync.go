@@ -562,7 +562,8 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		}
 	}
 	syncer := &library.Syncer{Catalog: cat, Primary: cfg(primary, f), Prober: coreProber{tmp: tmp},
-		Settle: settle, Device: device, Writer: true, OutsideChanges: outside, ProbeBudget: probeBudget}
+		Settle: settle, Device: device, Writer: true, OutsideChanges: outside, ProbeBudget: probeBudget,
+		MusicDir: library.MusicDir}
 	syncer.Primary.Rank = 100 // copies come from a Secondary when one has the file
 	folders := map[string]string{primary.ID: fsKey(primary)}
 	for _, t := range targets {
@@ -717,13 +718,123 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			}
 		}
 	}
+	// A folder added with files in it (Adopt): until the user says yes,
+	// nothing changes on it and nothing is imported from it. The plan is
+	// made again as if it were empty, so nothing is imported or taken
+	// from it, and its own actions are dropped; the card shows the first
+	// plan. While files there are still to be read,
+	// it waits without asking: a file not yet read may be a copy that a
+	// rename puts in place, where the plan would otherwise upload.
+	c.mu.Lock()
+	adopting := map[string]bool{}
+	for _, s := range c.settings.Secondaries {
+		if s.Adopt == adoptReview {
+			adopting[s.ID] = true
+		}
+	}
+	c.mu.Unlock()
+	empty := map[string]bool{} // added empty: filled as any new copy
+	for _, s := range in.Secondaries {
+		if adopting[s.ID] && s.Online && s.ListErr == nil && len(s.Files) == 0 {
+			delete(adopting, s.ID)
+			empty[s.ID] = true
+		}
+	}
+	report := *pl                   // what reportPlan shows: the held actions too
+	adoptHeld := map[string]bool{}  // paused for the user's yes
+	adoptWaits := map[string]bool{} // waits for reads
+	if len(adopting) > 0 {
+		occupied := map[string]bool{} // source and path key of each file there
+		for _, s := range in.Secondaries {
+			if adopting[s.ID] {
+				for _, f := range s.Files {
+					occupied[s.ID+"\x00"+s.Rules.Key(f.Path)] = true
+				}
+			}
+		}
+		rules := map[string]library.PathRules{}
+		for _, s := range in.Secondaries {
+			rules[s.ID] = s.Rules
+		}
+		for _, a := range pl.Actions {
+			id := a.Source
+			if a.Op == library.OpImport || a.Op == library.OpRestore {
+				id = a.From.Source
+			}
+			if !adopting[id] {
+				continue
+			}
+			// A copy to a free path changes nothing the folder held. A
+			// file not yet read, or not yet settled (rule 3: new files
+			// all are, at first), may be one a rename puts in place.
+			switch {
+			case a.Op == library.OpNeedFacts || a.Op == library.OpWait && a.Rule == 3:
+				adoptWaits[id] = true
+			case a.Op == library.OpRestore:
+				adoptHeld[id] = true
+			case a.Op == library.OpImport || a.Op == library.OpTrash || a.Op == library.OpMove ||
+				a.Op == library.OpCopy && occupied[id+"\x00"+rules[id].Key(a.To)]:
+				adoptHeld[id] = true
+			}
+		}
+		if len(adoptHeld)+len(adoptWaits) > 0 {
+			again := in
+			again.Secondaries = nil
+			for _, s := range in.Secondaries {
+				if adoptHeld[s.ID] || adoptWaits[s.ID] {
+					cp := *s
+					cp.Files, cp.Trash, cp.ImportsOff = nil, nil, true
+					s = &cp
+				}
+				again.Secondaries = append(again.Secondaries, s)
+			}
+			if pl, _, err = syncer.Decide(ctx, again); err != nil {
+				return wrote, err
+			}
+			var keep []library.Action
+			for _, a := range pl.Actions {
+				if !adoptHeld[a.Source] && !adoptWaits[a.Source] {
+					keep = append(keep, a)
+				}
+			}
+			pl.Actions = keep
+			// The card shows the first plan for the held folders, and
+			// what this one does for every other source.
+			var shown []library.Action
+			for _, a := range report.Actions {
+				id := a.Source
+				if a.Op == library.OpImport || a.Op == library.OpRestore {
+					id = a.From.Source
+				}
+				if adoptHeld[id] || adoptWaits[id] {
+					shown = append(shown, a)
+				}
+			}
+			for _, a := range keep {
+				if a.Op == library.OpImport || a.Op == library.OpRestore {
+					if adoptHeld[a.From.Source] || adoptWaits[a.From.Source] {
+						continue
+					}
+				}
+				shown = append(shown, a)
+			}
+			report.Actions = shown
+			for id := range adoptWaits {
+				pl.States[id] = library.StateIncomplete // read, then asked
+			}
+			for id := range adoptHeld {
+				if !adoptWaits[id] {
+					pl.States[id] = library.StatePaused
+				}
+			}
+		}
+	}
 	// A demoted primary (ReviewFirst): anything the Sync would remove or
 	// replace there was changed on it since the last check, so its
 	// actions wait for the user's yes (Approve).
 	c.mu.Lock()
 	strict := c.settings.ReviewFirst
 	c.mu.Unlock()
-	report := *pl // what reportPlan shows: the held actions too
 	held := false
 	if strict != "" {
 		occupied := map[string]bool{} // the paths that hold a file there
@@ -776,7 +887,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	// What copies cut short left behind goes, under the lock.
 	for _, src := range append([]*library.Source{in.Primary}, in.Secondaries...) {
 		fsys := env.Fs[src.ID]
-		if fsys == nil || res.Failed[src.ID] != nil {
+		if fsys == nil || res.Failed[src.ID] != nil || adoptHeld[src.ID] || adoptWaits[src.ID] {
 			continue
 		}
 		for _, p := range src.Leftovers {
@@ -798,6 +909,15 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		// it syncs as any Secondary.
 		c.settings.ReviewFirst = ""
 		_ = c.saveSettings()
+	}
+	for i := range c.settings.Secondaries {
+		// An added folder that is a synced copy now syncs as any other.
+		s := &c.settings.Secondaries[i]
+		if s.Adopt != "" && (empty[s.ID] || !adoptHeld[s.ID] && !adoptWaits[s.ID] && res.Failed[s.ID] == nil &&
+			pl.States[s.ID] == library.StateSynced) {
+			s.Adopt = ""
+			_ = c.saveSettings()
+		}
 	}
 	if syncer.OutOfTime {
 		c.settleAgain = true // more to read: the next Sync goes on soon
@@ -829,9 +949,18 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			c.settleAgain = true // a file to look at again once Settled
 		}
 	}
+	if len(adoptWaits) > 0 {
+		c.settleAgain = true // an added folder's files, read or settled next
+	}
 	c.mu.Unlock()
 	report.States = pl.States
+	c.mu.Lock()
+	c.adoptHeld = adoptHeld
+	c.mu.Unlock()
 	c.reportPlan(&report, in, targets, res)
+	c.mu.Lock()
+	c.adoptHeld = nil
+	c.mu.Unlock()
 	return wrote, nil
 }
 
@@ -876,8 +1005,11 @@ func (c *Core) reportPlan(pl *library.Plan, in library.Input, targets []target, 
 				}
 			}
 		}
-		var copies, replaces, tagOnly, trash int
+		var copies, replaces, tagOnly, trash, moves, imports int
 		for _, a := range pl.Actions {
+			if a.Op == library.OpImport && a.From.Source == id {
+				imports++
+			}
 			if a.Source != id {
 				continue
 			}
@@ -894,7 +1026,7 @@ func (c *Core) reportPlan(pl *library.Plan, in library.Input, targets []target, 
 					replaces++
 				}
 			case library.OpMove:
-				copies++
+				moves++
 			case library.OpTrash:
 				trash++
 			}
@@ -908,13 +1040,18 @@ func (c *Core) reportPlan(pl *library.Plan, in library.Input, targets []target, 
 		pid := c.primaryID()
 		primaryPaused := pl.States[pid] == library.StatePaused
 		strict := c.settings.ReviewFirst == id
+		adopt := c.adoptHeld[id]
 		c.mu.Unlock()
 		key := pauseKey(pl)
 		kind, why := pauseWhy(pl, id, strict)
+		if adopt && st == library.StatePaused && !pl.Stopped {
+			kind, why = pauseReview, "this folder already held files when it was added, so nothing changes on it, and nothing is imported from it, until you apply the changes"
+		}
 		activity := waitsFor(pl, id, pid)
 		c.setMirror(id, func(m *mirrorState) {
 			m.pending, m.pauseKind, m.activity = key, kind, ""
 			m.copies, m.replaces, m.deletes, m.tagOnly = copies, replaces, trash, tagOnly
+			m.moves, m.imports = moves, imports
 			m.err, m.limit = "", -1 // no daily limit: the rules pause instead
 			switch {
 			case pl.Stopped && kind == pauseLibrary:

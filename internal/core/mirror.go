@@ -65,7 +65,19 @@ type source struct {
 	// (or found it, or this library's repo.json, there). From then on a
 	// missing folder is never taken for an empty one to fill again.
 	Written bool `json:"written,omitempty"`
+	// Adopt is set for a folder added as a source, until its first sync
+	// that leaves it synced: the folder may hold music already, so that
+	// sync changes nothing on it, and imports nothing from it, until the
+	// user has seen what it would do and said yes (adoptReview, then
+	// adoptApproved).
+	Adopt string `json:"adopt,omitempty"`
 }
+
+// States of a source's Adopt.
+const (
+	adoptReview   = "review"
+	adoptApproved = "approved"
+)
 
 // sourceType is the rclone backend, such as "drive", or "local".
 func (s source) sourceType() string {
@@ -80,6 +92,7 @@ type mirrorState struct {
 	state                     string // MirrorSyncing, MirrorSynced, MirrorPaused or MirrorError
 	copies, replaces, deletes int    // pending when paused, else done in the last sync
 	tagOnly                   int    // of replaces, those only retagged
+	moves, imports            int    // of the same: renames on the folder's own server, and files imported from it
 	recent                    int    // when paused: changes counted in the last day before this sync
 	limit                     int    // when paused: the most changes a day allows; -1 when any change asks
 	err                       string
@@ -147,6 +160,11 @@ type SourceStatus struct {
 	// TagOnly is how many of Replaces are tag edits, with the same audio
 	// on both sides. They don't count toward the day's limit.
 	TagOnly int `json:"tag_only,omitempty"`
+	// Moves are files renamed into place on the folder's own server
+	// (nothing uploaded), and Imports files copied from it into the
+	// library, which it lacked.
+	Moves   int `json:"moves,omitempty"`
+	Imports int `json:"imports,omitempty"`
 	// Recent, when paused, is how many removals and replacements were made
 	// in the last 24 hours before this sync, and Limit the most the day
 	// allows without asking.
@@ -195,6 +213,7 @@ func (c *Core) sourcesLocked() []SourceStatus {
 				st.Version = m.version
 			}
 			st.Copies, st.Replaces, st.Deletes, st.TagOnly = m.copies, m.replaces, m.deletes, m.tagOnly
+			st.Moves, st.Imports = m.moves, m.imports
 			if m.state == MirrorPaused && m.limit >= 0 {
 				limit := m.limit
 				st.Recent, st.Limit = m.recent, &limit
@@ -239,7 +258,9 @@ func checkLocalFolder(folder string) error {
 
 // AddSecondary adds a folder as a secondary and starts a sync, which
 // copies the library to it. remote is a connected rclone remote, or ""
-// for a local folder (an absolute path).
+// for a local folder (an absolute path). The folder may hold music
+// already: its first sync waits for the user's yes before it changes
+// anything there or imports anything from it (source.Adopt).
 func (c *Core) AddSecondary(remote, folder string) error {
 	if remote == "" {
 		folder = filepath.Clean(folder)
@@ -282,7 +303,7 @@ func (c *Core) AddSecondary(remote, folder string) error {
 			return fmt.Errorf("%s is already a secondary, or overlaps one", folder)
 		}
 	}
-	c.settings.Secondaries = append(c.settings.Secondaries, source{ID: index.NewID(), Remote: remote, Folder: folder})
+	c.settings.Secondaries = append(c.settings.Secondaries, source{ID: index.NewID(), Remote: remote, Folder: folder, Adopt: adoptReview})
 	if err := c.saveSettings(); err != nil {
 		c.settings.Secondaries = c.settings.Secondaries[:len(c.settings.Secondaries)-1]
 		c.mu.Unlock()
@@ -342,6 +363,11 @@ func (c *Core) ApproveChanges(id string) error {
 	case pauseReview:
 		if c.settings.ReviewFirst == id {
 			c.settings.ReviewFirst = ""
+		}
+		for i := range c.settings.Secondaries {
+			if s := &c.settings.Secondaries[i]; s.ID == id && s.Adopt == adoptReview {
+				s.Adopt = adoptApproved
+			}
 		}
 	}
 	if m.pauseKind == pauseImports || m.pauseKind == pauseReview {
@@ -965,8 +991,8 @@ func (c *Core) check(ctx context.Context, f fs.Fs, s source, repo *repoRecord, d
 	switch {
 	case theirs == nil && mine.LibraryID != "" && mine.LibraryID != repo.LibraryID:
 		return t, errors.New("this folder holds part of a different MediaLayer library; pick an empty folder")
-	case theirs == nil && mine.LibraryID == "" && len(have.files) > 0:
-		return t, errors.New("this folder isn't empty and isn't a copy of this library; pick an empty folder")
+	case theirs == nil && mine.LibraryID == "" && len(have.files) > 0 && s.Adopt == "":
+		return t, errors.New("this folder isn't empty and isn't a copy of this library; to bring its music in, remove this source and add the folder again")
 	case theirs != nil && theirs.LibraryID != repo.LibraryID:
 		return t, errors.New("this folder holds a different MediaLayer library; pick an empty folder or a copy of this library")
 	case theirs != nil && theirs.Generation > repo.Generation && theirs.Primary.Replica == s.ID &&

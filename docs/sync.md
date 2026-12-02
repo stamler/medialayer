@@ -193,7 +193,10 @@ with); keeping the place and changing the name renames it. Built in
 A secondary is synced only if it is safe to write:
 
 - It is empty, or a copy of this library (its `repo.json` or `member.json`
-  names the same library id). A folder holding anything else is refused.
+  names the same library id), or a folder added with music in it, which
+  waits for the user's yes (see "Adding a folder that already holds
+  music"). A folder holding anything else is refused: only a secondary
+  from settings older than that can be one.
 - Its `repo.json` does not name a newer generation (a newer primary).
 - It is not the primary, inside it, or holding it, however it was reached
   (another sign-in to the same account, a shortcut, a local path). A probe
@@ -211,6 +214,50 @@ A secondary is synced only if it is safe to write:
 
 Nothing is written to the primary for these checks, so a full primary
 doesn't block them.
+
+## Adding a folder that already holds music
+
+Add Source takes any folder. A folder that holds files when it is added
+(`adopt` in its settings) is synced by the usual rules, with one
+difference until the user says yes: none of its files change, and
+nothing is imported or restored from it. Only its `.medialayer` folder
+is written (the probe, `member.json`, the library's records), as for any
+copy; removing the source leaves that folder there. The card shows what
+the yes would do:
+
+- **Rename into place**, on the folder's own storage (a server-side move
+  on Drive, Proton and SMB, a rename on a disk), every file whose bytes
+  are a Library file's but at another path, such as `Beatles/Abbey
+  Road/01.flac` for `audio/music/Beatles/Abbey Road/01.flac` (rule 15).
+  Nothing is uploaded for these.
+- **Import** each Audio or Companion File the Library lacks (rule 18).
+  One outside the media folders (`audio/`, `video/`, `photos/`) is
+  imported under `audio/music/` at its own path, and the folder's file is
+  renamed there too. This holds for any copy, not only an added folder. A file already in the
+  Library, byte for byte, is never imported: rule 15 comes first.
+- **Copy** in only the Library files the folder lacks after the renames.
+- **Trash** what the rules trash (a second copy of a file already in
+  place, a deleted file). Files that aren't music stay where they are.
+
+While files on the folder are still to be read for their hashes (a disk,
+SMB without the helper, Proton), or to settle (rule 3: every file is new
+at first), the sync waits without asking and changes nothing on it: a
+file not yet read may be one that a rename puts in place, where the plan
+would otherwise upload it. An empty folder
+is filled as any new copy, without asking. After the yes, the next syncs
+go on as for any copy until it is synced; then `adopt` is cleared. The
+yes is for the folder, not for the exact list: a file added to it
+between the card and the yes goes through too.
+
+A retagged copy (same audio, other bytes) is not the same file: at a
+Library Path it is replaced (rule 17); at another path it is imported,
+and the two are Duplicates (rule 18), as library-spec.md says.
+
+**The rule throughout:** when a file is identical to one that belongs
+elsewhere on the same storage, MediaLayer renames it there, on the
+server, instead of uploading a copy (rules 8, 15, 18; the move of a
+whole source's folder, above; the switch of a primary). Bytes cross the
+network only for a file the storage lacks.
 
 ## Deciding what to change
 

@@ -144,6 +144,8 @@ type Syncer struct {
 	// passed to the plan (Input).
 	OutsideChanges                           int
 	AcceptChanges, RestoreOld, ContinueFewer bool
+	// MusicDir is passed to the plan (Input).
+	MusicDir string
 	// ProbeBudget, when not 0, is how long one Sync may spend reading
 	// files for their facts; the files left wait for the next Sync.
 	ProbeBudget time.Duration
@@ -192,7 +194,7 @@ func (s *Syncer) Plan(ctx context.Context) (*Plan, Input, error) {
 	s.OutOfTime, s.planStart = false, time.Now()
 	in := Input{Writer: s.Writer, Device: s.Device, Now: now(), Catalog: s.Catalog,
 		OutsideChanges: s.OutsideChanges, AcceptChanges: s.AcceptChanges, RestoreOld: s.RestoreOld,
-		ContinueFewer: s.ContinueFewer}
+		ContinueFewer: s.ContinueFewer, MusicDir: s.MusicDir}
 	in.Primary = s.list(ctx, s.Primary, true, in.Now)
 	if in.Primary.Online && in.Primary.Complete {
 		in.Primary.Absent = s.Settle.absent(s.Primary.ID, s.Catalog, in.Primary.Files, in.Now)

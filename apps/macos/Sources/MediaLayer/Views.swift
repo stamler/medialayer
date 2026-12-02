@@ -1164,6 +1164,8 @@ struct SourcesList: View {
             let retagged = (s.tagOnly ?? 0) > 0 ? " (\(s.tagOnly ?? 0) only retagged)" : ""
             parts.append("replace \(s.replaces) files that differ\(retagged), keeping the old ones in its trash")
         }
+        if let n = s.imports, n > 0 { parts.append("import \(n) files the library lacks into it") }
+        if let n = s.moves, n > 0 { parts.append("rename \(n) files into place on the folder's own storage, uploading nothing") }
         if s.copies > 0 { parts.append("copy \(s.copies) files") }
         if !parts.isEmpty { message += " Going on would " + parts.joined(separator: ", ") + "." }
         return message + " The trash keeps files for 30 days."
@@ -1259,7 +1261,7 @@ struct AddSourceSheet: View {
                 remote: account,
                 rootName: smbHost ?? (proton ? "Proton Drive" : "My Drive"),
                 title: "Pick the folder for the copy",
-                message: "MediaLayer copies the library here and keeps it in step with the primary, one way. Files it removes or replaces go to the folder's .medialayer/trash for 30 days.",
+                message: "MediaLayer copies the library here and keeps it in step with the primary, one way. A folder that already holds music is fine: before anything changes there, you see what MediaLayer would import from it, rename into place and copy. Files it removes or replaces go to the folder's .medialayer/trash for 30 days.",
                 onCancel: { self.account = nil; browsingProton = false },
                 allowNew: true
             ) { folder in

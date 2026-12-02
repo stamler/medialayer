@@ -81,7 +81,10 @@ type Core struct {
 	// healPrimary: this device moved the primary (Move…), so the next
 	// write of repo.json names its new folder (healPrimaryFolder).
 	healPrimary bool
-	hash        hashState // the background hash pass
+	// adoptHeld are the added folders a sync holds for the user's yes,
+	// while it reports its plan (source.Adopt).
+	adoptHeld map[string]bool
+	hash      hashState // the background hash pass
 	// hashWrite is held by the hash pass while it writes the index; a job
 	// takes it once after stopping the pass, so no write lands after.
 	hashWrite sync.Mutex

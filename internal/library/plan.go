@@ -77,6 +77,9 @@ type Input struct {
 	AcceptChanges, RestoreOld bool
 	// ContinueFewer: the user selected "This is correct, continue".
 	ContinueFewer bool
+	// MusicDir, if set, is where a file new on a Secondary outside the
+	// audio folder is imported (ImportPath).
+	MusicDir string
 }
 
 // Op is what an action does.
@@ -1514,7 +1517,7 @@ func (sp *secPass) rule18(files []*File) {
 			sp.note(Action{Rule: 18, Op: OpNotImported, Source: sp.s.ID, Path: f.Path, Reason: why})
 			continue
 		}
-		t := sp.importFile(18, f, f.Path)
+		t := sp.importFile(18, f, ImportPath(sp.p.in.MusicDir, f.Path, sp.p.in.Primary.Rules.Key))
 		if sp.s.Rules.Key(t.Path) != sp.s.Rules.Key(f.Path) {
 			// Statement 7: the Primary took another path; the file here is
 			// now a copy at a different path (rule 15).

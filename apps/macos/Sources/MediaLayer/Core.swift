@@ -30,6 +30,8 @@ struct CoreStatus: Decodable, Equatable {
         var replaces = 0
         var deletes = 0
         var tagOnly: Int? // of replaces, files only retagged (same audio)
+        var moves: Int? // files renamed into place on the folder's own storage
+        var imports: Int? // files imported from the folder into the library
         var recent: Int? // when paused: files removed or replaced in the last day
         var limit: Int? // when paused: how many a day allows without asking
         var error: String?

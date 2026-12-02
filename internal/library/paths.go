@@ -184,6 +184,29 @@ const MusicDir = "audio/music"
 // InMusic reports whether p is under MusicDir.
 func InMusic(p string) bool { return strings.HasPrefix(p, MusicDir+"/") }
 
+// MediaRoots are the top folders of a Source that hold media: audio
+// (MusicDir) and the folders to come beside it.
+var MediaRoots = []string{"audio", "video", "photos"}
+
+// ImportPath is where a file new on a Secondary at p goes on the
+// Primary: its own path, under music (MusicDir, when set) if it is
+// outside the media folders, as in a folder of music added as a source,
+// laid out as Artist/Album/... The file on the Secondary is then moved
+// there too, on its own server (rule 18, statement 7). key is the
+// Primary's name key (PathRules.Key), which may ignore case.
+func ImportPath(music, p string, key func(string) string) string {
+	if music == "" {
+		return p
+	}
+	top, _, _ := strings.Cut(p, "/")
+	for _, r := range MediaRoots {
+		if key(top) == key(r) && strings.Contains(p, "/") {
+			return p
+		}
+	}
+	return music + "/" + p
+}
+
 // Ignored reports a path that MediaLayer ignores on every Source (Part
 // 3, "Files that MediaLayer ignores"): each top-level folder whose name
 // starts with ".medialayer" (the folder itself, and the renamed folders

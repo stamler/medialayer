@@ -21,10 +21,13 @@ copies.
 
 ## Today
 
-Add Source refuses a folder that holds anything but this library, since
-sync would overwrite it ("Checks before anything is written" in
-sync.md). So a folder of music can't be added at all, not even a
-near-copy (the same albums, other modification times or tags).
+Add Source takes a folder that already holds music (sync.md, "Adding a
+folder that already holds music"): its first sync waits for the user's
+yes, then renames the files the library has into place on the folder's
+own storage, imports what the library lacks under `audio/music/`, and
+copies in only the rest. That covers section 4 for files the same byte
+for byte; the comparison, review and add-only merge below are still to
+build.
 
 ## What the user sees
 

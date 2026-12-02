@@ -1,0 +1,148 @@
+package core
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A folder that already holds music, added as a source: its first sync
+// changes nothing there and imports nothing from it until the user says
+// yes. Then the files the library has are renamed into place on the
+// folder's own disk (the same inode: nothing copied), the one the
+// library lacks is imported under audio/music/, only the rest of the
+// library is copied in, and nothing of the folder's goes to its trash.
+func TestAdoptFolderWithMusic(t *testing.T) {
+	ctx := context.Background()
+	c, lib, sec := newMirrorCore(t)
+	c.mu.Lock()
+	c.settings.Secondaries[0].Adopt = adoptReview
+	c.mu.Unlock()
+	same := map[string]string{ // on the folder -> its Library Path
+		"A/Album/01.flac": "audio/music/A/Album/01.flac",
+		"B/Other/01.flac": "audio/music/B/Other/01.flac",
+		"Old/dupe.flac":   "audio/music/A/Album/02.flac",
+	}
+	before := map[string]os.FileInfo{}
+	for p, lp := range same {
+		b, err := os.ReadFile(filepath.Join(lib, lp))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(sec, p), b)
+		before[p], _ = os.Stat(filepath.Join(sec, p))
+	}
+	write(t, filepath.Join(sec, "New/Album/01.flac"), encodedFLAC(t, "New", 7, 4096))
+	write(t, filepath.Join(sec, "readme.doc"), []byte("not music"))
+
+	// New files settle first (rule 3): until then the folder waits,
+	// unchanged, and isn't shown as synced.
+	c.mu.Lock()
+	c.settleWindow = 50 * time.Millisecond
+	c.mu.Unlock()
+	for i := 0; ; i++ {
+		if err := c.sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		s := mirrorOf(t, c, "sec1")
+		if s.State == MirrorPaused || i == 5 {
+			if i == 0 {
+				t.Fatal("asked before the new files settled")
+			}
+			break
+		}
+		if s.State != MirrorSyncing {
+			t.Fatalf("sync %d = %+v, want waiting", i, s)
+		}
+		if _, err := os.Stat(filepath.Join(sec, "audio/music/Extras/01.txt")); !os.IsNotExist(err) {
+			t.Fatalf("sync %d copied before the card (%v)", i, err)
+		}
+		time.Sleep(60 * time.Millisecond)
+	}
+	s := mirrorOf(t, c, "sec1")
+	if s.State != MirrorPaused || s.Moves != 4 || s.Imports != 1 || s.Copies != 61 || s.Deletes != 0 ||
+		!strings.Contains(s.Error, "already held files") {
+		t.Fatalf("first sync = %+v, want a pause for 4 renames, 1 import and 61 copies", s)
+	}
+	for p := range same {
+		if _, err := os.Stat(filepath.Join(sec, p)); err != nil {
+			t.Errorf("%s changed before the yes: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(lib, "audio/music/New/Album/01.flac")); !os.IsNotExist(err) {
+		t.Errorf("imported before the yes (%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(sec, "audio/music/Extras/01.txt")); !os.IsNotExist(err) {
+		t.Errorf("copied before the yes (%v)", err)
+	}
+
+	if err := c.ApproveChanges("sec1"); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(c)
+	for range 3 { // the import's Check, then its copy is in place
+		if mirrorOf(t, c, "sec1").State == MirrorSynced {
+			break
+		}
+		if err := c.sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced {
+		t.Fatalf("after the yes = %+v", s)
+	}
+	for p, lp := range same {
+		got, err := os.Stat(filepath.Join(sec, lp))
+		if err != nil {
+			t.Errorf("%s: %v", lp, err)
+			continue
+		}
+		if !os.SameFile(before[p], got) {
+			t.Errorf("%s was copied to %s, not renamed", p, lp)
+		}
+		if _, err := os.Stat(filepath.Join(sec, p)); !os.IsNotExist(err) {
+			t.Errorf("%s is still there (%v)", p, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(lib, "audio/music/New/Album/01.flac")); err != nil {
+		t.Errorf("the new album wasn't imported under audio/music: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sec, "audio/music/New/Album/01.flac")); err != nil {
+		t.Errorf("the new album wasn't moved into place on the folder: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sec, "readme.doc")); err != nil {
+		t.Errorf("a file that isn't music went: %v", err)
+	}
+	if tr := trashed(t, sec); len(tr) != 0 {
+		t.Errorf("trashed %v", tr)
+	}
+	c.mu.Lock()
+	adopt := c.settings.Secondaries[0].Adopt
+	c.mu.Unlock()
+	if adopt != "" {
+		t.Errorf("Adopt = %q once synced", adopt)
+	}
+}
+
+// An empty folder added as a source is filled without asking.
+func TestAdoptEmptyFolderAsksNothing(t *testing.T) {
+	c, _, _ := newMirrorCore(t)
+	c.mu.Lock()
+	c.settings.Secondaries[0].Adopt = adoptReview
+	c.mu.Unlock()
+	if err := c.sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Copies != 64 {
+		t.Fatalf("secondary = %+v, want synced with 64 copies", s)
+	}
+	c.mu.Lock()
+	adopt := c.settings.Secondaries[0].Adopt
+	c.mu.Unlock()
+	if adopt != "" {
+		t.Errorf("Adopt = %q once synced", adopt)
+	}
+}

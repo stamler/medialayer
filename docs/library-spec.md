@@ -309,7 +309,9 @@ rules 7 to 12 to the Primary first. Then MediaLayer applies rules 13 to
     the name. In each case, MediaLayer then replaces the file on the
     Secondary with the Library file.
 18. **The file is at a New Path:** MediaLayer imports the file to the
-    Primary at the same Relative Path. Then MediaLayer copies the file
+    Primary at the same Relative Path (under `audio/music/` when it is
+    outside `audio/`, and the file on the Secondary is then moved
+    there). Then MediaLayer copies the file
     to each other Secondary. When a Library file has the same Audio Hash,
     the imported file and that Library file are Duplicates.
     MediaLayer does not import the file in these three cases:
