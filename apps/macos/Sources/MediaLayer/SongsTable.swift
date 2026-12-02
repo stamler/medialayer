@@ -61,17 +61,69 @@ final class SongsTableFeed: ObservableObject {
 struct SongsTable: NSViewRepresentable {
     let model: AppModel
     @Binding var selection: Set<Track.ID>
+    /// The height of the status bar along the window's bottom edge.
+    var bottomBar: CGFloat = 0
 
     func makeCoordinator() -> SongsTableController { SongsTableController(model: model) }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> ClearOfBottomBar {
         context.coordinator.selection = $selection
-        return context.coordinator.scrollView
+        let view = ClearOfBottomBar(context.coordinator.scrollView)
+        view.bottomBar = bottomBar
+        return view
     }
 
-    func updateNSView(_ view: NSScrollView, context: Context) {
+    func updateNSView(_ view: ClearOfBottomBar, context: Context) {
+        view.bottomBar = bottomBar
         context.coordinator.selection = $selection
         context.coordinator.selectionChanged(selection)
+    }
+}
+
+/// Holds the table's scroll view clear of the status bar. Scrolled to the
+/// end, the last row bounced back under the bar, as if the split view's
+/// pane ran on under it to the window's bottom edge. This measures how far
+/// the pane runs under the bar, if at all, and ends the scroll view above
+/// it.
+final class ClearOfBottomBar: NSView {
+    private let content: NSView
+    var bottomBar: CGFloat = 0 {
+        didSet { if bottomBar != oldValue { needsLayout = true } }
+    }
+
+    init(_ content: NSView) {
+        self.content = content
+        super.init(frame: .zero)
+        addSubview(content)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layout() {
+        super.layout()
+        // In window coordinates, whose origin is the bottom edge.
+        let inWindow = window == nil ? bounds : convert(bounds, to: nil)
+        let under = window == nil ? 0 : min(max(bottomBar - inWindow.minY, 0), bounds.height)
+        var frame = bounds
+        frame.size.height -= under
+        if !isFlipped { frame.origin.y += under }
+        if content.frame != frame { content.frame = frame }
+    }
+
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        needsLayout = true
+    }
+
+    override func setFrameOrigin(_ origin: NSPoint) {
+        super.setFrameOrigin(origin)
+        needsLayout = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        needsLayout = true
     }
 }
 

@@ -410,6 +410,8 @@ struct LibraryView: View {
     /// Seeded with the narrowest case, so the first toolbar pass fits.
     @State private var toolbar = ToolbarLayout(detailWidth: ToolbarLayout.windowMinWidth - ToolbarLayout.sidebarMaxWidth - 12,
                                                sidebarHidden: false)
+    /// The status bar's height, which the songs table keeps clear of.
+    @State private var statusBarHeight: CGFloat = 0
 
     var body: some View {
         NavigationSplitView(columnVisibility: $model.sidebarVisibility) {
@@ -434,6 +436,7 @@ struct LibraryView: View {
                         let layout = ToolbarLayout(detailWidth: g.size.width,
                                                    sidebarHidden: g.frame(in: .global).minX < 20)
                         Color.clear.onChange(of: layout, initial: true) { _, t in toolbar = t }
+                            .onChange(of: g.size.height, initial: true) { _, h in statusBarHeight = h }
                     })
             }
             // On the detail column, so the items sit in its part of the
@@ -475,7 +478,7 @@ struct LibraryView: View {
                 }
                 // Return plays and Delete removes from a playlist: the
                 // table handles both keys.
-                SongsTable(model: model, selection: $selection)
+                SongsTable(model: model, selection: $selection, bottomBar: statusBarHeight)
                     .frame(minHeight: 200)
                     .modifier(NoMinimumWidth())
                     .onChange(of: selection) { _, ids in
