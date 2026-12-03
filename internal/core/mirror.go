@@ -97,8 +97,8 @@ type mirrorState struct {
 	restores                  int    // files restored from it to the primary
 	changes                   []PendingChange
 	plan                      int // counts reportPlan's lists, so a card can tell they changed
-	recent                    int    // when paused: changes counted in the last day before this sync
-	limit                     int    // when paused: the most changes a day allows; -1 when any change asks
+	recent                    int // when paused: changes counted in the last day before this sync
+	limit                     int // when paused: the most changes a day allows; -1 when any change asks
 	err                       string
 	activity                  string // when syncing: Activity*, what it waits for
 	synced                    time.Time
