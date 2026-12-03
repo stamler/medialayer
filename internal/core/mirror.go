@@ -93,6 +93,10 @@ type mirrorState struct {
 	copies, replaces, deletes int    // pending when paused, else done in the last sync
 	tagOnly                   int    // of replaces, those only retagged
 	moves, imports            int    // of the same: renames on the folder's own server, and files imported from it
+	notImported               int    // files kept on it that are not imported (not music, or not decoding)
+	restores                  int    // files restored from it to the primary
+	changes                   []PendingChange
+	plan                      int // counts reportPlan's lists, so a card can tell they changed
 	recent                    int    // when paused: changes counted in the last day before this sync
 	limit                     int    // when paused: the most changes a day allows; -1 when any change asks
 	err                       string
@@ -165,6 +169,15 @@ type SourceStatus struct {
 	// library, which it lacked.
 	Moves   int `json:"moves,omitempty"`
 	Imports int `json:"imports,omitempty"`
+	// NotImported are files on it that stay there and are not imported:
+	// not music, or audio that doesn't decode.
+	NotImported int `json:"not_imported,omitempty"`
+	// Restores are Library files missing from the primary that are
+	// copied back to it from this folder.
+	Restores int `json:"restores,omitempty"`
+	// Plan names the lists PendingChanges gives: it changes with each
+	// sync's plan.
+	Plan int `json:"plan,omitempty"`
 	// Recent, when paused, is how many removals and replacements were made
 	// in the last 24 hours before this sync, and Limit the most the day
 	// allows without asking.
@@ -213,7 +226,7 @@ func (c *Core) sourcesLocked() []SourceStatus {
 				st.Version = m.version
 			}
 			st.Copies, st.Replaces, st.Deletes, st.TagOnly = m.copies, m.replaces, m.deletes, m.tagOnly
-			st.Moves, st.Imports = m.moves, m.imports
+			st.Moves, st.Imports, st.NotImported, st.Restores, st.Plan = m.moves, m.imports, m.notImported, m.restores, m.plan
 			if m.state == MirrorPaused && m.limit >= 0 {
 				limit := m.limit
 				st.Recent, st.Limit = m.recent, &limit
@@ -334,6 +347,38 @@ func (c *Core) RemoveSecondary(id string) error {
 		}
 	}
 	return fmt.Errorf("no secondary %s", id)
+}
+
+// PendingChange is one file in the last sync's plan for a source: what
+// a paused source's approval card counts.
+type PendingChange struct {
+	List   string `json:"list"` // List*
+	Path   string `json:"path,omitempty"`
+	To     string `json:"to,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+// Lists of PendingChange.
+const (
+	ListImport      = "import"       // copied from the source into the library, Path there to To
+	ListRename      = "rename"       // renamed on the source's own storage, Path to To
+	ListCopy        = "copy"         // copied to the source at To, where it has nothing
+	ListReplace     = "replace"      // the file at Path replaced, the old one kept in its trash
+	ListTrash       = "trash"        // moved to its trash
+	ListNotImported = "not imported" // kept where it is, not imported: Reason says why
+	ListRestore     = "restore"      // copied from the source back to the primary, Path there to To
+)
+
+// PendingChanges is the last sync's plan for a source, file by file,
+// and the plan it is (SourceStatus.Plan).
+func (c *Core) PendingChanges(id string) ([]PendingChange, int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	m := c.mirrors[id]
+	if m == nil {
+		return nil, 0, fmt.Errorf("no sync of %s yet", id)
+	}
+	return append([]PendingChange{}, m.changes...), m.plan, nil
 }
 
 // ApproveChanges lets a paused secondary go ahead with the removals and

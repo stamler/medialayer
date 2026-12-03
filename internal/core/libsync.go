@@ -1005,10 +1005,19 @@ func (c *Core) reportPlan(pl *library.Plan, in library.Input, targets []target, 
 				}
 			}
 		}
-		var copies, replaces, tagOnly, trash, moves, imports int
+		var copies, replaces, tagOnly, trash, moves, imports, notImported, restores int
+		var changes []PendingChange
+		add := func(list, from, to, why string) {
+			changes = append(changes, PendingChange{List: list, Path: from, To: to, Reason: why})
+		}
 		for _, a := range pl.Actions {
 			if a.Op == library.OpImport && a.From.Source == id {
 				imports++
+				add(ListImport, a.From.Path, a.To, a.Reason)
+			}
+			if a.Op == library.OpRestore && a.From.Source == id {
+				restores++
+				add(ListRestore, a.From.Path, a.To, a.Reason)
 			}
 			if a.Source != id {
 				continue
@@ -1019,16 +1028,24 @@ func (c *Core) reportPlan(pl *library.Plan, in library.Input, targets []target, 
 				switch {
 				case old == nil:
 					copies++
+					add(ListCopy, "", a.To, a.Reason)
 				case old.AudioHash != "" && old.AudioHash == a.Hashes.Audio:
 					replaces++
 					tagOnly++
+					add(ListReplace, old.Path, a.To, "only retagged: "+a.Reason)
 				default:
 					replaces++
+					add(ListReplace, old.Path, a.To, a.Reason)
 				}
 			case library.OpMove:
 				moves++
+				add(ListRename, a.Path, a.To, a.Reason)
 			case library.OpTrash:
 				trash++
+				add(ListTrash, a.Path, "", a.Reason)
+			case library.OpNotImported:
+				notImported++
+				add(ListNotImported, a.Path, "", a.Reason)
 			}
 		}
 		var failed error
@@ -1051,7 +1068,8 @@ func (c *Core) reportPlan(pl *library.Plan, in library.Input, targets []target, 
 		c.setMirror(id, func(m *mirrorState) {
 			m.pending, m.pauseKind, m.activity = key, kind, ""
 			m.copies, m.replaces, m.deletes, m.tagOnly = copies, replaces, trash, tagOnly
-			m.moves, m.imports = moves, imports
+			m.moves, m.imports, m.notImported, m.restores, m.changes = moves, imports, notImported, restores, changes
+			m.plan++
 			m.err, m.limit = "", -1 // no daily limit: the rules pause instead
 			switch {
 			case pl.Stopped && kind == pauseLibrary:

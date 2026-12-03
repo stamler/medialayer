@@ -282,6 +282,22 @@ func MLApproveChanges(id *C.char) *C.char {
 	return errStr(c.ApproveChanges(C.GoString(id)))
 }
 
+// MLPendingChanges is the last sync's plan for a source, file by file:
+// {"changes": [{"list", "path", "to", "reason"}], "plan"}, or {"error"}.
+//
+//export MLPendingChanges
+func MLPendingChanges(id *C.char) *C.char {
+	c, err := get()
+	if err == nil {
+		var changes []core.PendingChange
+		var plan int
+		if changes, plan, err = c.PendingChanges(C.GoString(id)); err == nil {
+			return jsonStr(map[string]any{"changes": changes, "plan": plan})
+		}
+	}
+	return jsonStr(map[string]string{"error": err.Error()})
+}
+
 // MLAnswerMoves answers the status's question about moved files: yes
 // (non-zero) keeps what was read of them, no reads them again.
 //

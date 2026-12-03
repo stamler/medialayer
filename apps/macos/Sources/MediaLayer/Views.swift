@@ -1021,6 +1021,7 @@ struct SourcesList: View {
             Button("Apply Changes", role: .destructive) {
                 do { try model.approveChanges(source.id) } catch { self.error = error.localizedDescription }
             }
+            Button("Save Lists as CSV…") { saveLists(source) }
         } message: { source in
             Text(approvalMessage(source))
         }
@@ -1165,10 +1166,68 @@ struct SourcesList: View {
             parts.append("replace \(s.replaces) files that differ\(retagged), keeping the old ones in its trash")
         }
         if let n = s.imports, n > 0 { parts.append("import \(n) files the library lacks into it") }
+        if let n = s.restores, n > 0 { parts.append("copy \(n) library files missing from the primary back to it") }
         if let n = s.moves, n > 0 { parts.append("rename \(n) files into place on the folder's own storage, uploading nothing") }
         if s.copies > 0 { parts.append("copy \(s.copies) files") }
         if !parts.isEmpty { message += " Going on would " + parts.joined(separator: ", ") + "." }
-        return message + " The trash keeps files for 30 days."
+        if let n = s.notImported, n > 0 {
+            message += " \(n) files stay where they are and aren't imported; the not-imported list says why for each."
+        }
+        return message + " The trash keeps files for 30 days. Save Lists as CSV writes each list, file by file; open this card again afterwards to apply."
+    }
+
+    /// Writes each list of a paused source's plan (imports, renames,
+    /// copies, replacements, trash, not imported) as a CSV file into a
+    /// folder the user picks.
+    private func saveLists(_ source: CoreStatus.Source) {
+        let changes: [Core.PendingChange]
+        do {
+            let got = try Core.pendingChanges(source.id)
+            guard got.plan == (source.plan ?? 0) else {
+                self.error = "A sync has run since this card opened, so its lists have changed. Open the card again to see and save the current ones."
+                return
+            }
+            changes = got.changes
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        guard !changes.isEmpty else {
+            self.error = "There are no files to list for “\(source.name)”."
+            return
+        }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.prompt = "Save Here"
+        panel.message = "Choose a folder for the lists of “\(source.name)”: one CSV file for each list."
+        guard panel.runModal() == .OK, let dir = panel.url else { return }
+        let lists: [(key: String, file: String)] = [
+            ("import", "imports"), ("rename", "renames"), ("copy", "copies"), ("replace", "replacements"),
+            ("trash", "trash"), ("restore", "restores"), ("not imported", "not imported"),
+        ]
+        func field(_ s: String?) -> String {
+            var s = s ?? ""
+            // A spreadsheet would take a name starting so for a formula.
+            if let c = s.first, "=+-@".contains(c) { s = "'" + s }
+            guard s.contains(where: { $0 == "," || $0 == "\"" || $0.isNewline }) else { return s }
+            return "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+        }
+        let stamp = DateFormatter()
+        stamp.dateFormat = "yyyy-MM-dd HHmm"
+        let name = source.name.isEmpty ? rootName(source) : source.name
+        let prefix = "\(name) (\(SourceIcon.label(source.type))) \(stamp.string(from: Date()))"
+        do {
+            for list in lists {
+                let rows = changes.filter { $0.list == list.key }
+                if rows.isEmpty { continue }
+                var csv = "\u{FEFF}path,to,reason\r\n" // the mark tells Excel it is UTF-8
+                for r in rows { csv += [field(r.path), field(r.to), field(r.reason)].joined(separator: ",") + "\r\n" }
+                let url = dir.appendingPathComponent("\(prefix) - \(list.file).csv")
+                try csv.write(to: url, atomically: true, encoding: .utf8)
+            }
+        } catch { self.error = error.localizedDescription }
     }
 }
 

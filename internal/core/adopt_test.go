@@ -67,6 +67,23 @@ func TestAdoptFolderWithMusic(t *testing.T) {
 		!strings.Contains(s.Error, "already held files") {
 		t.Fatalf("first sync = %+v, want a pause for 4 renames, 1 import and 61 copies", s)
 	}
+	if s.NotImported != 1 {
+		t.Errorf("not imported = %d, want 1 (readme.doc)", s.NotImported)
+	}
+	changes, _, err := c.PendingChanges("sec1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lists := map[string][]string{}
+	for _, ch := range changes {
+		lists[ch.List] = append(lists[ch.List], ch.Path+">"+ch.To)
+	}
+	if len(lists[ListRename]) != 4 || len(lists[ListCopy]) != 61 || len(lists[ListTrash]) != 0 ||
+		len(lists[ListImport]) != 1 || lists[ListImport][0] != "New/Album/01.flac>audio/music/New/Album/01.flac" ||
+		len(lists[ListNotImported]) != 1 || lists[ListNotImported][0] != "readme.doc>" {
+		t.Errorf("lists = renames %v, imports %v, not imported %v, %d copies, %d trashed", lists[ListRename],
+			lists[ListImport], lists[ListNotImported], len(lists[ListCopy]), len(lists[ListTrash]))
+	}
 	for p := range same {
 		if _, err := os.Stat(filepath.Join(sec, p)); err != nil {
 			t.Errorf("%s changed before the yes: %v", p, err)

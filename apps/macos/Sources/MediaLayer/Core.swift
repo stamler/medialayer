@@ -32,6 +32,9 @@ struct CoreStatus: Decodable, Equatable {
         var tagOnly: Int? // of replaces, files only retagged (same audio)
         var moves: Int? // files renamed into place on the folder's own storage
         var imports: Int? // files imported from the folder into the library
+        var notImported: Int? // files kept on it and not imported; the list says why
+        var restores: Int? // library files missing from the primary, copied back from it
+        var plan: Int? // names the sync's plan that pendingChanges lists
         var recent: Int? // when paused: files removed or replaced in the last day
         var limit: Int? // when paused: how many a day allows without asking
         var error: String?
@@ -302,6 +305,23 @@ enum Core {
 
     static func removeSecondary(_ id: String) throws {
         try check(id.withCString { MLRemoveSecondary(UnsafeMutablePointer(mutating: $0)) })
+    }
+
+    /// One file in the last sync's plan for a source (MLPendingChanges).
+    struct PendingChange: Decodable {
+        var list: String // import, rename, copy, replace, trash, restore, not imported
+        var path: String?
+        var to: String?
+        var reason: String?
+    }
+
+    /// The last sync's plan for a source, file by file.
+    static func pendingChanges(_ id: String) throws -> (changes: [PendingChange], plan: Int) {
+        struct Reply: Decodable { var changes: [PendingChange]?; var plan: Int?; var error: String? }
+        let json = id.withCString { take(MLPendingChanges(UnsafeMutablePointer(mutating: $0))) } ?? "{}"
+        let reply = try JSONDecoder().decode(Reply.self, from: Data(json.utf8))
+        if let error = reply.error { throw CoreError(message: error) }
+        return (reply.changes ?? [], reply.plan ?? 0)
     }
 
     static func approveChanges(_ id: String) throws {
