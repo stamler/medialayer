@@ -536,8 +536,14 @@ func (h *hostScanner) hash(ctx context.Context, until time.Time) error {
 			// without hashes, and the next scan tries again.
 			h.logf("%s: %v", r.Path, sumErr)
 			continue
+		case audioErr != nil && !errors.As(audioErr, new(*audioDamage)):
+			// Likewise a read error while decoding: tried again next scan,
+			// though the file hashes made just now are kept.
+			h.logf("%s: %v", r.Path, audioErr)
+			changed = changed || sums.sha256 != ""
+			continue
 		case audioErr != nil:
-			r.HashError = audioErr.Error() // the audio does not decode
+			r.HashError = audioErr.Error() // read whole, the audio does not decode
 		case audio != nil:
 			r.AudioSHA256 = hex.EncodeToString(audio)
 		}

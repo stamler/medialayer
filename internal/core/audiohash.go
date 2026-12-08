@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sync"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/hash"
@@ -140,35 +141,85 @@ func (c *Core) rememberAudioSHA(key string, sha []byte) {
 	c.audioHashesDirty = true
 }
 
-// hashAudio reads o in full and returns its audio hash.
+// audioDamage is a failure to hash a file that lies in the file itself:
+// it was read without a read error, and its audio doesn't decode (or
+// doesn't match its own checksums or sample count).
+type audioDamage struct{ err error }
+
+func (d *audioDamage) Error() string { return d.err.Error() }
+func (d *audioDamage) Unwrap() error { return d.err }
+
+// readWatch notes whether any read of the file being hashed failed, so
+// a decoder's error that follows a lost connection isn't taken for
+// damage. hashAudio puts one in the context it reads with.
+type readWatch struct {
+	mu     sync.Mutex
+	failed bool
+}
+
+type readWatchKey struct{}
+
+// noteRead records err, a read's or an open's, in ctx's readWatch, if it
+// has one and err is an error rather than the end of the file.
+func noteRead(ctx context.Context, err error) {
+	if err == nil || errors.Is(err, io.EOF) {
+		return
+	}
+	if w, ok := ctx.Value(readWatchKey{}).(*readWatch); ok {
+		w.mu.Lock()
+		w.failed = true
+		w.mu.Unlock()
+	}
+}
+
+// hashAudio reads o in full and returns its audio hash. An error that is
+// the file's own, not a read's, is an *audioDamage.
 func hashAudio(ctx context.Context, o fs.Object) ([]byte, error) {
-	switch mediaFormat(o.Remote()) {
-	case "flac":
+	format := mediaFormat(o.Remote())
+	switch format {
+	case "flac", "mp3", "m4a", "caf", "oga":
+	default:
+		return nil, fmt.Errorf("%s is not an audio file MediaLayer reads", path.Base(o.Remote()))
+	}
+	w := &readWatch{}
+	sha, err := hashAudioFormat(context.WithValue(ctx, readWatchKey{}, w), o, format)
+	if err != nil && ctx.Err() == nil {
+		w.mu.Lock()
+		failed := w.failed
+		w.mu.Unlock()
+		if !failed {
+			err = &audioDamage{err}
+		}
+	}
+	return sha, err
+}
+
+func hashAudioFormat(ctx context.Context, o fs.Object, format string) ([]byte, error) {
+	switch format {
+	case "flac", "oga":
 		rc, err := o.Open(ctx)
 		if err != nil {
+			noteRead(ctx, err)
 			return nil, err
 		}
 		defer func() { _ = rc.Close() }()
-		return media.HashFLACAudio(bufio.NewReaderSize(ctxReader{ctx, rc}, 1<<20))
+		r := bufio.NewReaderSize(ctxReader{ctx, &sizedReader{ctx: ctx, r: rc, want: o.Size()}}, 1<<20)
+		if format == "oga" {
+			return media.HashOggFLAC(r)
+		}
+		return media.HashFLACAudio(r)
 	case "mp3":
 		return hashAudioBytes(ctx, o, "mp3")
 	case "m4a":
 		return media.HashMP4Audio(objectFetch(ctx, o), objectOpen(ctx, o), o.Size())
-	case "caf":
+	default: // caf
 		return media.HashCAFAudio(objectFetch(ctx, o), objectOpen(ctx, o), o.Size())
-	case "oga":
-		rc, err := o.Open(ctx)
-		if err != nil {
-			return nil, err
-		}
-		defer func() { _ = rc.Close() }()
-		return media.HashOggFLAC(bufio.NewReaderSize(ctxReader{ctx, rc}, 1<<20))
 	}
-	return nil, fmt.Errorf("%s is not an audio file MediaLayer reads", path.Base(o.Remote()))
 }
 
 // ctxReader stops reading once ctx is done, as some backends' reads
-// (a local disk's) don't watch it.
+// (a local disk's) don't watch it. A read that fails is noted in ctx's
+// readWatch, if it has one.
 type ctxReader struct {
 	ctx context.Context
 	r   io.Reader
@@ -176,9 +227,31 @@ type ctxReader struct {
 
 func (r ctxReader) Read(p []byte) (int, error) {
 	if err := r.ctx.Err(); err != nil {
+		noteRead(r.ctx, err)
 		return 0, err
 	}
-	return r.r.Read(p)
+	n, err := r.r.Read(p)
+	noteRead(r.ctx, err)
+	return n, err
+}
+
+// sizedReader notes a body that ends (io.EOF) before want bytes, the
+// length the cloud lists, in ctx's readWatch: the object is shorter than
+// listed, or the connection ended without an error, which is not the
+// file's fault. want < 0 means unknown.
+type sizedReader struct {
+	ctx       context.Context
+	r         io.Reader
+	want, got int64
+}
+
+func (s *sizedReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	s.got += int64(n)
+	if errors.Is(err, io.EOF) && s.want >= 0 && s.got < s.want {
+		noteRead(s.ctx, io.ErrUnexpectedEOF)
+	}
+	return n, err
 }
 
 // objectFetch reads small pieces of o with range requests.
@@ -189,10 +262,18 @@ func objectFetch(ctx context.Context, o fs.Object) media.FetchFunc {
 		}
 		rc, err := o.Open(ctx, &fs.RangeOption{Start: offset, End: offset + length - 1})
 		if err != nil {
+			noteRead(ctx, err)
 			return nil, err
 		}
 		defer func() { _ = rc.Close() }()
-		return readSpan(io.LimitReader(ctxReader{ctx, rc}, length), spanLen(o, offset, length))
+		want := spanLen(o, offset, length)
+		b, err := readSpan(io.LimitReader(ctxReader{ctx, rc}, length), want)
+		if err == nil && want >= 0 && int64(len(b)) < want {
+			// The body ended early: the object is shorter than listed, or
+			// the connection ended without an error. Not the file's fault.
+			noteRead(ctx, io.ErrUnexpectedEOF)
+		}
+		return b, err
 	}
 }
 
@@ -201,12 +282,14 @@ func objectOpen(ctx context.Context, o fs.Object) media.OpenFunc {
 	return func(offset, length int64) (io.ReadCloser, error) {
 		rc, err := o.Open(ctx, &fs.RangeOption{Start: offset, End: offset + length - 1})
 		if err != nil {
+			noteRead(ctx, err)
 			return nil, err
 		}
 		return struct {
 			io.Reader
 			io.Closer
-		}{bufio.NewReaderSize(ctxReader{ctx, io.LimitReader(rc, length)}, 1<<20), rc}, nil
+		}{bufio.NewReaderSize(ctxReader{ctx, &sizedReader{ctx: ctx, r: io.LimitReader(rc, length),
+			want: spanLen(o, offset, length)}}, 1<<20), rc}, nil
 	}
 }
 
@@ -221,6 +304,7 @@ func hashAudioBytes(ctx context.Context, o fs.Object, format string) ([]byte, er
 	start, end := span.Start, span.End
 	rc, err := o.Open(ctx, &fs.RangeOption{Start: start, End: end - 1})
 	if err != nil {
+		noteRead(ctx, err)
 		return nil, err
 	}
 	defer func() { _ = rc.Close() }()
@@ -231,6 +315,7 @@ func hashAudioBytes(ctx context.Context, o fs.Object, format string) ([]byte, er
 		return nil, err
 	}
 	if n != end-start {
+		noteRead(ctx, io.ErrUnexpectedEOF) // shorter than listed: not damage
 		return nil, fmt.Errorf("read %d of %d audio bytes: %w", n, end-start, io.ErrUnexpectedEOF)
 	}
 	return h.Sum(nil), nil

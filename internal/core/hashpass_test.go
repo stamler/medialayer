@@ -3,14 +3,21 @@ package core
 import (
 	"bytes"
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/rclone/rclone/fs"
+
 	"github.com/stamler/medialayer/internal/index"
+	"github.com/stamler/medialayer/internal/media"
 )
 
 func TestHashPassHashesEveryTrack(t *testing.T) {
@@ -34,6 +41,39 @@ func TestHashPassHashesEveryTrack(t *testing.T) {
 	if total, hashed, err := db.AudioHashCounts(hashFormats...); err != nil || total != 7 || hashed != 4 {
 		t.Fatalf("index has %d of %d hashed (%v)", hashed, total, err)
 	}
+	// The three that don't decode are marked damaged, with the reason and
+	// when, and the pass doesn't download them again.
+	if h.Damaged != 3 {
+		t.Errorf("damaged = %d, want 3", h.Damaged)
+	}
+	rows, err := db.SQL().Query(`SELECT path, audio_error, audio_checked FROM file WHERE audio_error IS NOT NULL`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for rows.Next() {
+		var p, reason string
+		var checked int64
+		if err := rows.Scan(&p, &reason, &checked); err != nil {
+			t.Fatal(err)
+		}
+		if reason == "" || checked < time.Now().Add(-time.Minute).UnixMilli() {
+			t.Errorf("%s: damaged %q, checked %d", p, reason, checked)
+		}
+		n++
+	}
+	_ = rows.Close()
+	if n != 3 {
+		t.Errorf("%d files marked damaged, want 3", n)
+	}
+	if todo, _ := db.FilesWithoutAudioSHA(hashFormats...); len(todo) != 0 {
+		t.Errorf("%d files left to hash, want the damaged ones skipped", len(todo))
+	}
+	var checked int
+	_ = db.SQL().QueryRow(`SELECT count(*) FROM file WHERE audio_sha256 IS NOT NULL AND audio_checked > 0`).Scan(&checked)
+	if checked != 4 {
+		t.Errorf("%d hashed files have audio_checked, want 4", checked)
+	}
 	if v, _ := db.Meta("dirty"); v != "1" {
 		t.Errorf("index dirty = %q, want a new version due", v)
 	}
@@ -47,7 +87,7 @@ func TestHashPassHashesEveryTrack(t *testing.T) {
 	if after, _ := metaInt(c.currentDB(), "version"); after != before+1 {
 		t.Errorf("version %d after %d, want a new one with the hashes", after, before)
 	}
-	if h := c.Status().AudioHashes; h == nil || h.Hashed != 4 || h.Failed != 3 {
+	if h := c.Status().AudioHashes; h == nil || h.Hashed != 4 || h.Failed != 3 || h.Damaged != 3 {
 		t.Fatalf("second pass = %+v", h)
 	}
 	if v, _ := c.currentDB().Meta("dirty"); v == "1" {
@@ -172,6 +212,171 @@ func TestOldAudioHashesAreCleared(t *testing.T) {
 		t.Fatalf("audio_hash_version = %q", v)
 	}
 }
+
+func TestAudioMarksClearedWithFileAndVersion(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "i.sqlite")
+	db, err := index.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := index.File{Path: "a.flac", Size: 10, MTime: 1000, Info: &media.Info{Format: "flac"}}
+	if _, err := db.PutFile(f); err != nil {
+		t.Fatal(err)
+	}
+	damaged := func() int64 {
+		n, err := db.AudioDamagedCount("flac")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if ok, err := db.SetAudioError("a.flac", 10, 1000, "bad frame"); err != nil || !ok {
+		t.Fatalf("SetAudioError = %v, %v", ok, err)
+	}
+	if damaged() != 1 {
+		t.Fatal("not marked damaged")
+	}
+	// A hash made later (by the host helper, say) clears the mark.
+	if ok, err := db.SetAudioSHA("a.flac", 10, 1000, make([]byte, 32)); err != nil || !ok || damaged() != 0 {
+		t.Fatalf("SetAudioSHA = %v, %v; damaged %d", ok, err, damaged())
+	}
+	// A hash an older release recorded beside the mark wins.
+	if _, err := db.SetAudioError("a.flac", 10, 1000, "bad frame"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL().Exec(`UPDATE file SET audio_sha256 = x'00'`); err != nil || damaged() != 0 {
+		t.Fatalf("a hashed file counts as damaged (%v)", err)
+	}
+	// A file indexed again loses it.
+	if _, err := db.SetAudioError("a.flac", 10, 1000, "bad frame"); err != nil {
+		t.Fatal(err)
+	}
+	f.Size = 11
+	if _, err := db.PutFile(f); err != nil {
+		t.Fatal(err)
+	}
+	var checked sql.NullInt64
+	_ = db.SQL().QueryRow(`SELECT audio_checked FROM file`).Scan(&checked)
+	if damaged() != 0 || checked.Valid {
+		t.Fatal("a changed file kept its damage mark")
+	}
+	// So does every file when the hash version changes.
+	if _, err := db.SetAudioError("a.flac", 11, 1000, "bad frame"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetMeta("audio_hash_version", "1"); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if db, err = index.Open(p); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if damaged() != 0 {
+		t.Fatal("a new hash version kept the damage mark")
+	}
+}
+
+func TestOldIndexGetsAudioColumns(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "i.sqlite")
+	raw, err := sql.Open("sqlite", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The file table as it was before the damage marks.
+	if _, err := raw.Exec(`CREATE TABLE file (id TEXT PRIMARY KEY, path TEXT NOT NULL UNIQUE,
+		size INTEGER NOT NULL, mtime INTEGER NOT NULL, sha256 BLOB, audio_sha256 BLOB, format TEXT NOT NULL,
+		duration_ms INTEGER, sample_rate INTEGER, bit_depth INTEGER, channels INTEGER, header_pack TEXT,
+		header_offset INTEGER, header_length INTEGER, missing INTEGER NOT NULL DEFAULT 0);
+		INSERT INTO file (id, path, size, mtime, format, audio_sha256) VALUES ('a', 'a.flac', 1, 1, 'flac', x'00');
+		CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		INSERT INTO meta VALUES ('schema_version', '1'), ('audio_hash_version', '` + index.AudioHashVersion + `');`); err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.Close()
+	db, err := index.Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if ok, err := db.SetAudioError("a.flac", 1, 1, "bad"); err != nil || !ok {
+		t.Fatalf("SetAudioError on an old index = %v, %v", ok, err)
+	}
+}
+
+func TestReadErrorIsNotDamage(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	bad := filepath.Join(dir, "bad.flac")
+	write(t, bad, []byte("fLaC not really"))
+	good := encodedFLAC(t, "Cut", 1, 4096)
+	write(t, filepath.Join(dir, "cut.flac"), good)
+	f, err := fs.NewFs(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := f.NewObject(ctx, "bad.flac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d *audioDamage
+	if _, err := hashAudio(ctx, o); !errors.As(err, &d) {
+		t.Errorf("a file that isn't FLAC: %v, want damage", err)
+	}
+	o, err = f.NewObject(ctx, "cut.flac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The connection drops halfway through.
+	cut := failingObject{Object: o, after: int64(len(good) / 2)}
+	if _, err := hashAudio(ctx, cut); err == nil || errors.As(err, &d) {
+		t.Errorf("a read that failed: %v, want an error that isn't damage", err)
+	}
+	// The body ends early without an error.
+	short := failingObject{Object: o, after: int64(len(good) / 2), clean: true}
+	if _, err := hashAudio(ctx, short); err == nil || errors.As(err, &d) {
+		t.Errorf("a body that ended early: %v, want an error that isn't damage", err)
+	}
+	if sha, err := hashAudio(ctx, o); err != nil || len(sha) != 32 {
+		t.Errorf("the whole file: %x, %v", sha, err)
+	}
+	// A flipped bit in the audio is damage, and the reason says where.
+	flipped := bytes.Clone(good)
+	flipped[len(flipped)*3/4] ^= 0x10
+	write(t, filepath.Join(dir, "flipped.flac"), flipped)
+	if o, err = f.NewObject(ctx, "flipped.flac"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hashAudio(ctx, o); !errors.As(err, &d) || !strings.Contains(err.Error(), "decode FLAC at 0:") {
+		t.Errorf("a flipped bit: %v, want damage that says where", err)
+	}
+}
+
+// failingObject's reads fail after `after` bytes, or just end if clean.
+type failingObject struct {
+	fs.Object
+	after int64
+	clean bool
+}
+
+func (o failingObject) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadCloser, error) {
+	rc, err := o.Object.Open(ctx, options...)
+	if err != nil {
+		return nil, err
+	}
+	var r io.Reader = io.LimitReader(rc, o.after)
+	if !o.clean {
+		r = io.MultiReader(r, errReader{})
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{r, rc}, nil
+}
+
+type errReader struct{}
+
+func (errReader) Read([]byte) (int, error) { return 0, errors.New("connection reset") }
 
 func TestIndexAndHashALAC(t *testing.T) {
 	quietLease(t)

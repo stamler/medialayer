@@ -301,6 +301,23 @@ func (h *hostIndex) audioSHA(p string, size, mtime int64) []byte {
 	return sha
 }
 
+// audioError is why the helper couldn't hash the file at p, listed with
+// size and mtime, when its audio doesn't decode: the helper reads the
+// file on the server's own disk and records only damage, not a read
+// error (an older helper recorded both; its marks clear once a hash is
+// made, and a file that changes is indexed again). It is
+// "" if the helper has no such row or hashes another way.
+func (h *hostIndex) audioError(p string, size, mtime int64) string {
+	if h == nil || !h.hashes {
+		return ""
+	}
+	// As in hostFacts.Lookup: only a row read whole is vouched for.
+	if r := h.row(p, size, mtime); r != nil && r.AudioSHA256 == "" && r.Info != nil && r.SHA256 != "" {
+		return r.HashError
+	}
+	return ""
+}
+
 // The Inventory for the Library model (docs/library-spec.md, R17 and
 // R20): facts, never decisions.
 

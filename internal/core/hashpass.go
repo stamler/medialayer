@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/rclone/rclone/fs"
@@ -17,8 +18,10 @@ import (
 // and the index is marked changed so the next sync publishes them.
 //
 // Each file is read in full, so the first pass downloads the library
-// once. A file that can't be hashed (damaged, say) is tried again only in
-// a later session.
+// once. A file whose audio doesn't decode, though it was read in full, is
+// marked damaged in the index, with the reason, and isn't tried again
+// until it changes; one that couldn't be read is tried again only in a
+// later session.
 
 // hashFormats are the formats the pass hashes.
 var hashFormats = []string{"flac", "mp3", "m4a", "caf", "oga"}
@@ -26,9 +29,10 @@ var hashFormats = []string{"flac", "mp3", "m4a", "caf", "oga"}
 // AudioHashStatus is the hash pass's progress, as Status reports it.
 type AudioHashStatus struct {
 	Running bool  `json:"running"`
-	Hashed  int64 `json:"hashed"` // tracks with an audio hash
-	Total   int64 `json:"total"`  // tracks the pass hashes
-	Failed  int64 `json:"failed"` // tracks it couldn't hash this session
+	Hashed  int64 `json:"hashed"`  // tracks with an audio hash
+	Total   int64 `json:"total"`   // tracks the pass hashes
+	Failed  int64 `json:"failed"`  // tracks it couldn't hash this session
+	Damaged int64 `json:"damaged"` // tracks the index marks damaged
 }
 
 // hashState is the hash pass's state in Core, under c.mu.
@@ -130,6 +134,10 @@ func (c *Core) hashPass(ctx context.Context, db *index.DB) error {
 	if err != nil {
 		return err
 	}
+	damaged, err := db.AudioDamagedCount(hashFormats...)
+	if err != nil {
+		return err
+	}
 	todo, err := db.FilesWithoutAudioSHA(hashFormats...)
 	if err != nil {
 		return err
@@ -143,7 +151,7 @@ func (c *Core) hashPass(ctx context.Context, db *index.DB) error {
 		}
 	}
 	update(func(h *hashState) {
-		h.status.Total, h.status.Hashed, h.known = total, hashed, true
+		h.status.Total, h.status.Hashed, h.status.Damaged, h.known = total, hashed, damaged, true
 		if h.failed == nil {
 			h.failed = map[string]bool{}
 		}
@@ -174,12 +182,13 @@ func (c *Core) hashPass(ctx context.Context, db *index.DB) error {
 		if skip {
 			continue
 		}
-		// store records sha for the file at p, as listed with size and mtime.
-		store := func(p string, size, mtime int64, sha []byte) error {
+		// record writes the file's hash or damage mark with set, which
+		// reports whether a row took it.
+		record := func(set func() (bool, error), counted func(h *hashState)) error {
 			stored := false
 			if _, err := c.hashWriteOK(ctx, func() error {
 				var err error
-				if stored, err = db.SetAudioSHA(p, size, mtime, sha); err != nil || !stored || marked {
+				if stored, err = set(); err != nil || !stored || marked {
 					return err
 				}
 				// The hashes go out with the next index version.
@@ -189,12 +198,29 @@ func (c *Core) hashPass(ctx context.Context, db *index.DB) error {
 				return err
 			}
 			if stored {
-				update(func(h *hashState) { h.status.Hashed++ })
+				update(counted)
 			}
 			return nil
 		}
+		// store records sha for the file at p, as listed with size and mtime.
+		store := func(p string, size, mtime int64, sha []byte) error {
+			return record(func() (bool, error) { return db.SetAudioSHA(p, size, mtime, sha) },
+				func(h *hashState) { h.status.Hashed++ })
+		}
+		// damage marks the file at p damaged, for reason.
+		damage := func(p string, size, mtime int64, reason string) error {
+			return record(func() (bool, error) { return db.SetAudioError(p, size, mtime, reason) },
+				func(h *hashState) { h.status.Damaged++ })
+		}
 		if sha := inv.audioSHA(t.Path, t.Size, t.MTime); sha != nil {
 			if err := store(t.Path, t.Size, t.MTime, sha); err != nil {
+				return err
+			}
+			continue
+		}
+		if reason := inv.audioError(t.Path, t.Size, t.MTime); reason != "" {
+			// The helper read the file on the server's own disk.
+			if err := damage(t.Path, t.Size, t.MTime, reason); err != nil {
 				return err
 			}
 			continue
@@ -213,6 +239,11 @@ func (c *Core) hashPass(ctx context.Context, db *index.DB) error {
 				h.failed[key] = true
 				h.status.Failed++
 			})
+			if d := (*audioDamage)(nil); errors.As(err, &d) {
+				if err := damage(o.Remote(), o.Size(), o.ModTime(ctx).UnixMilli(), d.Error()); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		if err := store(o.Remote(), o.Size(), o.ModTime(ctx).UnixMilli(), sha); err != nil {
