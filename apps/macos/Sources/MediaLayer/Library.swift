@@ -28,6 +28,26 @@ struct Track: Identifiable, Hashable {
     /// of its audio alone (tags skipped); "" until known.
     var fileSHA = ""
     var audioSHA = ""
+    /// Why the audio doesn't decode, when the hash pass found the file
+    /// damaged; "" otherwise.
+    var audioError = ""
+    /// When the audio was last checked (hashed or found damaged), in Unix
+    /// ms; 0 if never.
+    var audioCheckedMS: Int64 = 0
+
+    /// What the hash pass found: the Integrity column.
+    enum AudioCheck: Int, Comparable {
+        case damaged, unchecked, verified // in sort order: damaged first
+
+        static func < (a: AudioCheck, b: AudioCheck) -> Bool { a.rawValue < b.rawValue }
+    }
+
+    /// A hash wins over a damage mark: a device on an older release
+    /// records a hash without clearing the mark.
+    var audioCheck: AudioCheck {
+        if !audioSHA.isEmpty { return .verified }
+        return audioError.isEmpty ? .unchecked : .damaged
+    }
 
     /// The artist the Artists column groups by, as iTunes does.
     var browseArtist: String { albumArtist.isEmpty ? artist : albumArtist }
@@ -60,7 +80,7 @@ extension Track {
             sampleRate: sampleRate, bitDepth: bitDepth, title: title, artist: numbered(artist),
             albumArtist: numbered(albumArtist), album: numbered(album), genre: genre, composer: composer,
             trackNumber: trackNumber, discNumber: discNumber, year: year, artSHA: artSHA, mtimeMS: mtimeMS,
-            fileSHA: fileSHA, audioSHA: audioSHA
+            fileSHA: fileSHA, audioSHA: audioSHA, audioError: audioError, audioCheckedMS: audioCheckedMS
         )
     }
 }
@@ -103,7 +123,7 @@ final class LibraryDB {
         let sql = """
             SELECT f.id, f.path, f.format, f.size, f.duration_ms, f.sample_rate, f.bit_depth, \(tags),
               (SELECT hex(art_sha256) FROM file_art WHERE file_id = f.id ORDER BY role <> 3, role LIMIT 1),
-              f.mtime, lower(hex(f.sha256)), lower(hex(f.audio_sha256))
+              f.mtime, lower(hex(f.sha256)), lower(hex(f.audio_sha256)), f.audio_error, f.audio_checked
             FROM file f WHERE f.missing = 0
             """
         var stmt: OpaquePointer?
@@ -128,7 +148,8 @@ final class LibraryDB {
                 trackNumber: leadingInt(text(13)), discNumber: leadingInt(text(14)),
                 year: String(text(15).prefix(4)), artSHA: art.isEmpty ? nil : art,
                 mtimeMS: sqlite3_column_int64(stmt, 17),
-                fileSHA: text(18), audioSHA: text(19)
+                fileSHA: text(18), audioSHA: text(19), audioError: text(20),
+                audioCheckedMS: sqlite3_column_int64(stmt, 21)
             ))
             rc = sqlite3_step(stmt)
         }

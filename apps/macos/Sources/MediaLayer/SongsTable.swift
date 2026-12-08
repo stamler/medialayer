@@ -389,6 +389,11 @@ final class SongsTableController: NSObject, NSTableViewDataSource, NSTableViewDe
                 ?? CloudsCellView(frame: NSRect(x: 0, y: 0, width: 60, height: Self.rowHeight))
             cell.show(state.clouds.clouds(for: t))
             return cell
+        case .integrity:
+            let cell = (tableView.makeView(withIdentifier: IntegrityCell.reuseID, owner: nil) as? IntegrityCell)
+                ?? IntegrityCell(frame: NSRect(x: 0, y: 0, width: 64, height: Self.rowHeight))
+            cell.show(t)
+            return cell
         case .fileHash, .audioHash:
             let cell = (tableView.makeView(withIdentifier: HashCell.reuseID, owner: nil) as? HashCell)
                 ?? HashCell(frame: NSRect(x: 0, y: 0, width: 90, height: Self.rowHeight))
@@ -853,6 +858,115 @@ final class HashCell: NSTableCellView {
     }
 }
 
+/// The Integrity cell: a check where the audio decodes cleanly, a
+/// warning where the file is damaged, nothing while it hasn't been
+/// checked. Clicking the icon shows the details, a damaged file's reason
+/// among them.
+final class IntegrityCell: NSTableCellView {
+    static let reuseID = NSUserInterfaceItemIdentifier("SongsTable.integrity")
+    private let button = NSButton(frame: .zero)
+    private var check = Track.AudioCheck.unchecked
+    private var reason = ""
+    private var checkedMS: Int64 = 0
+    private var name = ""
+    private weak var popover: NSPopover?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        identifier = Self.reuseID
+        let side: CGFloat = 16
+        button.bezelStyle = .inline
+        button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.target = self
+        button.action = #selector(showDetails)
+        button.frame = NSRect(x: floor((bounds.width - side) / 2), y: floor((bounds.height - side) / 2),
+                              width: side, height: side)
+        button.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+        addSubview(button)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// White on a selected row's highlight, as the row's text is.
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { tint() }
+    }
+
+    func show(_ t: Track) {
+        // The cell may now be another row's: its details go.
+        popover?.close()
+        check = t.audioCheck
+        reason = t.audioError
+        checkedMS = t.audioCheckedMS
+        name = t.displayTitle
+        let symbol: String
+        switch check {
+        case .damaged:
+            symbol = "exclamationmark.triangle.fill"
+            button.toolTip = "Damaged: \(reason)"
+        case .verified:
+            symbol = "checkmark.circle"
+            button.toolTip = "Audio verified"
+        case .unchecked:
+            symbol = ""
+            button.toolTip = nil
+        }
+        button.isHidden = check == .unchecked
+        toolTip = check == .unchecked ? "Not checked yet" : nil
+        button.image = symbol.isEmpty ? nil
+            : NSImage(systemSymbolName: symbol, accessibilityDescription: button.toolTip)?
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .regular))
+        button.setAccessibilityLabel(button.toolTip)
+        tint()
+    }
+
+    private func tint() {
+        if backgroundStyle == .emphasized {
+            button.contentTintColor = .alternateSelectedControlTextColor
+        } else {
+            button.contentTintColor = check == .damaged ? .systemOrange : .secondaryLabelColor
+        }
+    }
+
+    @objc private func showDetails() {
+        guard check != .unchecked else { return }
+        let title = NSTextField(labelWithString: check == .damaged ? "Damaged" : "Audio verified")
+        title.font = .boldSystemFont(ofSize: NSFont.systemFontSize)
+        var lines: [NSView] = [title]
+        let width: CGFloat = 320
+        func wrapping(_ text: String, secondary: Bool = false) -> NSTextField {
+            let field = NSTextField(wrappingLabelWithString: text)
+            field.isSelectable = true
+            field.preferredMaxLayoutWidth = width
+            if secondary { field.textColor = .secondaryLabelColor }
+            return field
+        }
+        lines.append(wrapping(name, secondary: true))
+        lines.append(wrapping(check == .damaged
+            ? reason
+            : "The audio decodes cleanly and matches the file's own checksums where it has them."))
+        if checkedMS > 0 {
+            let date = Date(timeIntervalSince1970: Double(checkedMS) / 1000)
+            lines.append(wrapping("Checked \(date.formatted(date: .abbreviated, time: .shortened))", secondary: true))
+        }
+        let stack = NSStackView(views: lines)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 12, left: 14, bottom: 12, right: 14)
+        let controller = NSViewController()
+        controller.view = stack
+        stack.layoutSubtreeIfNeeded()
+        controller.preferredContentSize = stack.fittingSize
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.contentViewController = controller
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .maxY)
+        self.popover = popover
+    }
+}
+
 /// The Clouds cell: one icon per source, dimmed where the source may not
 /// hold the track, with the reason as its tooltip.
 final class CloudsCellView: NSTableCellView {
@@ -935,7 +1049,7 @@ enum CloudGlyphs {
 /// The Songs table's columns, in their default order.
 enum SongColumn: String, CaseIterable, Identifiable {
     case art, name, time, artist, albumArtist, album, genre, composer, year, disc, track, kind,
-         bitRate, size, modified, clouds, fileHash, audioHash
+         bitRate, size, modified, clouds, fileHash, audioHash, integrity
 
     var id: String { rawValue } // saved, so don't rename
 
@@ -959,12 +1073,13 @@ enum SongColumn: String, CaseIterable, Identifiable {
         case .clouds: "Clouds"
         case .fileHash: "File Hash"
         case .audioHash: "Audio Hash"
+        case .integrity: "Integrity"
         }
     }
 
     var visibleByDefault: Bool {
         switch self {
-        case .albumArtist, .composer, .disc, .bitRate, .size, .modified, .fileHash, .audioHash: false
+        case .albumArtist, .composer, .disc, .bitRate, .size, .modified, .fileHash, .audioHash, .integrity: false
         default: true
         }
     }
@@ -992,6 +1107,7 @@ enum SongColumn: String, CaseIterable, Identifiable {
         case .modified: return (90, 130, false)
         case .clouds: return (44, 60, false)
         case .fileHash, .audioHash: return (84, 84, true) // 7 characters and the copy button
+        case .integrity: return (70, 70, true) // the header's title; the icon is 16
         }
     }
 
@@ -1023,6 +1139,7 @@ enum SongColumn: String, CaseIterable, Identifiable {
         case .modified: return KeyPathComparator(\Track.mtimeMS, order: order)
         case .fileHash: return KeyPathComparator(\Track.fileSHA, order: order)
         case .audioHash: return KeyPathComparator(\Track.audioSHA, order: order)
+        case .integrity: return KeyPathComparator(\Track.audioCheck, order: order) // damaged first
         }
     }
 
@@ -1037,6 +1154,12 @@ enum SongColumn: String, CaseIterable, Identifiable {
         case .art, .clouds: return ""
         case .fileHash: return String(t.fileSHA.prefix(7))
         case .audioHash: return String(t.audioSHA.prefix(7))
+        case .integrity:
+            switch t.audioCheck {
+            case .damaged: return "Damaged"
+            case .verified: return "Verified"
+            case .unchecked: return ""
+            }
         case .name: return t.displayTitle
         case .time: return formatDuration(t.durationMS)
         case .artist: return t.artist

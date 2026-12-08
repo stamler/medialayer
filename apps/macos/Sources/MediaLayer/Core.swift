@@ -111,7 +111,8 @@ struct CoreStatus: Decodable, Equatable {
         var running = false
         var hashed: Int64 = 0
         var total: Int64 = 0
-        var failed: Int64 = 0
+        var failed: Int64 = 0 // couldn't hash this session
+        var damaged: Int64 = 0 // marked damaged in the index
     }
 
     var isBusy: Bool { ["opening", "listing", "indexing", "publishing", "mirroring", "promoting", "moving"].contains(job.phase) }

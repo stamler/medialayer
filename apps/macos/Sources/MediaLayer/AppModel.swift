@@ -148,7 +148,8 @@ final class AppModel: ObservableObject {
     private var db: LibraryDB?
     private var loadedEpoch: Int64 = -1
     private var loadedCount: Int64 = -1
-    private var loadedAudioHashed: Int64 = -1
+    /// The tracks the hash pass had hashed or found damaged at the last load.
+    private var loadedAudioHashed: [Int64] = []
     private var lastLoad = Date.distantPast
     private var loadedFinish: String?
     private var timer: Timer?
@@ -271,12 +272,13 @@ final class AppModel: ObservableObject {
         // While indexing, reload at most every 2 seconds; at the end, always.
         if !new.dbPath.isEmpty, changed || finished, finished || Date().timeIntervalSince(lastLoad) > 2 {
             reload()
-        } else if !new.dbPath.isEmpty, let h = new.audioHashes, h.hashed != loadedAudioHashed,
-                  SongColumns.isVisible(.audioHash, in: columns.visibility),
+        } else if !new.dbPath.isEmpty, let h = new.audioHashes, [h.hashed, h.damaged] != loadedAudioHashed,
+                  SongColumns.isVisible(.audioHash, in: columns.visibility)
+                    || SongColumns.isVisible(.integrity, in: columns.visibility),
                   !h.running || Date().timeIntervalSince(lastLoad) > 10 {
-            // The background hash pass fills in the Audio Hash column, while
-            // it shows: every 10 seconds while the pass runs, and once when
-            // it stops.
+            // The background hash pass fills in the Audio Hash and Integrity
+            // columns, while one shows: every 10 seconds while the pass
+            // runs, and once when it stops.
             reload()
         }
     }
@@ -303,7 +305,7 @@ final class AppModel: ObservableObject {
             try reloadPlaylists()
             loadedEpoch = status.dbEpoch
             loadedCount = status.tracks
-            loadedAudioHashed = status.audioHashes?.hashed ?? -1
+            loadedAudioHashed = status.audioHashes.map { [$0.hashed, $0.damaged] } ?? []
             loadedFinish = status.job.finished
             libraryError = nil
         } catch {
