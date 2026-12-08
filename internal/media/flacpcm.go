@@ -35,14 +35,28 @@ type pcmHash struct {
 	lo, hi   int64
 	bps      uint8
 	samples  uint64
+	rate     uint32
 	buf      []byte
+}
+
+// at is where the samples hashed so far end, as m:ss into the track (or
+// h:mm:ss), for errors that say where the audio goes wrong.
+func (h *pcmHash) at() string {
+	if h.rate == 0 {
+		return "0:00"
+	}
+	s := h.samples / uint64(h.rate)
+	if s >= 3600 {
+		return fmt.Sprintf("%d:%02d:%02d", s/3600, s/60%60, s%60)
+	}
+	return fmt.Sprintf("%d:%02d", s/60, s%60)
 }
 
 func newPCMHash(rate uint32, channels, bps uint8) (*pcmHash, error) {
 	if channels == 0 || bps < 4 || bps > 32 {
 		return nil, fmt.Errorf("%d channels of %d bits: %w", channels, bps, ErrAudioMismatch)
 	}
-	h := &pcmHash{sum: sha256.New(), md5: md5.New(), width: (int(bps) + 7) / 8, bps: bps,
+	h := &pcmHash{sum: sha256.New(), md5: md5.New(), width: (int(bps) + 7) / 8, bps: bps, rate: rate,
 		lo: -1 << (bps - 1), hi: 1<<(bps-1) - 1}
 	head := append([]byte("pcm\x00"), 0, 0, 0, 0, channels, bps)
 	binary.LittleEndian.PutUint32(head[4:], rate)
@@ -61,7 +75,7 @@ func (h *pcmHash) add(chans [][]int64, n int, order []int) error {
 			}
 			v := chans[c][i]
 			if v < h.lo || v > h.hi {
-				return fmt.Errorf("sample %d out of range for %d bits: %w", v, h.bps, ErrAudioMismatch)
+				return fmt.Errorf("sample %d at %s out of range for %d bits: %w", v, h.at(), h.bps, ErrAudioMismatch)
 			}
 			for b := range h.width {
 				h.buf = append(h.buf, byte(v>>(8*b)))
@@ -106,7 +120,7 @@ func hashFLACFrames(d *FLACDecoder) ([]byte, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("decode FLAC after %d samples: %w", h.samples, err)
+			return nil, fmt.Errorf("decode FLAC at %s, after %d samples: %w", h.at(), h.samples, err)
 		}
 		if err := h.add(d.Samples, n, nil); err != nil {
 			return nil, err

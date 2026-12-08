@@ -606,7 +606,7 @@ func alacHasher(c ALACConfig) (add func([]byte) error, finish func() ([]byte, er
 	add = func(p []byte) error {
 		n, err := d.Decode(p)
 		if err != nil {
-			return fmt.Errorf("decode ALAC after %d samples: %w", h.samples, err)
+			return fmt.Errorf("decode ALAC at %s, after %d samples: %w", h.at(), h.samples, err)
 		}
 		return h.add(d.Samples, n, nil)
 	}
