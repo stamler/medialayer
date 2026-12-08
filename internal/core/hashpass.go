@@ -33,6 +33,11 @@ type AudioHashStatus struct {
 	Total   int64 `json:"total"`   // tracks the pass hashes
 	Failed  int64 `json:"failed"`  // tracks it couldn't hash this session
 	Damaged int64 `json:"damaged"` // tracks the index marks damaged
+	// Current is the path of the file being checked, from the library
+	// folder, and Position how many files of Total came before it this
+	// pass (those already checked included); "" and 0 when no pass runs.
+	Current  string `json:"current,omitempty"`
+	Position int64  `json:"position,omitempty"`
 }
 
 // hashState is the hash pass's state in Core, under c.mu.
@@ -80,7 +85,7 @@ func (c *Core) startHashPassLocked() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		c.hash.cancel, c.hash.done = nil, nil
-		c.hash.status.Running = false
+		c.hash.status.Running, c.hash.status.Current, c.hash.status.Position = false, "", 0
 		if c.hash.again {
 			c.hash.again = false
 			c.startHashPassLocked()
@@ -95,7 +100,7 @@ func (c *Core) stopHashPassLocked() {
 		c.hash.cancel()
 	}
 	c.hash.cancel, c.hash.again = nil, false
-	c.hash.status.Running = false
+	c.hash.status.Running, c.hash.status.Current, c.hash.status.Position = false, "", 0
 }
 
 // waitHashPass waits until no pass runs.
@@ -175,6 +180,11 @@ func (c *Core) hashPass(ctx context.Context, db *index.DB) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		update(func(h *hashState) {
+			if h.cancel != nil { // not stopping
+				h.status.Current, h.status.Position = t.Path, total-int64(len(todo))+int64(i)
+			}
+		})
 		key := hashFailKey(t.Path, t.Size, t.MTime)
 		c.mu.Lock()
 		skip := c.hash.failed[key]

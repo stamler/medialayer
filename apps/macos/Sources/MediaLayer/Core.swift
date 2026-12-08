@@ -113,6 +113,8 @@ struct CoreStatus: Decodable, Equatable {
         var total: Int64 = 0
         var failed: Int64 = 0 // couldn't hash this session
         var damaged: Int64 = 0 // marked damaged in the index
+        var current: String? // the file being checked, from the library folder
+        var position: Int64? // files before it this pass, of total
     }
 
     var isBusy: Bool { ["opening", "listing", "indexing", "publishing", "mirroring", "promoting", "moving"].contains(job.phase) }

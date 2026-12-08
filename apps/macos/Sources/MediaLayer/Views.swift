@@ -911,6 +911,19 @@ struct StatusBar: View {
         .background(.bar)
     }
 
+    /// The background hash pass's progress: the file it is checking, as
+    /// n of m, and how many it found damaged.
+    private func hashText(_ h: CoreStatus.AudioHashes) -> some View {
+        let n = min((h.position ?? h.hashed + h.damaged) + 1, h.total)
+        let damaged = h.damaged > 0 ? ", \(h.damaged) damaged" : ""
+        let file = h.current.map { ": " + ($0 as NSString).lastPathComponent } ?? ""
+        // The count first, so a narrow bar cuts the file name.
+        return Text("Checking audio \(n) of \(h.total)\(damaged)\(file)")
+            .lineLimit(1).truncationMode(.tail)
+            .help(h.current.map { "Checking the audio of \($0)" }
+                ?? "Checking each track's audio, to find damaged files")
+    }
+
     /// The primary's cloud, as the status line names it.
     private var primaryCloud: String {
         let type = core.status.sources?.first { $0.primary }?.type ?? "drive"
@@ -945,6 +958,8 @@ struct StatusBar: View {
             case _ where !core.status.isBusy && (core.status.sources ?? []).contains(where: { $0.state == "syncing" && $0.activity == "settling" }):
                 Text("Waiting for changed files to settle…").foregroundStyle(.secondary)
                     .help("MediaLayer copies a file once it has stayed the same for a couple of minutes.")
+            case _ where !core.status.isBusy && core.status.audioHashes?.running == true:
+                hashText(core.status.audioHashes!)
             default: EmptyView()
             }
         }

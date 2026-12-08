@@ -111,6 +111,46 @@ func slowLibrary(t *testing.T, c *Core, lib string, n int) (release func()) {
 	return release
 }
 
+func TestHashPassReportsCurrentFile(t *testing.T) {
+	quietLease(t)
+	c, lib, _ := newMirrorCore(t)
+	c.mu.Lock()
+	c.settings.Secondaries = nil
+	c.mu.Unlock()
+	for i := range 3 {
+		write(t, filepath.Join(lib, fmt.Sprintf("audio/music/Slow/%03d.flac", i)), encodedFLAC(t, "Slow", int64(i), 4096))
+	}
+	// Held before its second file: the first is the one it reports.
+	at, gate := make(chan struct{}), make(chan struct{})
+	calls := 0
+	c.hashFileHook = func() {
+		if calls++; calls == 2 {
+			close(at)
+			<-gate
+		}
+	}
+	if st := runSync(t, c); st.Job.Phase != PhaseDone {
+		t.Fatalf("job = %+v", st.Job)
+	}
+	select {
+	case <-at:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the pass never reached its second file")
+	}
+	h := c.Status().AudioHashes
+	close(gate)
+	// The hook runs before a file is taken up: the pass's first file is
+	// still the one shown, after the files the sync had already hashed.
+	if h == nil || !h.Running || !strings.HasSuffix(h.Current, ".flac") || h.Total < 3 ||
+		h.Position != h.Hashed+h.Damaged-1 {
+		t.Fatalf("while running: %+v, want the first file being checked", h)
+	}
+	c.waitHashPass()
+	if h := c.Status().AudioHashes; h == nil || h.Running || h.Current != "" || h.Position != 0 {
+		t.Fatalf("after the pass: %+v, want no current file", h)
+	}
+}
+
 func TestJobStopsHashPassAndRestartsIt(t *testing.T) {
 	quietLease(t)
 	c, lib, _ := newMirrorCore(t)
