@@ -411,7 +411,8 @@ leaves it as it was:
 
 `meta.audio_hash_version` in the index names this way of hashing (`3`).
 An index opened with another version has its hashes cleared, so they are
-made again. That includes an index restored from the primary, so two
+made again, and its damage marks and check times too, since the new way
+may read those files. That includes an index restored from the primary, so two
 devices running different versions would each clear the other's hashes:
 change the version only with a release every device takes.
 
@@ -424,9 +425,45 @@ and carries on after it (a write it had begun ends before the job does
 anything). Each hash goes into the index at once, and the
 index is marked changed, so the next sync publishes a new version that
 carries the hashes to the secondaries and other devices. A file that
-can't be hashed is logged and tried again only in a later session. For
-the apps, the core's status reports the pass as `audio_hashes`:
-`running`, `hashed`, `total` and `failed`.
+can't be hashed is logged, then:
+
+- **Damaged** when it was read in full without a read error and its
+  audio still doesn't decode (a bad frame CRC, a truncated stream, a
+  sample count or MD5 that doesn't match). `audio_error` in the index
+  holds the reason, which says where in the track the decoder stopped
+  for FLAC and ALAC ("decode FLAC at 3:42, after 9790272 samples: bad
+  FLAC frame: frame CRC-16 mismatch"). It travels to other devices with
+  the next index version, like the hashes, and the pass doesn't download
+  the file again until it changes (indexing it again clears the mark)
+  or the hash version does. A Host Helper's `hash_error` for the very
+  file counts the same, for a row it read whole: the helper reads the
+  server's own disk and records only damage, never a read error. A body
+  that ends before the size the cloud lists counts as a read error.
+- **Tried again only in a later session** when a read failed (a lost
+  connection, say): that is not the file's fault.
+
+`audio_checked` holds when the file was last hashed or found damaged, in
+Unix ms. A hash recorded later, by the helper or a sync, clears the
+mark. For the apps, the core's status reports the pass as
+`audio_hashes`: `running`, `hashed`, `total`, `failed` (couldn't hash
+this session, damaged or not) and `damaged` (marked in the index).
+
+The two columns were added to the index's file table without a new
+schema version: an older index gets them when it is opened, and a device
+on an older release ignores them. Such a device doesn't clear a mark
+when it indexes a changed file, so until every device has this release
+a damaged file replaced there can keep its mark (and not be hashed)
+until it changes again. Such a device also records a hash without
+clearing a mark; a hash always wins, so that file counts and shows as
+verified.
+
+**The Integrity column.** The Mac player's Songs table has an Integrity
+column, hidden until shown from the header's menu or View > Columns. It
+shows a check for a verified file (it has an audio hash), an orange
+warning for a damaged one and nothing for a file not checked yet; its
+tooltip says which. Clicking the icon shows the details: the reason the
+file is damaged and when it was checked. Sorting by the column puts the
+damaged files first.
 
 **In sync.** The engine reads a file's Audio Hash when a rule needs it
 (a changed file on the Primary, a possible move), from the device's
