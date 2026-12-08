@@ -352,7 +352,7 @@ func (c *Core) loadCatalog(ctx context.Context, f fs.Fs, libraryID string) (*lib
 
 // catalogFromIndex makes a Catalog from the index: a track for each file
 // the index has on the Primary, with its file id, path, audio hash,
-// format and tags. Its File Hash is not known yet.
+// format and tags, and its File Hash where the index has one.
 func (c *Core) catalogFromIndex(libraryID string) (*library.Catalog, error) {
 	cat := library.NewCatalog(libraryID)
 	db := c.currentDB()

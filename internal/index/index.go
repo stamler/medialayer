@@ -190,25 +190,29 @@ func (d *DB) addColumns() error {
 	return nil
 }
 
-// FileToHash is an indexed file the background pass should hash.
+// FileToHash is an indexed file the background pass should hash:
+// NeedAudio when it has no audio_sha256 and no damage mark, NeedFile
+// when it has no sha256 (the cloud listed none).
 type FileToHash struct {
-	Path        string
-	Size, MTime int64
+	Path                string
+	Size, MTime         int64
+	NeedAudio, NeedFile bool
 }
 
-// FilesWithoutAudioSHA lists the present files of these formats that
-// have no audio_sha256 yet and aren't marked damaged, by path.
-func (d *DB) FilesWithoutAudioSHA(formats ...string) ([]FileToHash, error) {
+// FilesToHash lists the present files of these formats that lack an
+// audio_sha256 (and aren't marked damaged) or a sha256, by path.
+func (d *DB) FilesToHash(formats ...string) ([]FileToHash, error) {
 	var out []FileToHash
 	for _, format := range formats {
-		rows, err := d.db.Query(`SELECT path, size, mtime FROM file
-			WHERE audio_sha256 IS NULL AND audio_error IS NULL AND missing = 0 AND format = ? ORDER BY path`, format)
+		rows, err := d.db.Query(`SELECT path, size, mtime, audio_sha256 IS NULL AND audio_error IS NULL, sha256 IS NULL
+			FROM file WHERE missing = 0 AND format = ?
+			  AND ((audio_sha256 IS NULL AND audio_error IS NULL) OR sha256 IS NULL) ORDER BY path`, format)
 		if err != nil {
 			return nil, err
 		}
 		for rows.Next() {
 			var f FileToHash
-			if err := rows.Scan(&f.Path, &f.Size, &f.MTime); err != nil {
+			if err := rows.Scan(&f.Path, &f.Size, &f.MTime, &f.NeedAudio, &f.NeedFile); err != nil {
 				_ = rows.Close()
 				return nil, err
 			}
@@ -556,6 +560,24 @@ func (d *DB) SetAudioSHA(path string, size, mtime int64, sha []byte) (bool, erro
 		return false, errors.New("no audio hash")
 	}
 	return d.setAudio(path, size, mtime, sha, nil)
+}
+
+// SetFileSHA records the sha256 of the file at path, made by reading it
+// whole where the cloud lists none (Proton lists only SHA-1), if the
+// index holds it at this size and modification time (as SetAudioSHA
+// matches) without one, and reports whether it did.
+func (d *DB) SetFileSHA(path string, size, mtime int64, sha []byte) (bool, error) {
+	if len(sha) != 32 {
+		return false, errors.New("no file hash")
+	}
+	res, err := d.db.Exec(`UPDATE file SET sha256 = ? WHERE sha256 IS NULL AND path = ? AND size = ? AND
+		(mtime = ? OR ((mtime % 1000 = 0 OR ? % 1000 = 0) AND abs(mtime - ?) < 1000))`,
+		sha, path, size, mtime, mtime, mtime)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	return n > 0, err
 }
 
 // SetAudioError marks the file at path damaged, as SetAudioSHA records a

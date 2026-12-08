@@ -301,6 +301,15 @@ func (h *hostIndex) audioSHA(p string, size, mtime int64) []byte {
 	return sha
 }
 
+// fileSHA returns the helper's SHA-256 of exactly this file, or nil.
+func (h *hostIndex) fileSHA(p string, size, mtime int64) []byte {
+	r := h.row(p, size, mtime)
+	if r == nil {
+		return nil
+	}
+	return index.HexSHA(r.SHA256)
+}
+
 // audioError is why the helper couldn't hash the file at p, listed with
 // size and mtime, when its audio doesn't decode: the helper reads the
 // file on the server's own disk and records only damage, not a read

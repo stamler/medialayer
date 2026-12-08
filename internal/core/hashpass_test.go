@@ -3,6 +3,7 @@ package core
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -66,7 +67,7 @@ func TestHashPassHashesEveryTrack(t *testing.T) {
 	if n != 3 {
 		t.Errorf("%d files marked damaged, want 3", n)
 	}
-	if todo, _ := db.FilesWithoutAudioSHA(hashFormats...); len(todo) != 0 {
+	if todo, _ := db.FilesToHash(hashFormats...); len(todo) != 0 {
 		t.Errorf("%d files left to hash, want the damaged ones skipped", len(todo))
 	}
 	var checked int
@@ -148,6 +149,66 @@ func TestHashPassReportsCurrentFile(t *testing.T) {
 	c.waitHashPass()
 	if h := c.Status().AudioHashes; h == nil || h.Running || h.Current != "" || h.Position != 0 {
 		t.Fatalf("after the pass: %+v, want no current file", h)
+	}
+}
+
+func TestHashPassMakesMissingFileHashes(t *testing.T) {
+	quietLease(t)
+	c, lib, _ := newMirrorCore(t)
+	c.mu.Lock()
+	c.settings.Secondaries = nil
+	c.mu.Unlock()
+	files := map[string][]byte{}
+	for i := range 3 {
+		p := fmt.Sprintf("audio/music/Rip/%02d.flac", i)
+		files[p] = encodedFLAC(t, "Track", int64(i), 4096)
+		write(t, filepath.Join(lib, p), files[p])
+	}
+	if st := runSync(t, c); st.Job.Phase != PhaseDone {
+		t.Fatalf("job = %+v", st.Job)
+	}
+	c.waitHashPass()
+	// As on Proton, which lists no SHA-256: one file has its audio hash
+	// already, the others nothing.
+	db := c.currentDB()
+	if _, err := db.SQL().Exec(`UPDATE file SET sha256 = NULL WHERE path LIKE 'audio/music/Rip/%'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.SQL().Exec(`UPDATE file SET audio_sha256 = NULL WHERE path != 'audio/music/Rip/00.flac'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetMeta("dirty", "0"); err != nil {
+		t.Fatal(err)
+	}
+	// Forget the audio hashes this device kept, so the FLACs are decoded
+	// again and summed as they are.
+	c.mu.Lock()
+	c.audioHashes = map[string]string{}
+	c.mu.Unlock()
+	if err := os.Remove(filepath.Join(c.dataDir, audioHashFile)); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.startHashPassLocked()
+	c.mu.Unlock()
+	c.waitHashPass()
+	if h := c.Status().AudioHashes; h == nil || h.FileHashed < 3 {
+		t.Errorf("status = %+v, want 3 file hashes made", h)
+	}
+	if v, _ := db.Meta("dirty"); v != "1" {
+		t.Errorf("dirty = %q, want the file hashes to go out with the next version", v)
+	}
+	for p, b := range files {
+		var got []byte
+		if err := db.SQL().QueryRow(`SELECT sha256 FROM file WHERE path = ?`, p).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		if want := sha256.Sum256(b); !bytes.Equal(got, want[:]) {
+			t.Errorf("%s: file hash %x, want %x", p, got, want)
+		}
+	}
+	if todo, _ := db.FilesToHash(hashFormats...); len(todo) != 0 {
+		t.Errorf("left to hash: %+v", todo)
 	}
 }
 
@@ -380,6 +441,15 @@ func TestReadErrorIsNotDamage(t *testing.T) {
 	if sha, err := hashAudio(ctx, o); err != nil || len(sha) != 32 {
 		t.Errorf("the whole file: %x, %v", sha, err)
 	}
+	// Read whole, a FLAC gives its file hash too, ID3v1 tag and all.
+	tagged := append(bytes.Clone(good), append([]byte("TAG"), make([]byte, 125)...)...)
+	write(t, filepath.Join(dir, "tagged.flac"), tagged)
+	if o, err = f.NewObject(ctx, "tagged.flac"); err != nil {
+		t.Fatal(err)
+	}
+	if _, file, err := hashAudioSum(ctx, o, true); err != nil || !bytes.Equal(file, sha256Of(tagged)) {
+		t.Errorf("tagged FLAC: file hash %x, %v", file, err)
+	}
 	// A flipped bit in the audio is damage, and the reason says where.
 	flipped := bytes.Clone(good)
 	flipped[len(flipped)*3/4] ^= 0x10
@@ -478,4 +548,9 @@ func TestIndexAndHashALAC(t *testing.T) {
 		hashes["audio/music/M4A/02.m4a"] == "" || hashes["audio/music/M4A/03.mp4"] == "" {
 		t.Fatalf("hashes = %v, want ALAC and FLAC of the same audio to match", hashes)
 	}
+}
+
+func sha256Of(b []byte) []byte {
+	s := sha256.Sum256(b)
+	return s[:]
 }

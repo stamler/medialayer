@@ -110,7 +110,11 @@ func (c *Core) saveAudioHashes(keep map[string]bool) error {
 
 // audioSHA returns the audio hash of o, a file in f, reading it in full
 // unless the hash is known.
-func (c *Core) audioSHA(ctx context.Context, f fs.Fs, o fs.Object) ([]byte, error) {
+//
+// With wantFile, it also returns the SHA-256 of the whole file when it
+// read the file whole to hash its audio (FLAC, native or in Ogg), and nil
+// otherwise.
+func (c *Core) audioSHA(ctx context.Context, f fs.Fs, o fs.Object, wantFile bool) (audio, file []byte, err error) {
 	key := audioKey(ctx, f, o)
 	c.mu.Lock()
 	c.loadAudioHashes()
@@ -120,12 +124,12 @@ func (c *Core) audioSHA(ctx context.Context, f fs.Fs, o fs.Object) ([]byte, erro
 	// with its size and time kept would still match its row.
 	sha, err := hex.DecodeString(known)
 	if known == "" || err != nil || len(sha) != sha256.Size {
-		if sha, err = hashAudio(ctx, o); err != nil {
-			return nil, err
+		if sha, file, err = hashAudioSum(ctx, o, wantFile); err != nil {
+			return nil, nil, err
 		}
 		c.rememberAudioSHA(key, sha)
 	}
-	return sha, nil
+	return sha, file, nil
 }
 
 // storeAudioSHA records the primary file o's hash in db, reporting
@@ -175,14 +179,23 @@ func noteRead(ctx context.Context, err error) {
 // hashAudio reads o in full and returns its audio hash. An error that is
 // the file's own, not a read's, is an *audioDamage.
 func hashAudio(ctx context.Context, o fs.Object) ([]byte, error) {
+	sha, _, err := hashAudioSum(ctx, o, false)
+	return sha, err
+}
+
+// hashAudioSum is hashAudio that, with wantFile, also returns the
+// SHA-256 of the whole file where it reads the whole file anyway (FLAC,
+// native or in Ogg; the rest after the audio is read too), and nil
+// otherwise or if that rest couldn't be read.
+func hashAudioSum(ctx context.Context, o fs.Object, wantFile bool) (audio, file []byte, err error) {
 	format := mediaFormat(o.Remote())
 	switch format {
 	case "flac", "mp3", "m4a", "caf", "oga":
 	default:
-		return nil, fmt.Errorf("%s is not an audio file MediaLayer reads", path.Base(o.Remote()))
+		return nil, nil, fmt.Errorf("%s is not an audio file MediaLayer reads", path.Base(o.Remote()))
 	}
 	w := &readWatch{}
-	sha, err := hashAudioFormat(context.WithValue(ctx, readWatchKey{}, w), o, format)
+	sha, file, err := hashAudioFormat(context.WithValue(ctx, readWatchKey{}, w), o, format, wantFile)
 	if err != nil && ctx.Err() == nil {
 		w.mu.Lock()
 		failed := w.failed
@@ -191,30 +204,70 @@ func hashAudio(ctx context.Context, o fs.Object) ([]byte, error) {
 			err = &audioDamage{err}
 		}
 	}
-	return sha, err
+	if err != nil {
+		file = nil
+	}
+	return sha, file, err
 }
 
-func hashAudioFormat(ctx context.Context, o fs.Object, format string) ([]byte, error) {
+func hashAudioFormat(ctx context.Context, o fs.Object, format string, wantFile bool) (audio, file []byte, err error) {
 	switch format {
 	case "flac", "oga":
 		rc, err := o.Open(ctx)
 		if err != nil {
 			noteRead(ctx, err)
-			return nil, err
+			return nil, nil, err
 		}
 		defer func() { _ = rc.Close() }()
-		r := bufio.NewReaderSize(ctxReader{ctx, &sizedReader{ctx: ctx, r: rc, want: o.Size()}}, 1<<20)
-		if format == "oga" {
-			return media.HashOggFLAC(r)
+		var src io.Reader = rc
+		sum := sha256.New()
+		if wantFile {
+			src = io.TeeReader(rc, sum)
 		}
-		return media.HashFLACAudio(r)
+		sized := &sizedReader{ctx: ctx, r: src, want: o.Size()}
+		r := bufio.NewReaderSize(ctxReader{ctx, sized}, 1<<20)
+		if format == "oga" {
+			audio, err = media.HashOggFLAC(r)
+		} else {
+			audio, err = media.HashFLACAudio(r)
+		}
+		if err != nil || !wantFile {
+			return audio, nil, err
+		}
+		// What the decoder left (an ID3v1 tag, say), so the sum covers
+		// the whole file. The tee sits below the buffer, so bytes buffered
+		// but not decoded are summed already.
+		if _, err := io.Copy(io.Discard, ctxReader{ctx, sized}); err != nil || sized.got != o.Size() {
+			return audio, nil, nil
+		}
+		return audio, sum.Sum(nil), nil
 	case "mp3":
-		return hashAudioBytes(ctx, o, "mp3")
+		audio, err = hashAudioBytes(ctx, o, "mp3")
 	case "m4a":
-		return media.HashMP4Audio(objectFetch(ctx, o), objectOpen(ctx, o), o.Size())
+		audio, err = media.HashMP4Audio(objectFetch(ctx, o), objectOpen(ctx, o), o.Size())
 	default: // caf
-		return media.HashCAFAudio(objectFetch(ctx, o), objectOpen(ctx, o), o.Size())
+		audio, err = media.HashCAFAudio(objectFetch(ctx, o), objectOpen(ctx, o), o.Size())
 	}
+	return audio, nil, err
+}
+
+// hashFile returns the SHA-256 of the whole of o, reading it in full.
+func hashFile(ctx context.Context, o fs.Object) ([]byte, error) {
+	rc, err := o.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	sum := sha256.New()
+	// In 1 MB reads: on SMB each read is a round trip.
+	n, err := io.CopyBuffer(sum, ctxReader{ctx, rc}, make([]byte, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	if n != o.Size() {
+		return nil, fmt.Errorf("read %d of %d bytes: %w", n, o.Size(), io.ErrUnexpectedEOF)
+	}
+	return sum.Sum(nil), nil
 }
 
 // ctxReader stops reading once ctx is done, as some backends' reads

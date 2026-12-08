@@ -17,6 +17,10 @@ import (
 // files still without a hash. Hashes reach the index as they are made,
 // and the index is marked changed so the next sync publishes them.
 //
+// It also makes the File Hash (the index's sha256) of each file whose
+// cloud listed none (Proton lists only SHA-1), summing a FLAC as it
+// decodes it and reading any other file whole once more.
+//
 // Each file is read in full, so the first pass downloads the library
 // once. A file whose audio doesn't decode, though it was read in full, is
 // marked damaged in the index, with the reason, and isn't tried again
@@ -33,6 +37,9 @@ type AudioHashStatus struct {
 	Total   int64 `json:"total"`   // tracks the pass hashes
 	Failed  int64 `json:"failed"`  // tracks it couldn't hash this session
 	Damaged int64 `json:"damaged"` // tracks the index marks damaged
+	// FileHashed counts the File Hashes this session's passes made, for
+	// files whose cloud listed none.
+	FileHashed int64 `json:"file_hashed"`
 	// Current is the path of the file being checked, from the library
 	// folder, and Position how many files of Total came before it this
 	// pass (those already checked included); "" and 0 when no pass runs.
@@ -143,7 +150,7 @@ func (c *Core) hashPass(ctx context.Context, db *index.DB) error {
 	if err != nil {
 		return err
 	}
-	todo, err := db.FilesWithoutAudioSHA(hashFormats...)
+	todo, err := db.FilesToHash(hashFormats...)
 	if err != nil {
 		return err
 	}
@@ -182,7 +189,7 @@ func (c *Core) hashPass(ctx context.Context, db *index.DB) error {
 		}
 		update(func(h *hashState) {
 			if h.cancel != nil { // not stopping
-				h.status.Current, h.status.Position = t.Path, total-int64(len(todo))+int64(i)
+				h.status.Current, h.status.Position = t.Path, max(total-int64(len(todo)), 0)+int64(i)
 			}
 		})
 		key := hashFailKey(t.Path, t.Size, t.MTime)
@@ -222,42 +229,86 @@ func (c *Core) hashPass(ctx context.Context, db *index.DB) error {
 			return record(func() (bool, error) { return db.SetAudioError(p, size, mtime, reason) },
 				func(h *hashState) { h.status.Damaged++ })
 		}
-		if sha := inv.audioSHA(t.Path, t.Size, t.MTime); sha != nil {
-			if err := store(t.Path, t.Size, t.MTime, sha); err != nil {
-				return err
-			}
-			continue
+		// storeFile records the file's own SHA-256, which the cloud didn't
+		// list.
+		storeFile := func(p string, size, mtime int64, sha []byte) error {
+			return record(func() (bool, error) { return db.SetFileSHA(p, size, mtime, sha) },
+				func(h *hashState) { h.status.FileHashed++ })
 		}
-		if reason := inv.audioError(t.Path, t.Size, t.MTime); reason != "" {
-			// The helper read the file on the server's own disk.
-			if err := damage(t.Path, t.Size, t.MTime, reason); err != nil {
-				return err
+		needAudio, needFile := t.NeedAudio, t.NeedFile
+		if needFile {
+			if sha := inv.fileSHA(t.Path, t.Size, t.MTime); sha != nil {
+				if err := storeFile(t.Path, t.Size, t.MTime, sha); err != nil {
+					return err
+				}
+				needFile = false
 			}
+		}
+		if needAudio {
+			if sha := inv.audioSHA(t.Path, t.Size, t.MTime); sha != nil {
+				if err := store(t.Path, t.Size, t.MTime, sha); err != nil {
+					return err
+				}
+				needAudio = false
+			} else if reason := inv.audioError(t.Path, t.Size, t.MTime); reason != "" {
+				// The helper read the file on the server's own disk.
+				if err := damage(t.Path, t.Size, t.MTime, reason); err != nil {
+					return err
+				}
+				needAudio = false
+			}
+		}
+		if !needAudio && !needFile {
 			continue
 		}
 		o, err := f.NewObject(ctx, t.Path)
 		if err != nil || o.Size() != t.Size || !sameTime(f, t.MTime, o.ModTime(ctx).UnixMilli()) {
 			continue // changed since it was indexed: the next sync indexes it again
 		}
-		sha, err := c.audioSHA(ctx, f, o)
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			fs.Errorf(o, "audio hash: %v", err)
+		// From here the hashes are stored under the row's own path, size
+		// and time, which the object was just checked against.
+		fail := func(what string, err error) {
+			fs.Errorf(o, "%s: %v", what, err)
 			update(func(h *hashState) {
 				h.failed[key] = true
 				h.status.Failed++
 			})
-			if d := (*audioDamage)(nil); errors.As(err, &d) {
-				if err := damage(o.Remote(), o.Size(), o.ModTime(ctx).UnixMilli(), d.Error()); err != nil {
-					return err
-				}
-			}
-			continue
 		}
-		if err := store(o.Remote(), o.Size(), o.ModTime(ctx).UnixMilli(), sha); err != nil {
-			return err
+		var fileSHA []byte
+		if needAudio {
+			sha, file, err := c.audioSHA(ctx, f, o, needFile)
+			if err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				fail("audio hash", err)
+				if d := (*audioDamage)(nil); errors.As(err, &d) {
+					if err := damage(t.Path, t.Size, t.MTime, d.Error()); err != nil {
+						return err
+					}
+				}
+				// A damaged file's own hash waits for the next session.
+				continue
+			}
+			if err := store(t.Path, t.Size, t.MTime, sha); err != nil {
+				return err
+			}
+			fileSHA = file
+		}
+		if needFile && fileSHA == nil {
+			// The audio hash was known, or its format isn't read whole.
+			if fileSHA, err = hashFile(ctx, o); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				fail("file hash", err)
+				continue
+			}
+		}
+		if needFile {
+			if err := storeFile(t.Path, t.Size, t.MTime, fileSHA); err != nil {
+				return err
+			}
 		}
 		if i%50 == 49 {
 			if err := c.saveAudioHashes(nil); err != nil {

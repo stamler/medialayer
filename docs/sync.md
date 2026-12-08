@@ -442,6 +442,15 @@ can't be hashed is logged, then:
 - **Tried again only in a later session** when a read failed (a lost
   connection, say): that is not the file's fault.
 
+**File hashes.** The index's `sha256`, the File Hash, comes from the
+primary's listing, and Proton (SHA-1 only), SMB and some other clouds
+list none. For a file without one, the pass makes it too: a FLAC file
+(native or in Ogg) is summed as its audio is decoded, as that reads the
+whole file anyway, and any other file, or one whose audio hash was
+known already, is read whole once more. It goes into the index (only
+where the row has none) and out with the next version, like the audio
+hashes. A damaged file's waits for the next session.
+
 `audio_checked` holds when the file was last hashed or found damaged, in
 Unix ms. A hash recorded later, by the helper or a sync, clears the
 mark. For the apps, the core's status reports the pass as
