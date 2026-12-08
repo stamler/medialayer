@@ -31,7 +31,8 @@ const SchemaVersion = "1"
 // AudioHashVersion names how file.audio_sha256 is made, stored in meta as
 // "audio_hash_version": "3" hashes lossless files' decoded samples (see media.pcmHash) and lossy files' audio
 // bytes. An index opened with another version has its audio hashes
-// cleared, so they are made again.
+// cleared, so they are made again, and its damage marks too (see
+// SetAudioError), as the new way may read those files.
 const AudioHashVersion = "3"
 
 const schema = `
@@ -47,6 +48,8 @@ CREATE TABLE IF NOT EXISTS file (
   mtime         INTEGER NOT NULL,
   sha256        BLOB,
   audio_sha256  BLOB,
+  audio_error   TEXT,
+  audio_checked INTEGER,
   format        TEXT NOT NULL,
   duration_ms   INTEGER,
   sample_rate   INTEGER,
@@ -130,9 +133,14 @@ func Open(path string) (*DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("index schema version %s, want %s", v, SchemaVersion)
 	}
+	if err := d.addColumns(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("add columns: %w", err)
+	}
 	if v, err := d.Meta("audio_hash_version"); err != nil || v != AudioHashVersion {
 		if err == nil {
-			_, err = db.Exec(`UPDATE file SET audio_sha256 = NULL WHERE audio_sha256 IS NOT NULL`)
+			_, err = db.Exec(`UPDATE file SET audio_sha256 = NULL, audio_error = NULL, audio_checked = NULL
+				WHERE audio_sha256 IS NOT NULL OR audio_error IS NOT NULL OR audio_checked IS NOT NULL`)
 		}
 		if err == nil {
 			err = d.SetMeta("audio_hash_version", AudioHashVersion)
@@ -145,6 +153,43 @@ func Open(path string) (*DB, error) {
 	return d, nil
 }
 
+// addedColumns are the file table's columns added since schema version
+// 1 was first made, which an older index lacks. Adding a column keeps the
+// schema version: a device on an older release ignores it.
+var addedColumns = []struct{ name, decl string }{
+	{"audio_error", "TEXT"},
+	{"audio_checked", "INTEGER"},
+}
+
+// addColumns adds the columns an older index lacks.
+func (d *DB) addColumns() error {
+	have := map[string]bool{}
+	rows, err := d.db.Query(`SELECT name FROM pragma_table_info('file')`)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		have[name] = true
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, c := range addedColumns {
+		if !have[c.name] {
+			if _, err := d.db.Exec(`ALTER TABLE file ADD COLUMN ` + c.name + ` ` + c.decl); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // FileToHash is an indexed file the background pass should hash.
 type FileToHash struct {
 	Path        string
@@ -152,12 +197,12 @@ type FileToHash struct {
 }
 
 // FilesWithoutAudioSHA lists the present files of these formats that
-// have no audio_sha256 yet, by path.
+// have no audio_sha256 yet and aren't marked damaged, by path.
 func (d *DB) FilesWithoutAudioSHA(formats ...string) ([]FileToHash, error) {
 	var out []FileToHash
 	for _, format := range formats {
 		rows, err := d.db.Query(`SELECT path, size, mtime FROM file
-			WHERE audio_sha256 IS NULL AND missing = 0 AND format = ? ORDER BY path`, format)
+			WHERE audio_sha256 IS NULL AND audio_error IS NULL AND missing = 0 AND format = ? ORDER BY path`, format)
 		if err != nil {
 			return nil, err
 		}
@@ -189,6 +234,22 @@ func (d *DB) AudioHashCounts(formats ...string) (total, hashed int64, err error)
 		total, hashed = total+t, hashed+h
 	}
 	return total, hashed, nil
+}
+
+// AudioDamagedCount returns how many present files of these formats are
+// marked damaged. A file with a hash isn't, whatever its mark says: a
+// device on an older release records a hash without clearing the mark.
+func (d *DB) AudioDamagedCount(formats ...string) (int64, error) {
+	var total int64
+	for _, format := range formats {
+		var n int64
+		if err := d.db.QueryRow(`SELECT count(*) FROM file WHERE missing = 0 AND format = ? AND audio_error IS NOT NULL AND audio_sha256 IS NULL`,
+			format).Scan(&n); err != nil {
+			return 0, err
+		}
+		total += n
+	}
+	return total, nil
 }
 
 // Close closes the database.
@@ -312,7 +373,7 @@ func (d *DB) PutFile(f File) (string, error) {
 	_, err = tx.Exec(`INSERT INTO file (id, path, size, mtime, sha256, format, duration_ms, sample_rate, bit_depth, channels, missing)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
 		ON CONFLICT (id) DO UPDATE SET size = excluded.size, mtime = excluded.mtime, sha256 = excluded.sha256,
-		  audio_sha256 = NULL, format = excluded.format, duration_ms = excluded.duration_ms,
+		  audio_sha256 = NULL, audio_error = NULL, audio_checked = NULL, format = excluded.format, duration_ms = excluded.duration_ms,
 		  sample_rate = excluded.sample_rate, bit_depth = excluded.bit_depth, channels = excluded.channels,
 		  header_pack = NULL, header_offset = NULL, header_length = NULL, missing = 0`,
 		id, f.Path, f.Size, f.MTime, f.SHA256, info.Format, nullInt64(info.DurationMS),
@@ -487,12 +548,32 @@ func (d *DB) Locate(id, replica string) (FileLocation, error) {
 // holds it at this size and modification time, and reports whether it
 // did. A time that is a whole second, on either side, matches within
 // that second, as rows keep the time of the cloud they were indexed on
-// and Proton keeps times to the second. It doesn't make a new version:
-// the hash goes out with the next one.
+// and Proton keeps times to the second. It clears any damage mark and
+// sets audio_checked to now. It doesn't make a new version: the hash
+// goes out with the next one.
 func (d *DB) SetAudioSHA(path string, size, mtime int64, sha []byte) (bool, error) {
-	res, err := d.db.Exec(`UPDATE file SET audio_sha256 = ? WHERE path = ? AND size = ? AND
+	if sha == nil {
+		return false, errors.New("no audio hash")
+	}
+	return d.setAudio(path, size, mtime, sha, nil)
+}
+
+// SetAudioError marks the file at path damaged, as SetAudioSHA records a
+// hash: its audio didn't decode, for reason, though it was read in full.
+// The hash pass doesn't try a damaged file again until it changes (and
+// is indexed again) or the audio hash version does.
+func (d *DB) SetAudioError(path string, size, mtime int64, reason string) (bool, error) {
+	if reason == "" {
+		reason = "the audio doesn't decode"
+	}
+	return d.setAudio(path, size, mtime, nil, reason)
+}
+
+func (d *DB) setAudio(path string, size, mtime int64, sha, reason any) (bool, error) {
+	res, err := d.db.Exec(`UPDATE file SET audio_sha256 = ?, audio_error = ?, audio_checked = ?
+		WHERE path = ? AND size = ? AND
 		(mtime = ? OR ((mtime % 1000 = 0 OR ? % 1000 = 0) AND abs(mtime - ?) < 1000))`,
-		sha, path, size, mtime, mtime, mtime)
+		sha, reason, time.Now().UnixMilli(), path, size, mtime, mtime, mtime)
 	if err != nil {
 		return false, err
 	}
