@@ -46,9 +46,29 @@ func (c *Core) rememberChecked(fl library.File) {
 		c.checked = map[string]checkedHash{}
 	}
 	if _, ok := c.checked[fl.Path]; !ok && len(c.checked) >= maxCheckedHashes {
-		return // the hash pass makes it instead
+		c.factsPending = true // the facts file has it: the next storeFacts
+		return
 	}
 	c.checked[fl.Path] = h
+}
+
+// factsPendingSet notes that the Primary's facts changed, for the next
+// index pass (storeFacts).
+func (c *Core) factsPendingSet() {
+	c.mu.Lock()
+	c.factsPending = true
+	c.mu.Unlock()
+}
+
+// movedChecked keeps the hashes kept for from for to, a move on the
+// Primary of the same file.
+func (c *Core) movedChecked(from, to string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if h, ok := c.checked[from]; ok {
+		delete(c.checked, from)
+		c.checked[to] = h
+	}
 }
 
 // storeChecked writes the kept hashes into db wherever it now has the
@@ -116,15 +136,25 @@ func (c *Core) storeChecked(db *index.DB) error {
 // Core.checked), so the hash pass needn't download them again. A fact
 // matches a row of the same path and size, its time within the row's
 // millisecond (the index keeps milliseconds, the facts nanoseconds).
-// It runs once a run of the app: after that, Core.checked and the
-// Sync's own reads (storeProbed) give the hashes as they come.
-func (c *Core) storeFacts(db *index.DB) error {
+// It runs on the first index pass of a run of the app; after that,
+// Core.checked and the Sync's own reads (storeProbed) give the hashes
+// as they come.
+// It runs again when the Primary's facts changed in ways those don't
+// cover (factsPending): a move of a file read before, or more checked
+// files than Core.checked holds.
+func (c *Core) storeFacts(db *index.DB) (err error) {
 	c.mu.Lock()
-	done := c.factsStored
+	done := c.factsStored && !c.factsPending
+	c.factsPending = false
 	c.mu.Unlock()
 	if done {
 		return nil
 	}
+	defer func() {
+		if err != nil {
+			c.factsPendingSet() // tried again by the next index pass
+		}
+	}()
 	todo, err := db.FilesToHash(hashFormats...)
 	if err != nil {
 		return err
@@ -161,7 +191,7 @@ func (c *Core) storeFactsFor(db *index.DB, todo []index.FileToHash) error {
 		t, ok := need[parts[0]]
 		size, err1 := strconv.ParseInt(parts[1], 10, 64)
 		nano, err2 := strconv.ParseInt(parts[2], 10, 64)
-		if !ok || err1 != nil || err2 != nil || size != t.Size || time.Unix(0, nano).UnixMilli() != t.MTime {
+		if !ok || err1 != nil || err2 != nil || size != t.Size || !sameMilli(time.Unix(0, nano).UnixMilli(), t.MTime) {
 			continue
 		}
 		f := library.File{Path: t.Path, Size: t.Size, ModTime: time.UnixMilli(t.MTime)}
@@ -174,4 +204,18 @@ func (c *Core) storeFactsFor(db *index.DB, todo []index.FileToHash) error {
 		storeProbed(db, f)
 	}
 	return nil
+}
+
+// sameMilli is the index's match of two modification times in
+// milliseconds (index.SetFileSHA): equal, or within a second when either
+// is a whole second (a cloud that keeps only seconds).
+func sameMilli(a, b int64) bool {
+	if a == b {
+		return true
+	}
+	d := a - b
+	if d < 0 {
+		d = -d
+	}
+	return (a%1000 == 0 || b%1000 == 0) && d < 1000
 }

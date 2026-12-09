@@ -275,6 +275,7 @@ func (c *Core) restore(ctx context.Context, f fs.Fs) error {
 		return err
 	}
 	keep = true
+	c.factsStored = false // the new index takes this device's facts too (storeFacts)
 	// Only now, so a restore that failed leaves the local snapshot of the
 	// index still in use. Without it the next publish makes a new version.
 	_ = os.Remove(c.localSnapshot(snapN))

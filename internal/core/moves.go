@@ -140,7 +140,10 @@ func (c *Core) beforeReads(facts *factStore, folder string, ran *bool) func(*lib
 		pairs := movePairs(facts, folder, in, need)
 		known, hold := c.sortPairs(in.Primary.ID, pairs)
 		for _, k := range known {
-			facts.put(folder, k.File) // kept for the new path
+			facts.record(folder, k.File) // kept for the new path, at once
+		}
+		if len(known) > 0 {
+			c.factsPendingSet()
 		}
 		return known, hold
 	}

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"crypto/md5"
@@ -17,7 +18,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/rclone/rclone/fs"
@@ -55,6 +55,11 @@ const (
 
 // ---- File facts ----
 
+// factsSaveEvery is how many reads go between the saves of the facts
+// store during a Sync; the journal keeps each read in between. A var
+// for tests.
+var factsSaveEvery = 200
+
 type factEntry struct {
 	SHA256  string            `json:"s,omitempty"`
 	SHA1    string            `json:"s1,omitempty"`
@@ -66,21 +71,42 @@ type factEntry struct {
 }
 
 // factStore keeps what this device read of files, by folder, path, size
-// and modification time.
+// and modification time. Each read also goes at once to a journal beside
+// the store (record), so a quit or a crash before the next save loses
+// none: a file is downloaded to be read once.
 type factStore struct {
-	mu     sync.Mutex
-	saveMu sync.Mutex // one save at a time: they share a temporary file
-	path   string
-	m      map[string]factEntry
-	seen   map[string]bool
-	dirty  bool
+	mu      sync.Mutex
+	saveMu  sync.Mutex // one save at a time: they share a temporary file
+	path    string
+	m       map[string]factEntry
+	seen    map[string]bool
+	dirty   bool
+	journal *os.File // appended to under mu; nil until the first record
 }
+
+// journalLine is one record of the journal.
+type journalLine struct {
+	K string    `json:"k"`
+	E factEntry `json:"e"`
+}
+
+// The journal, and the one a save in progress (or one that failed) took
+// over; both are replayed on open, and the second is removed once the
+// store holding its records is written.
+func (st *factStore) journalPath() string    { return st.path + ".journal" }
+func (st *factStore) oldJournalPath() string { return st.path + ".journal.old" }
 
 func factKey(folder, p string, size int64, mt time.Time) string {
 	return fmt.Sprintf("%s\x00%s\x00%d\x00%d", folder, p, size, mt.UnixNano())
 }
 
 func openFacts(p string) *factStore {
+	st := loadFacts(p)
+	st.replay()
+	return st
+}
+
+func loadFacts(p string) *factStore {
 	st := &factStore{path: p, m: map[string]factEntry{}, seen: map[string]bool{}}
 	f, err := os.Open(p)
 	if err != nil {
@@ -98,6 +124,67 @@ func openFacts(p string) *factStore {
 	return st
 }
 
+// replay adds the journals' records, which a save hadn't written yet.
+func (st *factStore) replay() {
+	for _, p := range []string{st.oldJournalPath(), st.journalPath()} {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		for _, line := range bytes.Split(b, []byte("\n")) {
+			var l journalLine
+			if len(line) == 0 || json.Unmarshal(line, &l) != nil || l.K == "" {
+				continue // a line cut short by a crash
+			}
+			st.m[l.K], st.seen[l.K], st.dirty = l.E, true, true // recent: a prune keeps it
+		}
+	}
+}
+
+// record is put, written to the journal at once as well.
+func (st *factStore) record(folder string, f library.File) {
+	if f.Hashes.SHA256 == "" {
+		return
+	}
+	k := factKey(folder, f.Path, f.Size, f.ModTime)
+	e := factEntry{SHA256: f.Hashes.SHA256, SHA1: f.Hashes.SHA1, MD5: f.Hashes.MD5, Audio: f.AudioHash,
+		Decodes: f.Decodes, Format: f.Format, Tags: f.Tags}
+	b, err := json.Marshal(journalLine{K: k, E: e})
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.m[k], st.seen[k], st.dirty = e, true, true
+	if err == nil {
+		st.appendLocked(b)
+	}
+}
+
+// appendLocked writes a journal line. The caller holds mu.
+func (st *factStore) appendLocked(b []byte) {
+	var err error
+	line := append(b, '\n')
+	if st.journal == nil {
+		if st.journal, err = os.OpenFile(st.journalPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err != nil {
+			st.journal = nil
+			fs.Errorf(nil, "%s: %v", st.journalPath(), err)
+			return
+		}
+		// A line a crash cut short ends with no newline: this one starts
+		// on its own line all the same.
+		line = append([]byte{'\n'}, line...)
+	}
+	if _, err := st.journal.Write(line); err != nil {
+		fs.Errorf(nil, "%s: %v", st.journalPath(), err)
+	}
+}
+
+// closeJournal closes the journal file, if open. The caller holds mu.
+func (st *factStore) closeJournalLocked() {
+	if st.journal != nil {
+		_ = st.journal.Close()
+		st.journal = nil
+	}
+}
+
 func (st *factStore) put(folder string, f library.File) {
 	if f.Hashes.SHA256 == "" {
 		return
@@ -112,19 +199,23 @@ func (st *factStore) put(folder string, f library.File) {
 }
 
 // moved keeps what was read of a file for its new path, if its size
-// is the same.
-func (st *factStore) moved(folder, from string, size int64, mt time.Time, to string, toSize int64, toMt time.Time) {
+// is the same, and reports whether it had any.
+func (st *factStore) moved(folder, from string, size int64, mt time.Time, to string, toSize int64, toMt time.Time) bool {
 	if size != toSize {
-		return
+		return false
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	e, ok := st.m[factKey(folder, from, size, mt)]
 	if !ok {
-		return
+		return false
 	}
 	k := factKey(folder, to, toSize, toMt)
 	st.m[k], st.seen[k], st.dirty = e, true, true
+	if b, err := json.Marshal(journalLine{K: k, E: e}); err == nil {
+		st.appendLocked(b) // kept at once, as record
+	}
+	return true
 }
 
 // save writes the store. prune, once every Source was looked up, first
@@ -151,6 +242,23 @@ func (st *factStore) save(prune bool) (err error) {
 			}
 		}
 	}
+	// The journal's records are all in st.m now: it becomes the old
+	// journal, removed once the store is written, and records from now on
+	// start a new one. An old journal still there (a save that failed)
+	// keeps its records, with this one's after them.
+	st.closeJournalLocked()
+	if jb, jerr := os.ReadFile(st.journalPath()); jerr == nil {
+		if _, oerr := os.Stat(st.oldJournalPath()); oerr == nil {
+			if f, err := os.OpenFile(st.oldJournalPath(), os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+				_, werr := f.Write(append([]byte{'\n'}, jb...)) // after a line cut short
+				if cerr := f.Close(); werr == nil && cerr == nil {
+					_ = os.Remove(st.journalPath())
+				}
+			}
+		} else {
+			_ = os.Rename(st.journalPath(), st.oldJournalPath())
+		}
+	}
 	b, err := json.Marshal(st.m)
 	st.dirty = false
 	st.mu.Unlock()
@@ -165,7 +273,11 @@ func (st *factStore) save(prune bool) (err error) {
 	if err := gz.Close(); err != nil {
 		return err
 	}
-	return writeFileAtomic(st.path, []byte(buf.String()))
+	if err := writeFileAtomic(st.path, []byte(buf.String())); err != nil {
+		return err
+	}
+	_ = os.Remove(st.oldJournalPath()) // its records are in the store now
+	return nil
 }
 
 // folderFacts are a factStore's facts for one folder, as an Inventory.
@@ -203,7 +315,7 @@ func (c chainFacts) Lookup(p string, size int64, mt time.Time) (library.File, bo
 
 // storeProbed records in db the audio hash and SHA-256 of fl, a file on
 // the Primary read whole, where the index has its row.
-func storeProbed(db *index.DB, fl library.File) {
+func storeProbed(db *index.DB, fl library.File) bool {
 	stored := false
 	set := func(ok bool, err error) {
 		if err != nil {
@@ -223,6 +335,7 @@ func storeProbed(db *index.DB, fl library.File) {
 			fs.Errorf(nil, "index: %v", err)
 		}
 	}
+	return stored
 }
 
 // ---- Reading a file ----
@@ -631,12 +744,12 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	probed := 0
 	onRead := c.onRead
 	syncer.Probed = func(src string, fl library.File) {
+		facts.record(folders[src], fl) // kept at once: a quit loses none
 		if onRead != nil {
-			onRead(fl.Path)
+			onRead(fl.Path) // tests: once it is kept
 		}
-		facts.put(folders[src], fl)
-		// Saved as it goes too, so a quit loses little of a long first read.
-		if probed++; probed%20 == 0 {
+		// The store is saved as it goes too, so the journal stays short.
+		if probed++; probed%factsSaveEvery == 0 {
 			if err := facts.save(false); err != nil {
 				fs.Errorf(nil, "%s: %v", factsFile, err)
 			}
@@ -644,8 +757,8 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		// The Primary's hashes go into the index too, as the hash pass
 		// would put them (audiohash.go): its audio hash, and the file's
 		// own SHA-256, which Proton doesn't list.
-		if src == primary.ID && db != nil {
-			storeProbed(db, fl)
+		if src == primary.ID && db != nil && !storeProbed(db, fl) && library.InMusic(fl.Path) {
+			c.rememberChecked(fl) // no row yet: the index pass that lists it takes them
 		}
 	}
 	movesRan := false
@@ -705,23 +818,23 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	c.mu.Lock()
 	transfers := c.transfersLocked()
 	c.mu.Unlock()
-	var checkedN atomic.Int64
 	env := library.Env{Fs: map[string]fs.Fs{primary.ID: f}, Prober: syncer.Prober, Transfers: transfers,
 		Moved: func(src string, from, to fs.Object) {
-			facts.moved(folders[src], from.Remote(), from.Size(), from.ModTime(ctx), to.Remote(), to.Size(), to.ModTime(ctx))
+			had := facts.moved(folders[src], from.Remote(), from.Size(), from.ModTime(ctx), to.Remote(), to.Size(), to.ModTime(ctx))
+			if src == primary.ID {
+				c.movedChecked(from.Remote(), to.Remote())
+				if had && library.InMusic(to.Remote()) {
+					c.factsPendingSet() // a file read before: its facts moved
+				}
+			}
 		},
 		Before: func(ctx context.Context, a library.Action) error { return checkLease(ctx) },
 		Checked: func(src string, fl library.File) {
+			// Kept at once, so the next Sync knows the files this one
+			// uploaded even if the app quits before it saves anything.
+			facts.record(folders[src], fl)
 			if onRead != nil {
-				onRead(fl.Path) // tests
-			}
-			facts.put(folders[src], fl)
-			// Saved as it goes, so the next Sync knows the files this one
-			// uploaded even if it stops before it saves the Catalog.
-			if checkedN.Add(1)%20 == 0 {
-				if err := facts.save(false); err != nil {
-					fs.Errorf(nil, "%s: %v", factsFile, err)
-				}
+				onRead(fl.Path) // tests: once it is kept
 			}
 			if src == primary.ID {
 				c.rememberChecked(fl) // for the index, once it lists the file

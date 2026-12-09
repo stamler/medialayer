@@ -84,6 +84,8 @@ type Core struct {
 	// factsStored: an index pass of this run took the facts file's
 	// hashes (storeFacts).
 	factsStored bool
+	// factsPending: the Primary's facts changed since that pass.
+	factsPending bool
 	// healPrimary: this device moved the primary (Move…), so the next
 	// write of repo.json names its new folder (healPrimaryFolder).
 	healPrimary bool
