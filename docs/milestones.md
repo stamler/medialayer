@@ -199,15 +199,41 @@ and work on it continues after the AppKit table.
    Apple ID, as there is no TestFlight without the paid program), then the
    iPhone and iPad app, which can open a library a Mac built or set one up
    on its own.
-8. **Tag editing with MusicBrainz (desktop, write mode).** Look up a
-   release by its tags (or track lengths for a ripped CD), show current and
-   proposed tags side by side with the Cover Art Archive cover, and write
-   only after the user approves. MediaLayer downloads the file, rewrites the
-   FLAC metadata blocks, uploads it to the primary, updates the index and
-   packs, and sync carries it to every secondary. MusicBrainz IDs use
-   Picard's tag names; lookups keep to one request per second. Gate:
-   retagging the test album leaves `audio_sha256` unchanged and every
-   secondary matches the primary.
+8. **Tag editing with MusicBrainz (desktop, write mode).** Tagging works
+   an album at a time: the unit is a MusicBrainz release, and the lookup,
+   the review and the write cover all of its tracks together. Selecting
+   one track tags it in the context of its album: the app gathers the
+   tracks that share its album and album-artist tags, or its folder when
+   those tags are missing, shows the whole release, and writes only the
+   tracks the user leaves ticked. A release is found three ways: by its
+   tags, by track lengths (for a ripped CD), or by AcoustID, for files
+   whose tags are missing or wrong. AcoustID fingerprints the audio with
+   Chromaprint and looks the fingerprints up (several to a request) on
+   AcoustID's service, which returns MusicBrainz recordings and the
+   releases that hold them; the release holding most of the album's
+   recordings comes first, and the user picks between candidates. The
+   files are downloaded (or taken from the cache) once, before the
+   lookup, and the same copies are rewritten after approval, checked
+   unchanged by size and modification time first. Files are matched to
+   the release's tracks by AcoustID recording where a file has one on
+   the release, then by disc and track number, then by length; the
+   review shows each pairing, flags where the fingerprint and the tag
+   numbers disagree, a file left unmatched or a track with no file, and
+   lets the user move a file to another track. It shows current and
+   proposed tags side by side with the Cover Art Archive cover, and
+   nothing is written until the user approves. MediaLayer rewrites the
+   FLAC metadata blocks (files in other formats are shown but left
+   alone until their writers exist), uploads each file to the primary,
+   updates the index and packs, and sync carries it to every secondary.
+   MusicBrainz IDs (and the AcoustID, as `ACOUSTID_ID`) use Picard's tag
+   names. MusicBrainz lookups keep to one request per second with a
+   User-Agent naming MediaLayer, and AcoustID's to three a second with
+   MediaLayer's own application key. Indexing and the hash pass still
+   never fingerprint. Gate: retagging the test album leaves
+   `audio_sha256` unchanged and every secondary matches the primary; an
+   album with its tags stripped is found by AcoustID and every file lands
+   on the right track; and tagging one selected track writes no other
+   file.
 9. **Merging a library on another source.** Add a folder on a different
    source that already holds music, or already has its own `.medialayer`
    library, and merge the two libraries into one. The design, for any
