@@ -78,6 +78,9 @@ type Core struct {
 	// loaded from audio-hashes.json on first use.
 	audioHashes      map[string]string
 	audioHashesDirty bool
+	// checked are the hashes uploads' Checks read, by path on the
+	// Primary, until the index has their rows (checkedhash.go).
+	checked map[string]checkedHash
 	// healPrimary: this device moved the primary (Move…), so the next
 	// write of repo.json names its new folder (healPrimaryFolder).
 	healPrimary bool

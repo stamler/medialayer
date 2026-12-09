@@ -689,6 +689,9 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 				onRead(fl.Path) // tests
 			}
 			facts.put(folders[src], fl)
+			if src == primary.ID {
+				c.rememberChecked(fl) // for the index, once it lists the file
+			}
 		},
 		Done: func(a library.Action) {
 			c.setJob(func(j *jobStatus) {

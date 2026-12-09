@@ -312,6 +312,13 @@ func (d *DB) KnownFiles() (map[string]Known, error) {
 	return out, rows.Err()
 }
 
+// HasFile reports whether the index has a row for the file at path.
+func (d *DB) HasFile(path string) (bool, error) {
+	var n int
+	err := d.db.QueryRow(`SELECT count(*) FROM file WHERE path = ?`, path).Scan(&n)
+	return n > 0, err
+}
+
 // HasArt reports whether an image with this hash is already stored.
 func (d *DB) HasArt(sha []byte) (bool, error) {
 	var n int

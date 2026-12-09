@@ -404,12 +404,14 @@ func (x *executor) do(ctx context.Context, a Action) error {
 		if err != nil {
 			return err
 		}
+		// The time as listed: an opened Proton file reports another.
+		listed := o.ModTime(ctx)
 		got, err := x.env.Prober.Probe(ctx, o)
 		if err != nil {
 			return err
 		}
 		if x.env.Checked != nil {
-			got.Path, got.Size, got.ModTime = o.Remote(), o.Size(), o.ModTime(ctx)
+			got.Path, got.Size, got.ModTime = o.Remote(), o.Size(), listed
 			x.env.Checked(a.Source, got)
 		}
 		t := x.pl.Catalog.Tracks[a.FileID]

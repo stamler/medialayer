@@ -147,6 +147,11 @@ func (c *Core) index(ctx context.Context, f fs.Fs) error {
 			return err
 		}
 	}
+	// The hashes of files this device uploaded and read back, so the
+	// hash pass needn't download them again.
+	if err := c.storeChecked(db); err != nil {
+		return err
+	}
 	if err := c.folderArt(ctx, db, pack, images); err != nil {
 		return err
 	}
