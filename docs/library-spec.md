@@ -310,8 +310,10 @@ rules 7 to 12 to the Primary first. Then MediaLayer applies rules 13 to
     Secondary with the Library file.
 18. **The file is at a New Path:** MediaLayer imports the file to the
     Primary at the same Relative Path (under `audio/music/` when it is
-    outside `audio/`, and the file on the Secondary is then moved
-    there). Then MediaLayer copies the file
+    outside `audio/`, without a top folder that only sorts by format,
+    such as `flac/` or `alac/`, and in an album folder of its own, with a
+    suffix, when another album has that folder; the file on the
+    Secondary is then moved there). Then MediaLayer copies the file
     to each other Secondary. When a Library file has the same Audio Hash,
     the imported file and that Library file are Duplicates.
     MediaLayer does not import the file in these three cases:

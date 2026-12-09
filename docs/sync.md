@@ -233,7 +233,16 @@ the yes would do:
 - **Import** each Audio or Companion File the Library lacks (rule 18).
   One outside the media folders (`audio/`, `video/`, `photos/`) is
   imported under `audio/music/` at its own path, and the folder's file is
-  renamed there too. This holds for any copy, not only an added folder. A file already in the
+  renamed there too. This holds for any copy, not only an added folder.
+  A top folder that only sorts by format (`flac/`, `alac/`, `mp3/` and
+  the like) is dropped, so `flac/Artist/Album` and `alac/Artist/Album`
+  share the Library's artist folders. Albums are never mixed, though:
+  an album whose folder the Library has already, or that two folders
+  here would share, goes to a folder of its own, named for its format
+  folder (`Artist/Album (ALAC)`) or else numbered (`Artist/Album (2)`).
+  The FLAC album keeps the plain name. New files of an album already in
+  the Library, in one folder, join it there, including the rest of an
+  album whose import a sync left half done. A file already in the
   Library, byte for byte, is never imported: rule 15 comes first.
 - **Copy** in only the Library files the folder lacks after the renames.
 - **Trash** what the rules trash (a second copy of a file already in

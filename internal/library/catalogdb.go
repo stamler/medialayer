@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // the SQLite driver
@@ -65,6 +66,7 @@ CREATE TABLE deletion_history (
 	PRIMARY KEY (deletion_id, seq)
 );
 CREATE TABLE relinks (old_id TEXT PRIMARY KEY, new_id TEXT NOT NULL);
+CREATE TABLE imports (file_id TEXT PRIMARY KEY, from_folder TEXT NOT NULL);
 CREATE TABLE not_duplicates (a TEXT NOT NULL, b TEXT NOT NULL, PRIMARY KEY (a, b));
 `
 
@@ -112,6 +114,11 @@ func SaveCatalog(p string, c *Catalog) error {
 				nullStr(t.Format), string(t.State), t.Verified, t.FromTrash, jsonStr(t.Tags), jsonStr(t.Art),
 				t.AddedAt.UnixMilli()); err != nil {
 				return err
+			}
+			if t.ImportedFrom != "" {
+				if _, err := tx.Exec(`INSERT INTO imports VALUES (?,?)`, t.FileID, t.ImportedFrom); err != nil {
+					return err
+				}
 			}
 			for i, h := range t.History {
 				if _, err := tx.Exec(`INSERT INTO file_history VALUES (?,?,?,?,?,?)`, t.FileID, i, nullStr(h.SHA256),
@@ -217,6 +224,23 @@ func LoadCatalog(p string) (*Catalog, error) {
 		c.Tracks[t.FileID] = &t
 	}
 	_ = rows.Close()
+	// Where rule 18 imported files from (Track.ImportedFrom). A Snapshot
+	// written before this table has none.
+	if rows, err := db.Query(`SELECT file_id, from_folder FROM imports`); err == nil {
+		for rows.Next() {
+			var id, from string
+			if err := rows.Scan(&id, &from); err != nil {
+				_ = rows.Close()
+				return nil, err
+			}
+			if t := c.Tracks[id]; t != nil {
+				t.ImportedFrom = from
+			}
+		}
+		_ = rows.Close()
+	} else if !strings.Contains(err.Error(), "no such table") {
+		return nil, err
+	}
 	hist := func(q string, each func(id any, h Hashes)) error {
 		rows, err := db.Query(q)
 		if err != nil {

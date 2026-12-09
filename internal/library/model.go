@@ -175,8 +175,13 @@ type Track struct {
 	Verified bool `json:"verified"`
 	// FromTrash: put back by "Restore from Trash"; a Sync looks in each
 	// Secondary's Trash for a copy before it copies the file.
-	FromTrash bool      `json:"from_trash,omitempty"`
-	AddedAt   time.Time `json:"added_at"`
+	FromTrash bool `json:"from_trash,omitempty"`
+	// ImportedFrom is the file that rule 18 imported this from, into an
+	// album folder under music, as "source id:path"
+	// ("ssd:alac/Artist/Album/01.m4a"), so that the rest of that album
+	// follows it to the same folder.
+	ImportedFrom string    `json:"imported_from,omitempty"`
+	AddedAt      time.Time `json:"added_at"`
 }
 
 // Versions are the current version and the history, newest first.

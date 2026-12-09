@@ -962,6 +962,10 @@ type secPass struct {
 	libAudio   map[string]bool
 	delAudio   map[string]bool
 	importStop bool
+	copyOf     map[*File]*Track // copies that rule 15 trashes, and the Library file
+
+	byHash    map[string][]*Track // withHashes
+	audioDirs map[string]bool     // folderHoldsAudio
 }
 
 type arrival struct {
@@ -977,6 +981,7 @@ func (sp *secPass) run() {
 	sp.lib, sp.missingAt, sp.unholdable = map[string]*Track{}, map[string]*Track{}, map[string]bool{}
 	sp.at, sp.atLib, sp.handled = map[string][]*File{}, map[*File]*Track{}, map[*File]bool{}
 	sp.satisfied, sp.filled, sp.kept = map[string]*File{}, map[string]bool{}, map[string]bool{}
+	sp.copyOf = map[*File]*Track{}
 	tracks := p.cat.Sorted()
 	for _, t := range tracks {
 		if t.State == Missing {
@@ -1197,7 +1202,7 @@ func (sp *secPass) rule14(files []*File) {
 // Library Path.
 func (sp *secPass) matches15(f *File) []*Track {
 	var out []*Track
-	for _, t := range sp.p.cat.Sorted() {
+	for _, t := range sp.withHashes(f.Hashes, sp.atLib[f]) {
 		if t.State == Missing || sp.unholdable[sp.s.Rules.Key(t.Path)] {
 			continue
 		}
@@ -1218,7 +1223,7 @@ func (sp *secPass) rule15(files []*File) {
 	}
 	var cands []cand
 	for _, f := range files {
-		if sp.handled[f] {
+		if sp.handled[f] || sp.albumCompanion(f) {
 			continue
 		}
 		if ts := sp.matches15(f); len(ts) > 0 {
@@ -1256,6 +1261,7 @@ func (sp *secPass) rule15(files []*File) {
 		f := c.f
 		t := assigned[f]
 		if t == nil {
+			sp.copyOf[f] = c.ts[0]
 			if sp.destructive(f) {
 				lp := c.ts[0].Path
 				sp.trash(15, f, fmt.Sprintf("already in the Library at %s", lp))
@@ -1430,6 +1436,12 @@ func (sp *secPass) importFile(rule int, f *File, want string) *Track {
 	t := &Track{FileID: newID(), Path: to, Size: f.Size, Hashes: f.version(), Format: f.Format,
 		AudioHash: f.AudioHash, Tags: cloneMap(f.Tags), AddedAt: p.in.Now}
 	p.cat.Tracks[t.FileID] = t
+	if sp.byHash != nil {
+		sp.indexHashes(t)
+	}
+	if sp.audioDirs != nil && AudioName(t.Path) {
+		sp.audioDirs[path.Dir(t.Path)] = true
+	}
 	if t.AudioHash != "" {
 		sp.libAudio[t.AudioHash] = true
 	}
@@ -1458,13 +1470,19 @@ func (sp *secPass) importFile(rule int, f *File, want string) *Track {
 
 // Rule 18: the file is at a New Path.
 func (sp *secPass) rule18(files []*File) {
+	albums := sp.importAlbums(files)
 	for _, f := range files {
 		if sp.handled[f] {
 			continue
 		}
+		if sp.albumCompanion(f) && sp.companionInPlace(albums, f) {
+			continue
+		}
 		// A file that is a copy of a file imported earlier in this pass is
-		// rule 15's.
-		if t := sp.currentOf(f); t != nil {
+		// rule 15's. A Companion File of an album is one only in its own
+		// album folder: the same cover in two albums is in each.
+		if t := sp.currentOf(f); t != nil && (!sp.albumCompanion(f) ||
+			sp.p.in.Primary.Rules.Key(t.Path) == sp.p.in.Primary.Rules.Key(sp.p.in.Primary.Rules.Sanitize(sp.importPath(albums, f)))) {
 			sp.handled[f] = true
 			if sp.destructive(f) {
 				sp.trash(15, f, fmt.Sprintf("already in the Library at %s", t.Path))
@@ -1517,7 +1535,10 @@ func (sp *secPass) rule18(files []*File) {
 			sp.note(Action{Rule: 18, Op: OpNotImported, Source: sp.s.ID, Path: f.Path, Reason: why})
 			continue
 		}
-		t := sp.importFile(18, f, ImportPath(sp.p.in.MusicDir, f.Path, sp.p.in.Primary.Rules.Key))
+		t := sp.importFile(18, f, sp.importPath(albums, f))
+		if src, _, _, ok := ImportAlbum(f.Path); ok && albums[sp.s.Rules.Key(src)] != "" {
+			t.ImportedFrom = sp.s.ID + ":" + f.Path
+		}
 		if sp.s.Rules.Key(t.Path) != sp.s.Rules.Key(f.Path) {
 			// Statement 7: the Primary took another path; the file here is
 			// now a copy at a different path (rule 15).
@@ -1526,6 +1547,246 @@ func (sp *secPass) rule18(files []*File) {
 			sp.kept[sp.s.Rules.Key(f.Path)] = true
 		}
 	}
+}
+
+// albumCompanion reports a file that is not audio and that rule 18 may
+// import under music (ImportPath). Such a file, a cover say, is often the
+// same in two albums (flac/A/X and alac/A/X): rule 18 places it with its
+// album, not rule 15 with whichever Library file has its bytes.
+func (sp *secPass) albumCompanion(f *File) bool {
+	in := sp.p.in
+	return in.MusicDir != "" && CompanionName(f.Path) && !inMediaRoot(f.Path, in.Primary.Rules.Key) &&
+		sp.folderHoldsAudio(f.Path)
+}
+
+// companionInPlace handles an albumCompanion f that is a version of the
+// Library file at the path rule 18 would import it to, as rule 15 does:
+// f is moved there (and replaced, if it is an older version), or trashed
+// if that file has its copy here already.
+func (sp *secPass) companionInPlace(albums map[string]string, f *File) bool {
+	pr := sp.p.in.Primary
+	t := sp.lib[sp.s.Rules.Key(pr.Rules.Sanitize(sp.importPath(albums, f)))]
+	if t == nil || !t.Has(f.Hashes) {
+		return false
+	}
+	sp.handled[f] = true
+	if sp.satisfied[t.FileID] != nil {
+		if sp.destructive(f) {
+			sp.trash(15, f, fmt.Sprintf("already in the Library at %s", t.Path))
+		}
+		return true
+	}
+	sp.satisfied[t.FileID] = f
+	sp.moveTo(15, f, t, "a copy of the Library file at a different path")
+	if !t.IsCurrent(f.Hashes) {
+		sp.replace(15, f, t, "an older version of the Library file")
+	}
+	return true
+}
+
+// importPath is where rule 18 imports f: ImportPath, in the folder
+// importAlbums picked for its album.
+func (sp *secPass) importPath(albums map[string]string, f *File) string {
+	in := sp.p.in
+	want := ImportPath(in.MusicDir, f.Path, in.Primary.Rules.Key)
+	if want == f.Path {
+		return want
+	}
+	if src, _, _, ok := ImportAlbum(f.Path); ok {
+		if d, ok := albums[sp.s.Rules.Key(src)]; ok {
+			return d + f.Path[len(src):]
+		}
+	}
+	return want
+}
+
+// importAlbums picks the folder on the Primary for each album folder on
+// this Secondary that rule 18 may import under music (ImportAlbum), by
+// the Secondary's key of the album's folder there:
+//   - An album with files already in the Library, all in one album
+//     folder, goes on there: its new files join the rest of it. Those
+//     are its files here that are a Library file (rules 13, 15), and the
+//     files imported from it before (Track.ImportedFrom), as when a Sync
+//     stopped part way through an album.
+//   - Otherwise it goes to music/Artist/Album, the format folder dropped,
+//     so artists merge. Where that folder is on the Primary already, or
+//     two albums here would share it (flac/A/X and alac/A/X), the album
+//     goes to a folder of its own with a suffix: the format folder's
+//     name ("X (ALAC)"), else a number ("X (2)"). A FLAC album keeps the
+//     plain name before the others.
+func (sp *secPass) importAlbums(files []*File) map[string]string {
+	p, in := sp.p, sp.p.in
+	if in.MusicDir == "" {
+		return nil
+	}
+	pk, sk := in.Primary.Rules.Key, sp.s.Rules.Key
+	type album struct{ src, rel, format string }
+	albums := map[string]album{}
+	// An album is a folder with audio files, and a file still to place.
+	audio := map[string]int{} // audio files of each album here
+	for _, f := range files {
+		if AudioName(f.Path) && !inMediaRoot(f.Path, pk) {
+			if src, _, _, ok := ImportAlbum(f.Path); ok {
+				audio[sk(src)]++
+			}
+		}
+	}
+	// A folder right in a format folder is an album only if no album
+	// is in it: flac/Artist/song.flac is a track loose in an artist's
+	// folder when flac/Artist/Album is beside it.
+	artists := map[string]bool{}
+	for k := range audio {
+		if i := strings.LastIndexByte(k, '/'); i > 0 {
+			artists[k[:i]] = true
+		}
+	}
+	for _, f := range files {
+		if sp.handled[f] || inMediaRoot(f.Path, pk) {
+			continue
+		}
+		if src, rel, format, ok := ImportAlbum(f.Path); ok && audio[sk(src)] > 0 &&
+			(strings.Contains(rel, "/") || !artists[sk(src)]) {
+			albums[sk(src)] = album{src, rel, format}
+		}
+	}
+	if len(albums) == 0 {
+		return nil
+	}
+	out := map[string]string{}
+	// Albums partly in the Library already.
+	follow, split, matched := map[string]string{}, map[string]bool{}, map[string]int{}
+	// addFollow: the file here at from is the Library file t. The
+	// album's folder on the Primary is t's path less from's path inside
+	// the album. It tells nothing unless that is the end of t's path, and
+	// the rest is a folder under music as deep as the album's: in a tree
+	// a level deeper (Music/Artist/Album), "Music/Artist" is no album.
+	addFollow := func(from string, t *Track) bool {
+		src, rel, _, ok := ImportAlbum(from)
+		if !ok {
+			return false
+		}
+		k := sk(src)
+		if _, ok := albums[k]; !ok {
+			return false
+		}
+		inner := strings.Split(from[len(src)+1:], "/")
+		names := strings.Split(t.Path, "/")
+		n := len(names) - len(inner)
+		if n < 1 {
+			return false
+		}
+		for i, name := range inner {
+			if pk(in.Primary.Rules.Sanitize(name)) != pk(names[n+i]) {
+				return false
+			}
+		}
+		d := strings.Join(names[:n], "/")
+		if !strings.HasPrefix(pk(d), pk(in.MusicDir+"/")) || strings.Count(d, "/") != strings.Count(in.MusicDir+"/"+rel, "/") {
+			return false
+		}
+		if prev, ok := follow[k]; ok && pk(prev) != pk(d) {
+			split[k] = true
+		}
+		follow[k] = d
+		return true
+	}
+	// Its audio files here that are Library files, if they are at least
+	// half of its audio files here: one track that is a copy of another
+	// album's (a compilation) doesn't take the album there.
+	// Its copies that rule 15 trashed count too: a second tree of an
+	// album the Library has.
+	evidence := func(f *File, t *Track) {
+		if t != nil && AudioName(f.Path) && !inMediaRoot(f.Path, pk) && addFollow(f.Path, t) {
+			src, _, _, _ := ImportAlbum(f.Path)
+			matched[sk(src)]++
+		}
+	}
+	for id, f := range sp.satisfied {
+		evidence(f, p.cat.Tracks[id])
+	}
+	for f, t := range sp.copyOf {
+		evidence(f, t)
+	}
+	for k, n := range matched {
+		if 2*n < audio[k] {
+			delete(follow, k)
+			delete(split, k)
+		}
+	}
+	// Its files imported before (a Sync that stopped part way through).
+	mine := sp.s.ID + ":"
+	for _, t := range p.cat.Tracks {
+		if from, ok := strings.CutPrefix(t.ImportedFrom, mine); ok && t.State != Missing {
+			addFollow(from, t)
+		}
+	}
+	// Folders on the Primary, by its key.
+	held := map[string]bool{}
+	hold := func(k string) {
+		for i := strings.LastIndexByte(k, '/'); i > 0; i = strings.LastIndexByte(k[:i], '/') {
+			if held[k[:i]] {
+				break
+			}
+			held[k[:i]] = true
+		}
+	}
+	for k := range p.primaryTaken {
+		hold(k)
+	}
+	for _, t := range p.cat.Tracks {
+		hold(pk(t.Path))
+	}
+	// Names as the Primary holds them, so that two names it holds as one
+	// are one.
+	san := in.Primary.Rules.Sanitize
+	byDir := map[string][]string{}
+	for k, a := range albums {
+		if d, ok := follow[k]; ok && !split[k] {
+			out[k] = d
+			continue
+		}
+		d := pk(san(in.MusicDir + "/" + a.rel))
+		byDir[d] = append(byDir[d], k)
+	}
+	dirs := make([]string, 0, len(byDir))
+	for d, ks := range byDir {
+		dirs = append(dirs, d)
+		sort.Slice(ks, func(i, j int) bool {
+			a, b := albums[ks[i]], albums[ks[j]]
+			fa, fb := strings.EqualFold(a.format, "flac"), strings.EqualFold(b.format, "flac")
+			if fa != fb {
+				return fa
+			}
+			return a.src < b.src
+		})
+	}
+	sort.Strings(dirs)
+	// The plain names first, so that no suffix takes one.
+	var rest []string
+	for _, d := range dirs {
+		k := byDir[d][0]
+		if held[d] {
+			rest = append(rest, byDir[d]...)
+			continue
+		}
+		held[d] = true
+		out[k] = san(in.MusicDir + "/" + albums[k].rel)
+		rest = append(rest, byDir[d][1:]...)
+	}
+	for _, k := range rest {
+		a := albums[k]
+		base := in.MusicDir + "/" + a.rel
+		var d string
+		if a.format != "" {
+			d = san(base + " (" + strings.ToUpper(a.format) + ")")
+		}
+		for n := 2; d == "" || held[pk(d)]; n++ {
+			d = san(fmt.Sprintf("%s (%d)", base, n))
+		}
+		held[pk(d)] = true
+		out[k] = d
+	}
+	return out
 }
 
 // rule9Can reports a copy that rule 9 (copyOf) can restore for m: its
@@ -1542,7 +1803,7 @@ func rule9Can(m *Track, f *File) bool {
 }
 
 func (sp *secPass) missingCopy(f *File) *Track {
-	for _, t := range sp.p.cat.Sorted() {
+	for _, t := range sp.withHashes(f.Hashes, nil) {
 		if t.State == Missing && t.Has(f.Hashes) {
 			return t
 		}
@@ -1551,7 +1812,7 @@ func (sp *secPass) missingCopy(f *File) *Track {
 }
 
 func (sp *secPass) currentOf(f *File) *Track {
-	for _, t := range sp.p.cat.Sorted() {
+	for _, t := range sp.withHashes(f.Hashes, nil) {
 		if t.State != Missing && t.IsCurrent(f.Hashes) && sp.satisfied[t.FileID] != nil && sp.satisfied[t.FileID] != f {
 			return t
 		}
@@ -1562,18 +1823,75 @@ func (sp *secPass) currentOf(f *File) *Track {
 // folderHoldsAudio: a Companion File is one in a folder with Audio
 // Files, on this Secondary or in the Library.
 func (sp *secPass) folderHoldsAudio(p string) bool {
-	dir := path.Dir(p)
-	for i := range sp.s.Files {
-		if path.Dir(sp.s.Files[i].Path) == dir && AudioName(sp.s.Files[i].Path) {
-			return true
+	if sp.audioDirs == nil {
+		sp.audioDirs = map[string]bool{}
+		for i := range sp.s.Files {
+			if AudioName(sp.s.Files[i].Path) {
+				sp.audioDirs[path.Dir(sp.s.Files[i].Path)] = true
+			}
+		}
+		for _, t := range sp.p.cat.Tracks {
+			if AudioName(t.Path) {
+				sp.audioDirs[path.Dir(t.Path)] = true
+			}
 		}
 	}
-	for _, t := range sp.p.cat.Tracks {
-		if path.Dir(t.Path) == dir && AudioName(t.Path) {
-			return true
+	return sp.audioDirs[path.Dir(p)]
+}
+
+// withHashes are the tracks that may be the bytes h, in Catalog.Sorted
+// order: those with a version that shares a hash with h, and also, if
+// not nil. The callers check which of them are.
+func (sp *secPass) withHashes(h Hashes, also *Track) []*Track {
+	if sp.byHash == nil {
+		sp.byHash = map[string][]*Track{}
+		for _, t := range sp.p.cat.Tracks {
+			sp.indexHashes(t)
 		}
 	}
-	return false
+	seen := map[*Track]bool{}
+	var out []*Track
+	add := func(t *Track) {
+		if t != nil && !seen[t] {
+			seen[t] = true
+			out = append(out, t)
+		}
+	}
+	for _, k := range hashKeys(h) {
+		for _, t := range sp.byHash[k] {
+			add(t)
+		}
+	}
+	add(also)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Path != out[j].Path {
+			return out[i].Path < out[j].Path
+		}
+		return out[i].FileID < out[j].FileID
+	})
+	return out
+}
+
+func (sp *secPass) indexHashes(t *Track) {
+	for _, v := range t.Versions() {
+		for _, k := range hashKeys(v) {
+			sp.byHash[k] = append(sp.byHash[k], t)
+		}
+	}
+}
+
+func hashKeys(h Hashes) []string {
+	var ks []string
+	if h.SHA256 != "" {
+		ks = append(ks, "s:"+h.SHA256)
+	}
+	if h.SHA1 != "" {
+		ks = append(ks, "1:"+h.SHA1)
+	}
+	if h.MD5 != "" {
+		ks = append(ks, "m:"+h.MD5)
+	}
+	return ks
 }
 
 // fill copies each Library file that this Secondary will not have at its

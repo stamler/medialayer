@@ -1,0 +1,403 @@
+package library
+
+import (
+	"database/sql"
+	"strings"
+	"testing"
+)
+
+func TestImportPathDropsTheFormatFolder(t *testing.T) {
+	k := ProtonRules.Key
+	for p, want := range map[string]string{
+		"flac/A/X/01.flac":    "audio/music/A/X/01.flac",
+		"ALAC/A/X/01.m4a":     "audio/music/A/X/01.m4a",
+		"flac/01.flac":        "audio/music/01.flac",
+		"flac":                "audio/music/flac",
+		"A/X/01.flac":         "audio/music/A/X/01.flac",
+		"Flacs/A/X/01.flac":   "audio/music/Flacs/A/X/01.flac",
+		"audio/music/A/1.mp3": "audio/music/A/1.mp3",
+	} {
+		if got := ImportPath(MusicDir, p, k); got != want {
+			t.Errorf("ImportPath(%q) = %q, want %q", p, got, want)
+		}
+	}
+	src, rel, format, ok := ImportAlbum("alac/A/X/Disc 1/01.m4a")
+	if !ok || src != "alac/A/X" || rel != "A/X" || format != "alac" {
+		t.Errorf("ImportAlbum = %q %q %q %v", src, rel, format, ok)
+	}
+	if _, _, _, ok := ImportAlbum("A/01.flac"); ok {
+		t.Error("a file in one folder, with no format folder, has no album folder")
+	}
+	if src, rel, _, ok := ImportAlbum("flac/A - X/01.flac"); !ok || src != "flac/A - X" || rel != "A - X" {
+		t.Errorf("a flat album folder = %q %q %v", src, rel, ok)
+	}
+}
+
+func musicInput(c *Catalog, pr *Source, secs ...*Source) Input {
+	in := input(c, pr, secs...)
+	in.MusicDir = MusicDir
+	return in
+}
+
+// flac/ and alac/ merge into one Artist/Album tree; an album in both
+// gets a folder of its own for the ALAC, and a FLAC album keeps the
+// plain name.
+func TestRule18FormatFoldersMerge(t *testing.T) {
+	c := catalog()
+	ssd := secondaryOf("ssd", LocalRules, 1,
+		file("alac/A/X/01.m4a", "x1a", "x1a"),
+		file("alac/A/X/cover.jpg", "xca", ""),
+		file("alac/A/Y/01.m4a", "y1", "y1"),
+		file("flac/A/X/CD1/01.flac", "x1f", "x1f"),
+		file("flac/B/Z/01.flac", "z1", "z1"),
+		file("flac/loose.flac", "l", "l"))
+	pl := MakePlan(musicInput(c, primaryOf(), ssd))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/A/X (ALAC)/01.m4a<-ssd:alac/A/X/01.m4a",
+		"18 import proton:audio/music/A/X (ALAC)/cover.jpg<-ssd:alac/A/X/cover.jpg",
+		"18 import proton:audio/music/A/Y/01.m4a<-ssd:alac/A/Y/01.m4a",
+		"18 import proton:audio/music/A/X/CD1/01.flac<-ssd:flac/A/X/CD1/01.flac",
+		"18 import proton:audio/music/B/Z/01.flac<-ssd:flac/B/Z/01.flac",
+		"18 import proton:audio/music/loose.flac<-ssd:flac/loose.flac",
+		"15 move ssd:alac/A/X/01.m4a->audio/music/A/X (ALAC)/01.m4a",
+		"15 move ssd:alac/A/X/cover.jpg->audio/music/A/X (ALAC)/cover.jpg",
+		"15 move ssd:alac/A/Y/01.m4a->audio/music/A/Y/01.m4a",
+		"15 move ssd:flac/A/X/CD1/01.flac->audio/music/A/X/CD1/01.flac",
+		"15 move ssd:flac/B/Z/01.flac->audio/music/B/Z/01.flac",
+		"15 move ssd:flac/loose.flac->audio/music/loose.flac",
+	}, fileOps...)
+	for _, tr := range pl.Catalog.Tracks {
+		if strings.Contains(tr.Path, "(ALAC)") && tr.ImportedFrom != "ssd:alac/A/X/"+tr.Path[len("audio/music/A/X (ALAC)/"):] {
+			t.Errorf("%s: imported from %q", tr.Path, tr.ImportedFrom)
+		}
+	}
+}
+
+// An album folder the Library has already, with other files, gets a
+// suffix: the format's name, else a number.
+func TestRule18AlbumFolderOnThePrimaryGetsASuffix(t *testing.T) {
+	c := catalog(track("P", "audio/music/A/X/01.flac", "p", "p"), track("Q", "audio/music/A/W (FLAC)/01.flac", "q", "q"),
+		track("R", "audio/music/A/W/01.flac", "r", "r"))
+	ssd := secondaryOf("ssd", LocalRules, 1,
+		file("flac/A/X/01.flac", "x", "x"),
+		file("flac/A/W/01.flac", "w", "w"),
+		file("A/V/01.flac", "v", "v"), file("A/X/02.flac", "x2", "x2"))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	var got []string
+	for _, a := range pl.Of(OpImport) {
+		got = append(got, a.From.Path+"->"+a.Path)
+	}
+	want := []string{
+		"A/V/01.flac->audio/music/A/V/01.flac",
+		"A/X/02.flac->audio/music/A/X (2)/02.flac",
+		"flac/A/W/01.flac->audio/music/A/W (2)/01.flac",
+		"flac/A/X/01.flac->audio/music/A/X (FLAC)/01.flac",
+	}
+	if !sameSet(got, want) {
+		t.Errorf("imports = %v, want %v", got, want)
+	}
+}
+
+// New files of an album that is in the Library already join it: by
+// a file of it here that is a Library file, or by the files imported
+// from it before (a Sync that stopped part way through the album).
+func TestRule18AlbumFollowsItsFiles(t *testing.T) {
+	x := track("X1", "audio/music/A/X/01.flac", "x1", "x1")
+	a := track("A1", "audio/music/A/X (ALAC)/01.m4a", "a1", "a1")
+	a.ImportedFrom = "ssd:alac/A/X/01.m4a"
+	c := catalog(x, a)
+	ssd := secondaryOf("ssd", LocalRules, 1,
+		file("audio/music/A/X (ALAC)/01.m4a", "a1", "a1"),
+		file("alac/A/X/02.m4a", "a2", "a2"),
+		file("flac/A/X/01.flac", "x1", "x1"),
+		file("flac/A/X/02.flac", "x2", "x2"))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	var got []string
+	for _, a := range pl.Of(OpImport) {
+		got = append(got, a.From.Path+"->"+a.Path)
+	}
+	want := []string{
+		"alac/A/X/02.m4a->audio/music/A/X (ALAC)/02.m4a",
+		"flac/A/X/02.flac->audio/music/A/X/02.flac",
+	}
+	if !sameSet(got, want) {
+		t.Errorf("imports = %v, want %v\n%s", got, want, dump(pl))
+	}
+}
+
+func importsOf(pl *Plan) []string {
+	var got []string
+	for _, a := range pl.Of(OpImport) {
+		got = append(got, a.From.Path+"->"+a.Path)
+	}
+	return got
+}
+
+// A Sync stopped part way through the ALAC album: its first track is
+// imported and moved on the SSD, and the Catalog went through a save and
+// a load. The rest of the album still joins it.
+func TestRule18ResumeAfterACatalogReload(t *testing.T) {
+	ssd := secondaryOf("ssd", LocalRules, 1,
+		file("alac/A/X/01.m4a", "a1", "a1"), file("alac/A/X/02.m4a", "a2", "a2"),
+		file("flac/A/X/01.flac", "x1", "x1"))
+	pl := MakePlan(musicInput(catalog(), primaryOf(), ssd))
+	c := pl.Catalog
+	var keep *Track
+	for id, tr := range c.Tracks {
+		if strings.HasSuffix(tr.Path, "02.m4a") {
+			delete(c.Tracks, id) // not imported before the stop
+		} else if strings.HasSuffix(tr.Path, "01.m4a") {
+			keep = tr
+		}
+	}
+	if keep == nil || keep.Path != "audio/music/A/X (ALAC)/01.m4a" {
+		t.Fatalf("first plan: %v", importsOf(pl))
+	}
+	p := t.TempDir() + "/000001.sqlite"
+	if err := SaveCatalog(p, c); err != nil {
+		t.Fatal(err)
+	}
+	c, err := LoadCatalog(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Tracks[keep.FileID].ImportedFrom != "ssd:alac/A/X/01.m4a" {
+		t.Fatalf("imported from %q after a load", c.Tracks[keep.FileID].ImportedFrom)
+	}
+	ssd = secondaryOf("ssd", LocalRules, 1,
+		file("audio/music/A/X (ALAC)/01.m4a", "a1", "a1"), file("alac/A/X/02.m4a", "a2", "a2"),
+		file("audio/music/A/X/01.flac", "x1", "x1"))
+	pl = MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	if got, want := importsOf(pl), []string{"alac/A/X/02.m4a->audio/music/A/X (ALAC)/02.m4a"}; !sameSet(got, want) {
+		t.Errorf("imports = %v, want %v\n%s", got, want, dump(pl))
+	}
+
+	// A Snapshot from before the imports table loads.
+	db, err := sql.Open("sqlite", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`DROP TABLE imports`); err != nil {
+		t.Fatal(err)
+	}
+	_ = db.Close()
+	if _, err := LoadCatalog(p); err != nil {
+		t.Errorf("an older Snapshot: %v", err)
+	}
+}
+
+// The same cover in the FLAC and ALAC albums is in each, and doesn't
+// take the ALAC album into the FLAC album's folder.
+func TestRule18SameCoverInTwoAlbums(t *testing.T) {
+	// First sync: both albums new.
+	ssd := secondaryOf("ssd", LocalRules, 1,
+		file("alac/A/X/01.m4a", "a1", "a1"), file("alac/A/X/cover.jpg", "cov", ""),
+		file("flac/A/X/01.flac", "x1", "x1"), file("flac/A/X/cover.jpg", "cov", ""))
+	pl := MakePlan(musicInput(catalog(), primaryOf(), ssd))
+	want := []string{
+		"alac/A/X/01.m4a->audio/music/A/X (ALAC)/01.m4a",
+		"alac/A/X/cover.jpg->audio/music/A/X (ALAC)/cover.jpg",
+		"flac/A/X/01.flac->audio/music/A/X/01.flac",
+		"flac/A/X/cover.jpg->audio/music/A/X/cover.jpg",
+	}
+	if got := importsOf(pl); !sameSet(got, want) {
+		t.Errorf("first sync imports = %v, want %v\n%s", got, want, dump(pl))
+	}
+	if len(pl.Of(OpTrash)) != 0 {
+		t.Errorf("trashed: %s", dump(pl))
+	}
+
+	// The FLAC album is in the Library already, with the cover.
+	c := catalog(track("X1", "audio/music/A/X/01.flac", "x1", "x1"), track("CV", "audio/music/A/X/cover.jpg", "cov", ""))
+	ssd = secondaryOf("ssd", LocalRules, 1,
+		file("alac/A/X/01.m4a", "a1", "a1"), file("alac/A/X/cover.jpg", "cov", ""),
+		file("flac/A/X/01.flac", "x1", "x1"), file("flac/A/X/cover.jpg", "cov", ""))
+	pl = MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	want = []string{
+		"alac/A/X/01.m4a->audio/music/A/X (ALAC)/01.m4a",
+		"alac/A/X/cover.jpg->audio/music/A/X (ALAC)/cover.jpg",
+	}
+	if got := importsOf(pl); !sameSet(got, want) {
+		t.Errorf("imports = %v, want %v\n%s", got, want, dump(pl))
+	}
+	if !hasMove(pl, "flac/A/X/cover.jpg", "audio/music/A/X/cover.jpg") || !hasMove(pl, "flac/A/X/01.flac", "audio/music/A/X/01.flac") {
+		t.Errorf("the FLAC album isn't renamed into place: %s", dump(pl))
+	}
+	if len(pl.Of(OpTrash)) != 0 {
+		t.Errorf("trashed: %s", dump(pl))
+	}
+}
+
+func hasMove(pl *Plan, from, to string) bool {
+	for _, a := range pl.Of(OpMove) {
+		if a.Path == from && a.To == to {
+			return true
+		}
+	}
+	return false
+}
+
+// One track that is a copy of another album's doesn't take its album
+// there.
+func TestRule18OneSharedTrackDoesNotMoveAnAlbum(t *testing.T) {
+	c := catalog(track("H", "audio/music/A/Hits/01.flac", "h", "h"))
+	ssd := secondaryOf("ssd", LocalRules, 1,
+		file("flac/VA/Comp/01.flac", "h", "h"), file("flac/VA/Comp/02.flac", "c2", "c2"),
+		file("flac/VA/Comp/03.flac", "c3", "c3"))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	want := []string{
+		"flac/VA/Comp/02.flac->audio/music/VA/Comp/02.flac",
+		"flac/VA/Comp/03.flac->audio/music/VA/Comp/03.flac",
+	}
+	if got := importsOf(pl); !sameSet(got, want) {
+		t.Errorf("imports = %v, want %v\n%s", got, want, dump(pl))
+	}
+}
+
+// Album folders clash as the Primary holds their names; a folder with
+// no audio takes no album name.
+func TestRule18ClashAfterSanitizeAndJunkFolders(t *testing.T) {
+	c := catalog(track("W", "audio/music/A/Why_/01.flac", "w", "w"))
+	pr := primaryOf(filesOf(c)...)
+	pr.Rules = SMBRules
+	ssd := secondaryOf("ssd", PosixRules, 1,
+		file("flac/A/Why?/01.flac", "q", "q"),
+		file("A/X/notes.txt", "n", ""),
+		file("alac/A/X/01.m4a", "a1", "a1"))
+	pl := MakePlan(musicInput(c, pr, ssd))
+	want := []string{
+		"flac/A/Why?/01.flac->audio/music/A/Why_ (FLAC)/01.flac",
+		"alac/A/X/01.m4a->audio/music/A/X/01.m4a",
+	}
+	if got := importsOf(pl); !sameSet(got, want) {
+		t.Errorf("imports = %v, want %v\n%s", got, want, dump(pl))
+	}
+}
+
+// A tree a level deeper than Artist/Album (Music/Artist/Album) keeps its
+// path under music: its first folder is no artist. Its files that are
+// Library files are renamed into place.
+func TestRule18DeeperTreeKeepsItsPath(t *testing.T) {
+	c := catalog(track("X1", "audio/music/A/X/01.flac", "x1", "x1"), track("X2", "audio/music/A/X/02.flac", "x2", "x2"))
+	ssd := secondaryOf("ssd", LocalRules, 1,
+		file("Music/A/X/01.flac", "x1", "x1"), file("Music/A/X/02.flac", "x2", "x2"), file("Music/A/Y/01.flac", "y1", "y1"))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	if got, want := importsOf(pl), []string{"Music/A/Y/01.flac->audio/music/Music/A/Y/01.flac"}; !sameSet(got, want) {
+		t.Errorf("imports = %v, want %v\n%s", got, want, dump(pl))
+	}
+	if !hasMove(pl, "Music/A/X/01.flac", "audio/music/A/X/01.flac") {
+		t.Errorf("not renamed into place: %s", dump(pl))
+	}
+}
+
+// A second tree of an album that the SSD has in place already: its
+// copies go to the Trash, its cover too, and nothing is imported.
+func TestRule18DuplicateTreeImportsNothing(t *testing.T) {
+	c := catalog(track("X1", "audio/music/A/X/01.flac", "x1", "x1"), track("CV", "audio/music/A/X/cover.jpg", "cov", ""))
+	ssd := secondaryOf("ssd", LocalRules, 1,
+		file("audio/music/A/X/01.flac", "x1", "x1"), file("audio/music/A/X/cover.jpg", "cov", ""),
+		file("flac/A/X/01.flac", "x1", "x1"), file("flac/A/X/cover.jpg", "cov", ""))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	if got := importsOf(pl); len(got) != 0 {
+		t.Errorf("imports = %v\n%s", got, dump(pl))
+	}
+	expectActs(t, pl, []string{"15 trash ssd:flac/A/X/01.flac", "15 trash ssd:flac/A/X/cover.jpg"}, fileOps...)
+}
+
+// An older version of the Library's cover is renamed into place and
+// replaced, not imported.
+func TestRule18OlderCoverIsReplaced(t *testing.T) {
+	c := catalog(track("X1", "audio/music/A/X/01.flac", "x1", "x1"), track("CV", "audio/music/A/X/cover.jpg", "c2", "", "c1"))
+	ssd := secondaryOf("ssd", LocalRules, 1, file("flac/A/X/01.flac", "x1", "x1"), file("flac/A/X/cover.jpg", "c1", ""))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	if got := importsOf(pl); len(got) != 0 {
+		t.Errorf("imports = %v\n%s", got, dump(pl))
+	}
+	if !hasMove(pl, "flac/A/X/cover.jpg", "audio/music/A/X/cover.jpg") {
+		t.Errorf("the cover isn't renamed into place: %s", dump(pl))
+	}
+}
+
+// A file that isn't a Companion File of an album is still rule 15's.
+func TestRule18LooseCopyIsRule15s(t *testing.T) {
+	c := catalog(track("B", "audio/music/A/X/booklet.pdf", "b", ""), track("X1", "audio/music/A/X/01.flac", "x1", "x1"))
+	ssd := secondaryOf("ssd", LocalRules, 1, file("audio/music/A/X/booklet.pdf", "b", ""),
+		file("audio/music/A/X/01.flac", "x1", "x1"), file("stuff/booklet.pdf", "b", ""))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	expectActs(t, pl, []string{"15 trash ssd:stuff/booklet.pdf"}, fileOps...)
+}
+
+// In a deeper tree, a matched FLAC album doesn't take a new ALAC album
+// of the same artist into the Library's folder of that name.
+func TestRule18DeeperTreeDoesNotMix(t *testing.T) {
+	c := catalog(track("X1", "audio/music/A/X/01.flac", "x1", "x1"), track("Y1", "audio/music/A/Y/01.flac", "y1", "y1"))
+	ssd := secondaryOf("ssd", LocalRules, 1, file("Music/A/X/01.flac", "x1", "x1"), file("Music/A/Y/01.m4a", "ya", "ya"))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	if got, want := importsOf(pl), []string{"Music/A/Y/01.m4a->audio/music/Music/A/Y/01.m4a"}; !sameSet(got, want) {
+		t.Errorf("imports = %v, want %v\n%s", got, want, dump(pl))
+	}
+}
+
+// A folder of scans inside an album goes with the album.
+func TestRule18ScansGoWithTheirAlbum(t *testing.T) {
+	c := catalog(track("X1", "audio/music/A/X/01.flac", "x1", "x1"))
+	ssd := secondaryOf("ssd", LocalRules, 1, file("alac/A/X/01.m4a", "xa", "xa"),
+		file("alac/A/X/CD2/01.m4a", "xb", "xb"), file("alac/A/X/Scans/back.jpg", "bk", ""))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	for _, a := range pl.Of(OpImport) {
+		if !strings.HasPrefix(a.Path, "audio/music/A/X (ALAC)/") {
+			t.Errorf("%s imported to %s", a.From.Path, a.Path)
+		}
+	}
+}
+
+// Folders inside an album (Bonus, Disc One) stay inside it, in its own
+// folder.
+func TestRule18FoldersInsideAnAlbumStayInIt(t *testing.T) {
+	c := catalog(track("X1", "audio/music/A/X/01.flac", "x1", "x1"))
+	ssd := secondaryOf("ssd", LocalRules, 1,
+		file("flac/A/X/01.flac", "x1", "x1"), file("flac/A/X/Bonus/01.flac", "xb", "xb"),
+		file("alac/A/X/01.m4a", "xa", "xa"), file("alac/A/X/Bonus/01.m4a", "xab", "xab"),
+		file("alac/A/Y/Disc One/01.m4a", "y1", "y1"), file("alac/A/Y/Disc Two/01.m4a", "y2", "y2"))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	want := []string{
+		"flac/A/X/Bonus/01.flac->audio/music/A/X/Bonus/01.flac",
+		"alac/A/X/01.m4a->audio/music/A/X (ALAC)/01.m4a",
+		"alac/A/X/Bonus/01.m4a->audio/music/A/X (ALAC)/Bonus/01.m4a",
+		"alac/A/Y/Disc One/01.m4a->audio/music/A/Y/Disc One/01.m4a",
+		"alac/A/Y/Disc Two/01.m4a->audio/music/A/Y/Disc Two/01.m4a",
+	}
+	if got := importsOf(pl); !sameSet(got, want) {
+		t.Errorf("imports = %v, want %v\n%s", got, want, dump(pl))
+	}
+}
+
+// Album folders right in the format folders (flac/Artist - Album) don't
+// mix either.
+func TestRule18FlatAlbumFolders(t *testing.T) {
+	ssd := secondaryOf("ssd", LocalRules, 1,
+		file("alac/A - X/01.m4a", "xa", "xa"), file("alac/A - X/cover.jpg", "cov", ""),
+		file("flac/A - X/01.flac", "xf", "xf"), file("flac/A - X/cover.jpg", "cov", ""))
+	pl := MakePlan(musicInput(catalog(), primaryOf(), ssd))
+	want := []string{
+		"alac/A - X/01.m4a->audio/music/A - X (ALAC)/01.m4a",
+		"alac/A - X/cover.jpg->audio/music/A - X (ALAC)/cover.jpg",
+		"flac/A - X/01.flac->audio/music/A - X/01.flac",
+		"flac/A - X/cover.jpg->audio/music/A - X/cover.jpg",
+	}
+	if got := importsOf(pl); !sameSet(got, want) {
+		t.Errorf("imports = %v, want %v\n%s", got, want, dump(pl))
+	}
+}
+
+// A track loose in an artist's folder, beside the artist's albums, goes
+// to the artist's folder, with no suffix.
+func TestRule18LooseTrackInAnArtistFolder(t *testing.T) {
+	c := catalog(track("X1", "audio/music/A/X/01.flac", "x1", "x1"))
+	ssd := secondaryOf("ssd", LocalRules, 1, file("flac/A/single.flac", "s", "s"), file("flac/A/Y/01.flac", "y", "y"))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), ssd))
+	want := []string{"flac/A/single.flac->audio/music/A/single.flac", "flac/A/Y/01.flac->audio/music/A/Y/01.flac"}
+	if got := importsOf(pl); !sameSet(got, want) {
+		t.Errorf("imports = %v, want %v\n%s", got, want, dump(pl))
+	}
+}
