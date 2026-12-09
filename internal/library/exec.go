@@ -239,13 +239,16 @@ func actionKeys(a Action) []string {
 }
 
 // parallel runs up to n functions at once; one waits for those in
-// flight that share a key with it.
+// flight that share a key with it. The wait is the function's own, so a
+// check waiting on its upload doesn't hold back the next upload; up to
+// 4n functions are started at a time, waiting or running.
 type parallel struct {
-	n      int
-	slots  chan struct{}
-	mu     sync.Mutex
-	flying []*flight
-	wg     sync.WaitGroup
+	n       int
+	slots   chan struct{} // running
+	pending chan struct{} // started and not ended
+	mu      sync.Mutex
+	flying  []*flight
+	wg      sync.WaitGroup
 }
 
 type flight struct {
@@ -257,10 +260,14 @@ func newParallel(n int) *parallel {
 	if n < 1 {
 		n = 1
 	}
-	return &parallel{n: n, slots: make(chan struct{}, n)}
+	return &parallel{n: n, slots: make(chan struct{}, n), pending: make(chan struct{}, 4*n)}
 }
 
 func (p *parallel) start(ctx context.Context, keys []string, run func(context.Context)) {
+	// Every function this one waits for started before it and holds a
+	// pending place already, and the earliest has nothing to wait for,
+	// so this never deadlocks.
+	p.pending <- struct{}{}
 	p.mu.Lock()
 	var before []*flight
 	live := p.flying[:0]
@@ -282,17 +289,18 @@ func (p *parallel) start(ctx context.Context, keys []string, run func(context.Co
 	me := &flight{keys: keys, done: make(chan struct{})}
 	p.flying = append(p.flying, me)
 	p.mu.Unlock()
-	for _, fl := range before {
-		<-fl.done
-	}
-	p.slots <- struct{}{}
 	p.wg.Add(1)
 	go func() {
 		defer func() {
-			<-p.slots
 			close(me.done)
+			<-p.pending
 			p.wg.Done()
 		}()
+		for _, fl := range before {
+			<-fl.done
+		}
+		p.slots <- struct{}{}
+		defer func() { <-p.slots }()
 		run(ctx)
 	}()
 }

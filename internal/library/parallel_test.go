@@ -189,3 +189,29 @@ func TestTransferTriedAgain(t *testing.T) {
 	}
 	t.Fatal("no import planned")
 }
+
+// Each upload is followed by its Check, which waits for it; the next
+// uploads don't wait for that Check.
+func TestParallelUploadsDontWaitForEachOthersCheck(t *testing.T) {
+	p := newParallel(3)
+	var now, most atomic.Int32
+	for i := 0; i < 9; i++ {
+		key := []string{fmt.Sprintf("f%d", i)}
+		p.start(context.Background(), key, func(context.Context) { // the upload
+			n := now.Add(1)
+			for {
+				m := most.Load()
+				if n <= m || most.CompareAndSwap(m, n) {
+					break
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+			now.Add(-1)
+		})
+		p.start(context.Background(), key, func(context.Context) {}) // its Check
+	}
+	p.wait()
+	if m := most.Load(); m < 2 {
+		t.Errorf("at most %d upload at once, want several", m)
+	}
+}
