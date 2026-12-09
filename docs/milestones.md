@@ -252,15 +252,21 @@ and work on it continues after the AppKit table.
     stay aligned through the crossfade, a track still starts within about
     2 seconds, and the Feel targets above still hold.
 11. **Smart playlists.** A playlist defined by rules instead of a list of
-    tracks. Rules such as "genre is Jazz", "year before 1980" or "played
-    more than 10 times" combine with all or any, with an optional limit
+    tracks. Rules such as "genre is Jazz", "year before 1980", "added in
+    the last 30 days" or "played more than 10 times" combine with all or
+    any, with an optional limit
     and sort order, and the playlist updates by itself as the library
     changes. Like other playlists it lives in the personal database (see
     "Personal data" in [library-data.md](library-data.md)), but it keeps
     only its rules, with a ULID, `updated_at` and tombstone so the later
     sync covers it too. The app evaluates the rules as a query over the
     catalog joined to the personal database, so rules on ratings and
-    play counts use this installation's own. A writer can share one,
+    play counts use this installation's own. Date added is the index's
+    `file.added_at`, the time a file was first indexed, which a retag or
+    a detected move keeps (the saved Catalog's own `added_at` is sync
+    bookkeeping, not this). Tracks in the library before the column
+    existed carry the time a release with it first opened the index,
+    9 December 2026 for Dean's library. A writer can share one,
     which publishes its rules (not its tracks) into
     `.medialayer/playlists/shared.sqlite`; each installation that shows
     it evaluates them with its own ratings and counts, so the same shared

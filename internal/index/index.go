@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS file (
   header_pack   TEXT,
   header_offset INTEGER,
   header_length INTEGER,
-  missing       INTEGER NOT NULL DEFAULT 0
+  missing       INTEGER NOT NULL DEFAULT 0,
+  added_at      INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS tag (
@@ -137,6 +138,10 @@ func Open(path string) (*DB, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("add columns: %w", err)
 	}
+	if err := d.stampAdded(time.Now()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("stamp added_at: %w", err)
+	}
 	if v, err := d.Meta("audio_hash_version"); err != nil || v != AudioHashVersion {
 		if err == nil {
 			_, err = db.Exec(`UPDATE file SET audio_sha256 = NULL, audio_error = NULL, audio_checked = NULL
@@ -159,6 +164,26 @@ func Open(path string) (*DB, error) {
 var addedColumns = []struct{ name, decl string }{
 	{"audio_error", "TEXT"},
 	{"audio_checked", "INTEGER"},
+	{"added_at", "INTEGER"},
+}
+
+// stampAdded gives each file row without an added_at the time now. A
+// row lacks one when it was indexed before the column existed, or by a
+// device on an older release: either way it is in the library by now.
+// It is the backfill for libraries made before added_at, and as it
+// touches only rows without a date, running it again changes nothing.
+// When it stamps any, the files count as changed, so the next version
+// published carries the dates and other devices take them rather than
+// stamping their own.
+func (d *DB) stampAdded(now time.Time) error {
+	res, err := d.db.Exec(`UPDATE file SET added_at = ? WHERE added_at IS NULL`, now.UnixMilli())
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	return d.MarkFilesChanged()
 }
 
 // addColumns adds the columns an older index lacks.
@@ -364,8 +389,9 @@ func (d *DB) PutArt(a Art) error {
 }
 
 // PutFile writes a file, its tags, art links and location, replacing what
-// the index held for that path. The file keeps its id if the path was
-// already indexed. It returns the file's id.
+// the index held for that path. The file keeps its id, and the time it
+// entered the library (added_at), if the path was already indexed. It
+// returns the file's id.
 func (d *DB) PutFile(f File) (string, error) {
 	tx, err := d.db.Begin()
 	if err != nil {
@@ -381,14 +407,14 @@ func (d *DB) PutFile(f File) (string, error) {
 		return "", err
 	}
 	info := f.Info
-	_, err = tx.Exec(`INSERT INTO file (id, path, size, mtime, sha256, format, duration_ms, sample_rate, bit_depth, channels, missing)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+	_, err = tx.Exec(`INSERT INTO file (id, path, size, mtime, sha256, format, duration_ms, sample_rate, bit_depth, channels, missing, added_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
 		ON CONFLICT (id) DO UPDATE SET size = excluded.size, mtime = excluded.mtime, sha256 = excluded.sha256,
 		  audio_sha256 = NULL, audio_error = NULL, audio_checked = NULL, format = excluded.format, duration_ms = excluded.duration_ms,
 		  sample_rate = excluded.sample_rate, bit_depth = excluded.bit_depth, channels = excluded.channels,
 		  header_pack = NULL, header_offset = NULL, header_length = NULL, missing = 0`,
 		id, f.Path, f.Size, f.MTime, f.SHA256, info.Format, nullInt64(info.DurationMS),
-		nullInt(info.SampleRate), nullInt(info.BitDepth), nullInt(info.Channels))
+		nullInt(info.SampleRate), nullInt(info.BitDepth), nullInt(info.Channels), time.Now().UnixMilli())
 	if err != nil {
 		return "", fmt.Errorf("write file row: %w", err)
 	}

@@ -352,14 +352,17 @@ func (c *Core) loadCatalog(ctx context.Context, f fs.Fs, libraryID string) (*lib
 
 // catalogFromIndex makes a Catalog from the index: a track for each file
 // the index has on the Primary, with its file id, path, audio hash,
-// format and tags, and its File Hash where the index has one.
+// format and tags, its File Hash where the index has one, and the time
+// the index first saw it (added_at).
 func (c *Core) catalogFromIndex(libraryID string) (*library.Catalog, error) {
 	cat := library.NewCatalog(libraryID)
 	db := c.currentDB()
 	if db == nil {
 		return cat, nil
 	}
-	rows, err := db.SQL().Query(`SELECT id, path, size, sha256, audio_sha256, format, COALESCE(bit_depth, 0) FROM file WHERE missing = 0`)
+	now := time.Now().UnixMilli()
+	rows, err := db.SQL().Query(`SELECT id, path, size, sha256, audio_sha256, format, COALESCE(bit_depth, 0),
+		COALESCE(added_at, ?) FROM file WHERE missing = 0`, now)
 	if err != nil {
 		return nil, err
 	}
@@ -368,12 +371,13 @@ func (c *Core) catalogFromIndex(libraryID string) (*library.Catalog, error) {
 		var size int64
 		var sha, audio []byte
 		var depth int
-		if err := rows.Scan(&id, &p, &size, &sha, &audio, &format, &depth); err != nil {
+		var added int64
+		if err := rows.Scan(&id, &p, &size, &sha, &audio, &format, &depth, &added); err != nil {
 			_ = rows.Close()
 			return nil, err
 		}
 		t := &library.Track{FileID: id, Path: p, Size: size, Format: libraryFormat(format, depth), Verified: true,
-			AddedAt: time.Now().UTC()}
+			AddedAt: time.UnixMilli(added).UTC()}
 		if len(sha) == sha256.Size {
 			t.Hashes.SHA256 = hex.EncodeToString(sha)
 		}
