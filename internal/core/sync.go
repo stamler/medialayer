@@ -34,9 +34,13 @@ type jobStatus struct {
 	Failed  int64  `json:"failed"`
 	Current string `json:"current,omitempty"` // file being read
 	// Step, in PhaseMirroring: "listing" the Sources, "checking" files
-	// (reading them for their hashes), "copying" files, "updating" them
-	// (copies, moves, the Trash), or "saving" the Library to the Sources.
-	Step     string    `json:"step,omitempty"`
+	// (reading them for their hashes), "importing" files to the Primary,
+	// "copying" files, "renaming" them, "updating" them (moves and the
+	// Trash), or "saving" the Library to the Sources. While importing,
+	// copying or renaming, Done and Total count those files only.
+	Step string `json:"step,omitempty"`
+	// Waiting, while importing, are the files left for the next batches.
+	Waiting  int64     `json:"waiting,omitempty"`
 	Error    string    `json:"error,omitempty"`  // why the job stopped, in PhaseError
 	Holder   string    `json:"holder,omitempty"` // the device syncing, in PhaseWaiting
 	Failures []string  `json:"failures,omitempty"`

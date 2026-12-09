@@ -10,8 +10,11 @@ struct CoreStatus: Decodable, Equatable {
         var failed: Int64 = 0
         var current: String?
         /// While mirroring: listing, checking (reading files for their
-        /// hashes), copying, updating (moves and the Trash too) or saving.
+        /// hashes), importing, copying, renaming, updating (moves and the
+        /// Trash too) or saving.
         var step: String?
+        /// While importing: files left for the next batches.
+        var waiting: Int64?
         var error: String?
         var holder: String? // the device syncing, while this one waits
         var failures: [String]?

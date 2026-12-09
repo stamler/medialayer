@@ -954,6 +954,10 @@ struct StatusBar: View {
                 let count = j.total > 0 ? " \(j.done) of \(j.total)" : ""
                 switch j.step {
                 case "checking": Text("Checking files…" + count).help(j.current ?? "")
+                case "importing" where j.total > 0:
+                    let more = (j.waiting ?? 0) > 0 ? ", \((j.waiting ?? 0).formatted()) more after these" : ""
+                    Text("Adding files to the library…" + count + more).help(j.current ?? "")
+                case "renaming" where j.total > 0: Text("Renaming files…" + count).help(j.current ?? "")
                 case "copying" where j.total > 0: Text("Copying files…" + count).help(j.current ?? "")
                 case "updating" where j.total > 0: Text("Updating files…" + count).help(j.current ?? "")
                 case "saving": Text("Saving the library to each source…")

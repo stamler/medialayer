@@ -691,7 +691,12 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			facts.put(folders[src], fl)
 		},
 		Done: func(a library.Action) {
-			c.setJob(func(j *jobStatus) { j.Done++; j.Current = path.Base(a.Path) })
+			c.setJob(func(j *jobStatus) {
+				if fileOp(a.Op) {
+					j.Done++
+				}
+				j.Current = path.Base(a.Path)
+			})
 		}}
 	for _, t := range targets {
 		env.Fs[t.s.ID] = t.dst
@@ -713,7 +718,8 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 					wrote = true
 				}
 			}
-			c.setJob(func(j *jobStatus) { j.Step, j.Done, j.Total, j.Current = applyStep(extra), 0, int64(len(extra)), "" })
+			step, total := applyStep(extra)
+			c.setJob(func(j *jobStatus) { j.Step, j.Done, j.Total, j.Current, j.Waiting = step, 0, int64(total), "", 0 })
 			r, err := library.Apply(ctx, env, &library.Plan{Actions: extra, Catalog: cat}, primary.ID)
 			if err != nil {
 				c.mu.Lock()
@@ -884,13 +890,16 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			pl.States[strict] = library.StatePaused
 		}
 	}
-	total := 0
+	step, total := applyStep(pl.Actions)
+	waiting := 0
 	for _, a := range pl.Actions {
-		if fileOp(a.Op) {
-			total++
+		if a.Op == library.OpWait && a.Rule == 18 {
+			waiting++ // the next batches' imports
 		}
 	}
-	c.setJob(func(j *jobStatus) { j.Step, j.Done, j.Total, j.Current = applyStep(pl.Actions), 0, int64(total), "" })
+	c.setJob(func(j *jobStatus) {
+		j.Step, j.Done, j.Total, j.Current, j.Waiting = step, 0, int64(total), "", int64(waiting)
+	})
 	for _, a := range pl.Actions {
 		if a.Source == primary.ID && fileOp(a.Op) {
 			wrote = true
@@ -994,19 +1003,32 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	return wrote, nil
 }
 
-// applyStep is the job's Step while actions are done: "copying" when
-// each one copies a file, else "updating" (a move to the Trash too).
-func applyStep(actions []library.Action) string {
+// applyStep is the job's Step while actions are done, named for the
+// slow part, and how many files they change: "importing" files to the
+// Primary when there are any, else "copying" files, else "renaming"
+// them when that is all, else "updating" them (the Trash too). The
+// count is every changed file whatever the name, so it never stalls.
+func applyStep(actions []library.Action) (string, int) {
+	step := "updating"
+	has := map[library.Op]bool{}
 	for _, a := range actions {
-		switch a.Op {
-		case library.OpCopy, library.OpImport, library.OpRestore:
-		default:
-			if fileOp(a.Op) {
-				return "updating"
-			}
+		has[a.Op] = true
+	}
+	switch {
+	case has[library.OpImport]:
+		step = "importing"
+	case has[library.OpCopy] || has[library.OpRestore]:
+		step = "copying"
+	case has[library.OpMove] && !has[library.OpTrash] && !has[library.OpPurge]:
+		step = "renaming"
+	}
+	n := 0
+	for _, a := range actions {
+		if fileOp(a.Op) {
+			n++
 		}
 	}
-	return "copying"
+	return step, n
 }
 
 // fileOp reports an action that changes a file.
