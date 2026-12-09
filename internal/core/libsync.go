@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rclone/rclone/fs"
@@ -66,11 +67,12 @@ type factEntry struct {
 // factStore keeps what this device read of files, by folder, path, size
 // and modification time.
 type factStore struct {
-	mu    sync.Mutex
-	path  string
-	m     map[string]factEntry
-	seen  map[string]bool
-	dirty bool
+	mu     sync.Mutex
+	saveMu sync.Mutex // one save at a time: they share a temporary file
+	path   string
+	m      map[string]factEntry
+	seen   map[string]bool
+	dirty  bool
 }
 
 func factKey(folder, p string, size int64, mt time.Time) string {
@@ -127,6 +129,8 @@ func (st *factStore) moved(folder, from string, size int64, mt time.Time, to str
 // save writes the store. prune, once every Source was looked up, first
 // drops what this Sync did not see when the store has grown too big.
 func (st *factStore) save(prune bool) (err error) {
+	st.saveMu.Lock()
+	defer st.saveMu.Unlock()
 	st.mu.Lock()
 	if !st.dirty {
 		st.mu.Unlock()
@@ -683,6 +687,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	c.mu.Lock()
 	transfers := c.transfersLocked()
 	c.mu.Unlock()
+	var checkedN atomic.Int64
 	env := library.Env{Fs: map[string]fs.Fs{primary.ID: f}, Prober: syncer.Prober, Transfers: transfers,
 		Moved: func(src string, from, to fs.Object) {
 			facts.moved(folders[src], from.Remote(), from.Size(), from.ModTime(ctx), to.Remote(), to.Size(), to.ModTime(ctx))
@@ -693,6 +698,13 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 				onRead(fl.Path) // tests
 			}
 			facts.put(folders[src], fl)
+			// Saved as it goes, so the next Sync knows the files this one
+			// uploaded even if it stops before it saves the Catalog.
+			if checkedN.Add(1)%20 == 0 {
+				if err := facts.save(false); err != nil {
+					fs.Errorf(nil, "%s: %v", factsFile, err)
+				}
+			}
 			if src == primary.ID {
 				c.rememberChecked(fl) // for the index, once it lists the file
 			}

@@ -5,6 +5,7 @@ import (
 	"maps"
 	"math"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -239,6 +240,11 @@ type planner struct {
 	// primaryFiles are the Primary's files by key.
 	primaryFiles map[string]*File
 	primaryTaken map[string]bool // keys on the Primary, for imports
+	// unread are the keys of the Primary's files not yet known (not
+	// Settled, or no hash): a file imported earlier by a Sync that stopped
+	// before it saved the Catalog looks like this, so no import goes
+	// where one of them is until it is read.
+	unread       map[string]bool
 	batchImports int             // rule 18's imports in this plan (Input.ImportBatch)
 	changed      map[string]bool // file ids changed in this Sync
 	imported     map[string]Loc  // file id -> where its bytes are
@@ -357,6 +363,7 @@ func (p *planner) primaryPhase() int {
 	pr := p.in.Primary
 	p.primaryFiles = map[string]*File{}
 	p.primaryTaken = map[string]bool{}
+	p.unread = map[string]bool{}
 	unsettled := false
 	for i := range pr.Files {
 		f := &pr.Files[i]
@@ -494,10 +501,12 @@ func (p *planner) primaryPhase() int {
 			continue
 		}
 		if !f.Settled {
+			p.unread[pr.Rules.Key(f.Path)] = true
 			p.add(Action{Rule: 3, Op: OpWait, Source: pr.ID, Path: f.Path, Reason: "not Settled"})
 			continue
 		}
 		if !f.Hashes.Known() {
+			p.unread[pr.Rules.Key(f.Path)] = true
 			p.add(Action{Rule: 3, Op: OpNeedFacts, Source: pr.ID, Path: f.Path, Reason: "hash"})
 			unsettled = true // a move may wait on it
 			continue
@@ -970,6 +979,7 @@ type secPass struct {
 	libAudio   map[string]bool
 	delAudio   map[string]bool
 	importStop bool
+	unreadWait map[string]bool  // albums here (by key) that wait for unread files on the Primary
 	copyOf     map[*File]*Track // copies that rule 15 trashes, and the Library file
 
 	byHash    map[string][]*Track // withHashes
@@ -1483,6 +1493,17 @@ func (sp *secPass) rule18(files []*File) {
 		if sp.handled[f] {
 			continue
 		}
+		if src, _, _, ok := ImportAlbum(f.Path); ok && sp.unreadWait[sp.s.Rules.Key(src)] {
+			// Its album waits (importAlbums): its companions too, as where
+			// they go depends on the album's folder.
+			d := sp.unreadAt(albums, f)
+			sp.handled[f] = true
+			sp.kept[sp.s.Rules.Key(f.Path)] = true
+			sp.waiting = true
+			sp.note(Action{Rule: 18, Op: OpWait, Source: sp.s.ID, Path: f.Path,
+				Reason: "imported once MediaLayer has read the Library's files at " + d + ", which may be this album"})
+			continue
+		}
 		if sp.albumCompanion(f) && sp.companionInPlace(albums, f) {
 			continue
 		}
@@ -1537,6 +1558,16 @@ func (sp *secPass) rule18(files []*File) {
 		if why == "" {
 			why = sp.importBlocked()
 		}
+		if why == "" {
+			if d := sp.unreadAt(albums, f); d != "" {
+				sp.handled[f] = true
+				sp.kept[sp.s.Rules.Key(f.Path)] = true
+				sp.waiting = true
+				sp.note(Action{Rule: 18, Op: OpWait, Source: sp.s.ID, Path: f.Path,
+					Reason: "imported once MediaLayer has read the Library's files at " + d + ", which may be this file"})
+				continue
+			}
+		}
 		sp.handled[f] = true
 		if why == "" && sp.p.in.ImportBatch > 0 && sp.p.batchImports >= sp.p.in.ImportBatch {
 			// The next Sync imports it.
@@ -1565,6 +1596,20 @@ func (sp *secPass) rule18(files []*File) {
 			sp.kept[sp.s.Rules.Key(f.Path)] = true
 		}
 	}
+}
+
+// unreadAt returns where on the Primary an unread file may be f already,
+// or "": f's album waits for one (importAlbums), or f would go where one
+// is.
+func (sp *secPass) unreadAt(albums map[string]string, f *File) string {
+	if src, rel, _, ok := ImportAlbum(f.Path); ok && sp.unreadWait[sp.s.Rules.Key(src)] {
+		return sp.p.in.MusicDir + "/" + rel
+	}
+	pr := sp.p.in.Primary.Rules
+	if to := pr.Sanitize(sp.importPath(albums, f)); sp.p.unread[pr.Key(to)] {
+		return to
+	}
+	return ""
 }
 
 // albumCompanion reports a file that is not audio and that rule 18 may
@@ -1713,10 +1758,17 @@ func (sp *secPass) importAlbums(files []*File) map[string]string {
 	// album's (a compilation) doesn't take the album there.
 	// Its copies that rule 15 trashed count too: a second tree of an
 	// album the Library has.
+	// A file new to the Library in this Sync, at the album's own folder,
+	// counts whatever the share: an import that stopped before the
+	// Catalog was saved leaves the album's first files like that.
+	cut := map[string]bool{}
 	evidence := func(f *File, t *Track) {
 		if t != nil && AudioName(f.Path) && !inMediaRoot(f.Path, pk) && addFollow(f.Path, t) {
-			src, _, _, _ := ImportAlbum(f.Path)
+			src, rel, _, _ := ImportAlbum(f.Path)
 			matched[sk(src)]++
+			if in.Catalog.Tracks[t.FileID] == nil && albumFolder(pk(in.Primary.Rules.Sanitize(in.MusicDir+"/"+rel)), pk(follow[sk(src)])) {
+				cut[sk(src)] = true
+			}
 		}
 	}
 	for id, f := range sp.satisfied {
@@ -1726,7 +1778,7 @@ func (sp *secPass) importAlbums(files []*File) map[string]string {
 		evidence(f, t)
 	}
 	for k, n := range matched {
-		if 2*n < audio[k] {
+		if 2*n < audio[k] && !cut[k] {
 			delete(follow, k)
 			delete(split, k)
 		}
@@ -1758,12 +1810,25 @@ func (sp *secPass) importAlbums(files []*File) map[string]string {
 	// are one.
 	san := in.Primary.Rules.Sanitize
 	byDir := map[string][]string{}
+	// Folders that hold a Primary file not yet read: it may be this
+	// album, imported by a Sync that stopped before it saved the Catalog.
+	unreadIn := map[string]bool{}
+	for k := range p.unread {
+		for i := strings.LastIndexByte(k, '/'); i > 0; i = strings.LastIndexByte(k[:i], '/') {
+			unreadIn[k[:i]] = true
+		}
+	}
+	sp.unreadWait = map[string]bool{}
 	for k, a := range albums {
 		if d, ok := follow[k]; ok && !split[k] {
 			out[k] = d
 			continue
 		}
 		d := pk(san(in.MusicDir + "/" + a.rel))
+		if unreadIn[d] || unreadSuffixed(unreadIn, d) {
+			sp.unreadWait[k] = true // until they are read; no other folder meanwhile
+			continue
+		}
 		byDir[d] = append(byDir[d], k)
 	}
 	dirs := make([]string, 0, len(byDir))
@@ -1805,6 +1870,38 @@ func (sp *secPass) importAlbums(files []*File) map[string]string {
 		out[k] = d
 	}
 	return out
+}
+
+// albumFolder reports whether d is the album folder plain, or plain
+// with a suffix that importAlbums gives an album whose name is taken
+// ("X (ALAC)", "X (2)"); "X (Deluxe)" is another album.
+func albumFolder(plain, d string) bool {
+	if d == plain {
+		return true
+	}
+	rest, ok := strings.CutPrefix(d, plain+" (")
+	if !ok {
+		return false
+	}
+	suffix, ok := strings.CutSuffix(rest, ")")
+	if !ok || suffix == "" {
+		return false
+	}
+	if slices.ContainsFunc(FormatFolders, func(f string) bool { return strings.EqualFold(f, suffix) }) {
+		return true
+	}
+	return strings.Trim(suffix, "0123456789") == "" // " (2)"
+}
+
+// unreadSuffixed reports whether any of the folders in unread is the
+// album folder plain with a suffix.
+func unreadSuffixed(unread map[string]bool, plain string) bool {
+	for d := range unread {
+		if d != plain && albumFolder(plain, d) {
+			return true
+		}
+	}
+	return false
 }
 
 // rule9Can reports a copy that rule 9 (copyOf) can restore for m: its

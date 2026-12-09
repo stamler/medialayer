@@ -420,3 +420,98 @@ func TestRule18ImportBatch(t *testing.T) {
 		t.Errorf("the waiting file is touched: %s", dump(pl))
 	}
 }
+
+// A Sync that stopped before it saved the Catalog left part of an album
+// on the Primary as files the Catalog doesn't know. The album waits
+// until they are read, and then goes on in its folder: it is never
+// imported a second time into "X (ALAC)".
+func TestRule18AlbumWaitsForUnreadFilesInItsFolder(t *testing.T) {
+	ssd := secondaryOf("ssd", LocalRules, 1, file("alac/A/X/01.m4a", "a", "a"), file("alac/A/X/02.m4a", "b", "b"),
+		file("alac/A/X/03.m4a", "c", "c"), file("alac/A/Y/01.m4a", "y", "y"))
+	unread := func(p string) File {
+		f := file(p, "", "")
+		f.Hashes, f.Fresh, f.Decodes = Hashes{}, false, Unknown
+		return f
+	}
+	pl := MakePlan(musicInput(catalog(), primaryOf(unread("audio/music/A/X/01.m4a"), unread("audio/music/A/X/02.m4a")), ssd))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/A/Y/01.m4a<-ssd:alac/A/Y/01.m4a",
+	}, OpImport)
+	if pl.States["ssd"] != StateCopying {
+		t.Errorf("ssd is %s, want %s", pl.States["ssd"], StateCopying)
+	}
+	// Read: they are the album's first two files.
+	pl = MakePlan(musicInput(catalog(), primaryOf(file("audio/music/A/X/01.m4a", "a", "a"), file("audio/music/A/X/02.m4a", "b", "b")),
+		secondaryOf("ssd", LocalRules, 1, file("alac/A/X/01.m4a", "a", "a"), file("alac/A/X/02.m4a", "b", "b"),
+			file("alac/A/X/03.m4a", "c", "c"))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/A/X/03.m4a<-ssd:alac/A/X/03.m4a",
+	}, OpImport)
+}
+
+// Read, the album's first file, new to the Library, takes the rest of
+// the album to its folder, though it is less than half of it.
+func TestRule18CutShortAlbumGoesOnInItsFolder(t *testing.T) {
+	pl := MakePlan(musicInput(catalog(), primaryOf(file("audio/music/A/X/01.m4a", "a", "a")),
+		secondaryOf("ssd", LocalRules, 1, file("alac/A/X/01.m4a", "a", "a"), file("alac/A/X/02.m4a", "b", "b"),
+			file("alac/A/X/03.m4a", "c", "c"), file("alac/A/X/04.m4a", "d", "d"),
+			file("flac/A/X/01.flac", "f", "f"))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/A/X/02.m4a<-ssd:alac/A/X/02.m4a",
+		"18 import proton:audio/music/A/X/03.m4a<-ssd:alac/A/X/03.m4a",
+		"18 import proton:audio/music/A/X/04.m4a<-ssd:alac/A/X/04.m4a",
+		"18 import proton:audio/music/A/X (FLAC)/01.flac<-ssd:flac/A/X/01.flac",
+	}, OpImport)
+}
+
+// A cover of an album that waits waits too, rather than going to the
+// plain folder.
+func TestRule18CompanionOfAWaitingAlbumWaits(t *testing.T) {
+	unread := file("audio/music/A/X/02.flac", "", "")
+	unread.Hashes, unread.Fresh, unread.Decodes = Hashes{}, false, Unknown
+	c := catalog(track("P", "audio/music/A/X/01.flac", "p", "p"), track("C", "audio/music/A/X/cover.jpg", "cov", ""))
+	pr := primaryOf(append(filesOf(c), unread)...)
+	pl := MakePlan(musicInput(c, pr, secondaryOf("ssd", LocalRules, 1,
+		file("alac/A/X/01.m4a", "a", "a"), file("alac/A/X/cover.jpg", "cov", ""))))
+	expectActs(t, pl, nil, OpImport, OpMove, OpTrash)
+}
+
+// An album cut short in its suffixed folder goes on there, or waits
+// while its file there is unread: never a third folder.
+func TestRule18CutShortInASuffixedFolder(t *testing.T) {
+	ssd := func() *Source {
+		return secondaryOf("ssd", LocalRules, 1, file("alac/A/X/01.m4a", "a", "a"), file("alac/A/X/02.m4a", "b", "b"),
+			file("alac/A/X/03.m4a", "c", "c"), file("alac/A/X/04.m4a", "d", "d"),
+			file("flac/A/X/01.flac", "f", "f"), file("flac/A/X/02.flac", "g", "g"))
+	}
+	pl := MakePlan(musicInput(catalog(), primaryOf(file("audio/music/A/X (ALAC)/01.m4a", "a", "a")), ssd()))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/A/X (ALAC)/02.m4a<-ssd:alac/A/X/02.m4a",
+		"18 import proton:audio/music/A/X (ALAC)/03.m4a<-ssd:alac/A/X/03.m4a",
+		"18 import proton:audio/music/A/X (ALAC)/04.m4a<-ssd:alac/A/X/04.m4a",
+		"18 import proton:audio/music/A/X/01.flac<-ssd:flac/A/X/01.flac",
+		"18 import proton:audio/music/A/X/02.flac<-ssd:flac/A/X/02.flac",
+	}, OpImport)
+	unread := file("audio/music/A/X (ALAC)/01.m4a", "", "")
+	unread.Hashes, unread.Fresh, unread.Decodes = Hashes{}, false, Unknown
+	pl = MakePlan(musicInput(catalog(), primaryOf(unread), ssd()))
+	expectActs(t, pl, nil, OpImport)
+}
+
+// An album whose own name ends in parentheses, cut short in its
+// suffixed folder, goes on there too.
+func TestRule18CutShortAlbumNamedWithParentheses(t *testing.T) {
+	pl := MakePlan(musicInput(catalog(), primaryOf(file("audio/music/A/X (2010) (ALAC)/01.m4a", "a", "a")),
+		secondaryOf("ssd", LocalRules, 1, file("alac/A/X (2010)/01.m4a", "a", "a"), file("alac/A/X (2010)/02.m4a", "b", "b"),
+			file("alac/A/X (2010)/03.m4a", "c", "c"), file("flac/A/X (2010)/01.flac", "f", "f"))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/A/X (2010) (ALAC)/02.m4a<-ssd:alac/A/X (2010)/02.m4a",
+		"18 import proton:audio/music/A/X (2010) (ALAC)/03.m4a<-ssd:alac/A/X (2010)/03.m4a",
+		"18 import proton:audio/music/A/X (2010)/01.flac<-ssd:flac/A/X (2010)/01.flac",
+	}, OpImport)
+	// An unread file in another album, "X (Deluxe)", holds up nothing.
+	unread := file("audio/music/A/X (Deluxe)/01.m4a", "", "")
+	unread.Hashes, unread.Fresh, unread.Decodes = Hashes{}, false, Unknown
+	pl = MakePlan(musicInput(catalog(), primaryOf(unread), secondaryOf("ssd", LocalRules, 1, file("alac/A/X/01.m4a", "a", "a"))))
+	expectActs(t, pl, []string{"18 import proton:audio/music/A/X/01.m4a<-ssd:alac/A/X/01.m4a"}, OpImport)
+}
