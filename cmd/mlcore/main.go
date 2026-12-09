@@ -358,6 +358,17 @@ func MLSetDebug(on C.int) *C.char {
 	return errStr(c.SetDebug(on != 0))
 }
 
+// MLSetTransfers sets how many files a sync copies or imports at once.
+//
+//export MLSetTransfers
+func MLSetTransfers(n C.int) *C.char {
+	c, err := get()
+	if err != nil {
+		return errStr(err)
+	}
+	return errStr(c.SetTransfers(int(n)))
+}
+
 // MLPrepare gets ready to stream a file (the selected or next track)
 // by looking up its cloud object in the background.
 //

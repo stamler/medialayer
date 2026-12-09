@@ -86,6 +86,8 @@ struct CoreStatus: Decodable, Equatable {
     var throttled: [Throttle]?
     /// Debug logging: on until turned off in the Library menu.
     var debug: Bool? = false
+    /// How many files a sync copies or imports at once.
+    var transfers: Int?
     var logPath: String?
 
     /// A connected Proton account: at most one.
@@ -358,6 +360,10 @@ enum Core {
 
     static func setDebug(_ on: Bool) throws {
         try check(MLSetDebug(on ? 1 : 0))
+    }
+
+    static func setTransfers(_ n: Int) throws {
+        try check(MLSetTransfers(Int32(n)))
     }
 
     /// Looks up a track's cloud file in the background, ahead of playing it.

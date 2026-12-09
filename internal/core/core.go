@@ -121,6 +121,7 @@ type Core struct {
 	settleAgain       bool              // a file waited to be Settled: sync again soon
 	primaryWrote      bool              // the Sync wrote to the Primary: index it again
 	again             int               // Syncs started in a row for those
+	moreImports       bool              // a Sync imported a batch, and more wait: go on now
 	settleWindow      time.Duration     // tests: how long a file must be seen unchanged; 0 is the rule's
 	onRead            func(path string) // tests: told of each file a sync reads for its facts
 }
@@ -156,6 +157,9 @@ type settings struct {
 	Picked bool `json:"picked,omitempty"`
 	// DebugOff turns off debug logging, which is on until then.
 	DebugOff bool `json:"debug_off,omitempty"`
+	// Transfers is how many files a sync copies or imports at once; 0 is
+	// defaultTransfers.
+	Transfers int `json:"transfers,omitempty"`
 	// GoogleEmails are the connected Google accounts' addresses, by
 	// remote (googleemail.go).
 	GoogleEmails map[string]string `json:"google_emails,omitempty"`

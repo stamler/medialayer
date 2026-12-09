@@ -401,3 +401,22 @@ func TestRule18LooseTrackInAnArtistFolder(t *testing.T) {
 		t.Errorf("imports = %v, want %v\n%s", got, want, dump(pl))
 	}
 }
+
+// A batch: the first files are imported; the rest wait, kept, for the
+// next Sync, and the Secondary isn't synced yet.
+func TestRule18ImportBatch(t *testing.T) {
+	ssd := secondaryOf("ssd", LocalRules, 1, file("flac/A/X/01.flac", "1", "1"), file("flac/A/X/02.flac", "2", "2"),
+		file("flac/A/X/03.flac", "3", "3"))
+	in := musicInput(catalog(), primaryOf(), ssd)
+	in.ImportBatch = 2
+	pl := MakePlan(in)
+	if n := len(pl.Of(OpImport)); n != 2 || !pl.MoreImports {
+		t.Fatalf("%d imports, more %v\n%s", n, pl.MoreImports, dump(pl))
+	}
+	if !hasAct(pl, 18, OpWait, "ssd", "flac/A/X/03.flac") || pl.States["ssd"] == StateSynced {
+		t.Errorf("the third file doesn't wait, or ssd is synced (%s)\n%s", pl.States["ssd"], dump(pl))
+	}
+	if len(pl.Of(OpTrash)) != 0 || hasMove(pl, "flac/A/X/03.flac", "audio/music/A/X/03.flac") {
+		t.Errorf("the waiting file is touched: %s", dump(pl))
+	}
+}

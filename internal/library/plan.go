@@ -80,6 +80,10 @@ type Input struct {
 	// MusicDir, if set, is where a file new on a Secondary outside the
 	// audio folder is imported (ImportPath).
 	MusicDir string
+	// ImportBatch, when not 0, is the most files rule 18 imports in one
+	// Sync; the rest wait for the next (Plan.MoreImports), so a long
+	// import is saved, and shown, a batch at a time.
+	ImportBatch int
 }
 
 // Op is what an action does.
@@ -172,6 +176,9 @@ type Plan struct {
 	Imports map[string]int
 	// Changed are the file ids whose version changed in this Sync.
 	Changed map[string]bool
+	// MoreImports: files wait to be imported in the next Sync
+	// (Input.ImportBatch).
+	MoreImports bool
 }
 
 // Of returns the actions with the op.
@@ -232,6 +239,7 @@ type planner struct {
 	// primaryFiles are the Primary's files by key.
 	primaryFiles map[string]*File
 	primaryTaken map[string]bool // keys on the Primary, for imports
+	batchImports int             // rule 18's imports in this plan (Input.ImportBatch)
 	changed      map[string]bool // file ids changed in this Sync
 	imported     map[string]Loc  // file id -> where its bytes are
 	restoredFrom map[string]Loc
@@ -1530,11 +1538,21 @@ func (sp *secPass) rule18(files []*File) {
 			why = sp.importBlocked()
 		}
 		sp.handled[f] = true
+		if why == "" && sp.p.in.ImportBatch > 0 && sp.p.batchImports >= sp.p.in.ImportBatch {
+			// The next Sync imports it.
+			sp.kept[sp.s.Rules.Key(f.Path)] = true
+			sp.waiting = true
+			sp.p.plan.MoreImports = true
+			sp.note(Action{Rule: 18, Op: OpWait, Source: sp.s.ID, Path: f.Path,
+				Reason: fmt.Sprintf("imported in a later sync, %d files at a time", sp.p.in.ImportBatch)})
+			continue
+		}
 		if why != "" {
 			sp.kept[sp.s.Rules.Key(f.Path)] = true
 			sp.note(Action{Rule: 18, Op: OpNotImported, Source: sp.s.ID, Path: f.Path, Reason: why})
 			continue
 		}
+		sp.p.batchImports++
 		t := sp.importFile(18, f, sp.importPath(albums, f))
 		if src, _, _, ok := ImportAlbum(f.Path); ok && albums[sp.s.Rules.Key(src)] != "" {
 			t.ImportedFrom = sp.s.ID + ":" + f.Path

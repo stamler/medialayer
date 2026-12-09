@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -78,6 +79,42 @@ func (c *Core) SetDebug(on bool) error {
 	}
 	setupLogging(c.dataDir, on)
 	fs.Logf(nil, "debug logging %s", map[bool]string{true: "on", false: "off"}[on])
+	return nil
+}
+
+// defaultTransfers is how many files a sync copies or imports at once,
+// unless the user picked another number; maxTransfers is the most.
+const (
+	defaultTransfers = 3
+	maxTransfers     = 8
+)
+
+// importBatch is the most files one sync imports; a sync that leaves
+// more goes on with the next batch at once, so a long import is saved,
+// and shows in the library, as it goes.
+var importBatch = 500 // a var for the tests
+
+func (c *Core) transfersLocked() int {
+	if n := c.settings.Transfers; n > 0 {
+		return min(n, maxTransfers)
+	}
+	return defaultTransfers
+}
+
+// SetTransfers sets how many files a sync copies or imports at once,
+// from the next sync on: 1 to maxTransfers.
+func (c *Core) SetTransfers(n int) error {
+	if n < 1 || n > maxTransfers {
+		return fmt.Errorf("files at once must be 1 to %d", maxTransfers)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	was := c.settings.Transfers
+	c.settings.Transfers = n
+	if err := c.saveSettings(); err != nil {
+		c.settings.Transfers = was
+		return err
+	}
 	return nil
 }
 

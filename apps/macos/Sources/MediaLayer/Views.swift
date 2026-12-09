@@ -59,6 +59,13 @@ struct LibraryCommands: Commands {
             .disabled(!model.showsLibrary)
             Button("Add Source…") { model.addingSource = true }
                 .disabled(core.status.folder.isEmpty || core.status.isBusy)
+            Picker("Files at Once", selection: Binding(get: { core.status.transfers ?? 3 }, set: { n in
+                do { try Core.setTransfers(n) } catch { NSSound.beep() }
+                model.refresh()
+            })) {
+                ForEach([1, 2, 3, 4, 6, 8], id: \.self) { n in Text("\(n)").tag(n) }
+            }
+            .help("How many files a sync uploads or copies at once. Takes effect from the next sync.")
             Divider()
             Toggle("Debug Logging", isOn: Binding(get: { core.status.debug ?? false }, set: { on in
                 do { try Core.setDebug(on) } catch { NSSound.beep() }

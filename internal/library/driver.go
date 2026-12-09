@@ -144,8 +144,11 @@ type Syncer struct {
 	// passed to the plan (Input).
 	OutsideChanges                           int
 	AcceptChanges, RestoreOld, ContinueFewer bool
-	// MusicDir is passed to the plan (Input).
-	MusicDir string
+	// MusicDir and ImportBatch are passed to the plan (Input).
+	MusicDir    string
+	ImportBatch int
+	// Transfers is passed to Apply (Env) by Sync.
+	Transfers int
 	// ProbeBudget, when not 0, is how long one Sync may spend reading
 	// files for their facts; the files left wait for the next Sync.
 	ProbeBudget time.Duration
@@ -194,7 +197,7 @@ func (s *Syncer) Plan(ctx context.Context) (*Plan, Input, error) {
 	s.OutOfTime, s.planStart = false, time.Now()
 	in := Input{Writer: s.Writer, Device: s.Device, Now: now(), Catalog: s.Catalog,
 		OutsideChanges: s.OutsideChanges, AcceptChanges: s.AcceptChanges, RestoreOld: s.RestoreOld,
-		ContinueFewer: s.ContinueFewer, MusicDir: s.MusicDir}
+		ContinueFewer: s.ContinueFewer, MusicDir: s.MusicDir, ImportBatch: s.ImportBatch}
 	in.Primary = s.list(ctx, s.Primary, true, in.Now)
 	if in.Primary.Online && in.Primary.Complete {
 		in.Primary.Absent = s.Settle.absent(s.Primary.ID, s.Catalog, in.Primary.Files, in.Now)
@@ -270,7 +273,7 @@ func (s *Syncer) Sync(ctx context.Context) (*Plan, *Result, error) {
 	if pl.Stopped {
 		return pl, nil, nil
 	}
-	env := Env{Fs: map[string]fs.Fs{}, Prober: s.Prober, Now: s.Now}
+	env := Env{Fs: map[string]fs.Fs{}, Prober: s.Prober, Now: s.Now, Transfers: s.Transfers}
 	for _, sc := range append([]SourceConfig{s.Primary}, s.Secondaries...) {
 		if sc.Fs != nil {
 			env.Fs[sc.ID] = sc.Fs

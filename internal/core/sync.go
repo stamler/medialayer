@@ -81,6 +81,8 @@ type Status struct {
 	// Debug is whether debug logging is on; LogPath is the log file.
 	Debug   bool   `json:"debug"`
 	LogPath string `json:"log_path,omitempty"`
+	// Transfers is how many files a sync copies or imports at once.
+	Transfers int `json:"transfers"`
 }
 
 // Status returns the current state.
@@ -95,6 +97,7 @@ func (c *Core) Status() Status {
 		StreamBase:     c.stream.base(),
 		Job:            c.job,
 		Debug:          !c.settings.DebugOff,
+		Transfers:      c.transfersLocked(),
 		LogPath:        logging.path,
 	}
 	s.Job.Failures = append([]string(nil), c.job.Failures...)
@@ -225,7 +228,7 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 		case err != nil:
 			c.job.Phase = PhaseError
 			c.job.Error = err.Error()
-			c.again, c.primaryWrote = 0, false
+			c.again, c.primaryWrote, c.moreImports = 0, false, false
 		default:
 			c.job.Phase = PhaseDone
 			// The Sync wrote to the Primary (an import, a restore): sync
@@ -234,6 +237,14 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 			// too. A file that waited to be Settled is looked at again in
 			// a few minutes.
 			switch {
+			case c.moreImports && !c.closed:
+				// The next batch of a long import, and the index shows the
+				// last one.
+				c.moreImports, c.again, c.primaryWrote, c.settleAgain = false, 0, false, false
+				if err := c.startJobLocked(c.sync); err != nil {
+					c.job.Phase, c.job.Error = PhaseError, err.Error()
+				}
+				return
 			case ((c.primaryWrote && c.again < 2) || (c.pendingOp != nil && c.again < 4)) && !c.closed:
 				c.again++
 				c.primaryWrote, c.settleAgain = false, false

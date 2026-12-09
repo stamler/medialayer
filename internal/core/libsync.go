@@ -564,9 +564,19 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			_ = os.Remove(p)
 		}
 	}
+	// Imports go a batch a sync, except while the user reviews an added
+	// folder: the card lists them all.
+	batch := importBatch
+	c.mu.Lock()
+	for _, s := range c.settings.Secondaries {
+		if s.Adopt == adoptReview {
+			batch = 0
+		}
+	}
+	c.mu.Unlock()
 	syncer := &library.Syncer{Catalog: cat, Primary: cfg(primary, f), Prober: coreProber{tmp: tmp},
 		Settle: settle, Device: device, Writer: true, OutsideChanges: outside, ProbeBudget: probeBudget,
-		MusicDir: library.MusicDir}
+		MusicDir: library.MusicDir, ImportBatch: batch}
 	syncer.Primary.Rank = 100 // copies come from a Secondary when one has the file
 	folders := map[string]string{primary.ID: fsKey(primary)}
 	for _, t := range targets {
@@ -666,7 +676,10 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		c.reportPlan(pl, in, targets)
 		return false, fmt.Errorf("%w: %s", errSyncStopped, pl.Reason)
 	}
-	env := library.Env{Fs: map[string]fs.Fs{primary.ID: f}, Prober: syncer.Prober,
+	c.mu.Lock()
+	transfers := c.transfersLocked()
+	c.mu.Unlock()
+	env := library.Env{Fs: map[string]fs.Fs{primary.ID: f}, Prober: syncer.Prober, Transfers: transfers,
 		Moved: func(src string, from, to fs.Object) {
 			facts.moved(folders[src], from.Remote(), from.Size(), from.ModTime(ctx), to.Remote(), to.Size(), to.ModTime(ctx))
 		},
@@ -946,6 +959,9 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	}
 	if len(imports) > 0 {
 		_ = c.saveSettings()
+	}
+	if pl.MoreImports && len(imports) > 0 {
+		c.moreImports = true // the next batch
 	}
 	for _, a := range pl.Actions {
 		if a.Op == library.OpWait && a.Rule == 3 {

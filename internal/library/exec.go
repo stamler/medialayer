@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rclone/rclone/fs"
@@ -34,6 +35,10 @@ type Env struct {
 	// Done, if set, runs after each action that changed a file, for
 	// progress.
 	Done func(a Action)
+	// Transfers is how many copies, imports, restores and checks run at
+	// once (each on its own file); 1 or less runs one at a time. Every
+	// other action waits for those in flight, and runs alone.
+	Transfers int
 	// Moved, if set, is told of each file MediaLayer moved: to a Trash,
 	// or to a new path (rule 8's moves on a Secondary). from is the file
 	// as it was, and to the file where it is now. The caller keeps what
@@ -74,7 +79,18 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 		env.Now = time.Now
 	}
 	res := &Result{Failed: map[string]error{}}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	x := &executor{env: env, pl: pl, res: res, stamp: strings.ToLower(NewID()[16:])}
+	par := newParallel(env.Transfers)
+	// wait lets the transfers in flight end, and gives the first error
+	// that stops everything.
+	wait := func() error {
+		par.wait()
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		return x.stop
+	}
 	// Moves on one Source are done as a group, so that two files can
 	// swap their paths.
 	var group []Action
@@ -84,6 +100,9 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 		}
 		g := group
 		group = nil
+		if err := wait(); err != nil {
+			return err
+		}
 		if env.Before != nil {
 			if err := env.Before(ctx, g[0]); err != nil {
 				return fmt.Errorf("%w: %w", ErrStopped, err)
@@ -105,24 +124,61 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 				return res, err
 			}
 		}
-		if res.Failed[a.Source] != nil {
+		x.mu.Lock()
+		failed, stop := res.Failed[a.Source] != nil, x.stop
+		x.mu.Unlock()
+		if stop != nil {
+			break
+		}
+		if failed {
 			continue
 		}
 		if a.Op == OpMove {
 			group = append(group, a)
 			continue
 		}
+		transfer := par.n > 1 && parallelOp(a.Op)
+		if !transfer {
+			if err := wait(); err != nil {
+				return res, err
+			}
+		}
 		if env.Before != nil && changesFiles(a.Op) {
 			if err := env.Before(ctx, a); err != nil {
+				cancel()
+				_ = wait()
 				return res, fmt.Errorf("%w: %w", ErrStopped, err)
 			}
 		}
-		if err := x.handle(x.do(ctx, a), a, primary); err != nil {
-			return res, err
+		run := func(ctx context.Context) {
+			x.mu.Lock()
+			failed := res.Failed[a.Source] != nil || x.stop != nil
+			x.mu.Unlock()
+			if failed {
+				return // its Source failed while it waited its turn
+			}
+			err := x.do(ctx, a)
+			x.mu.Lock()
+			defer x.mu.Unlock()
+			if err := x.handle(err, a, primary); err != nil {
+				if x.stop == nil {
+					x.stop = err
+					cancel() // the transfers in flight end too
+				}
+				return
+			}
+			if env.Done != nil && changesFiles(a.Op) && res.Failed[a.Source] == nil {
+				env.Done(a)
+			}
 		}
-		if env.Done != nil && changesFiles(a.Op) && res.Failed[a.Source] == nil {
-			env.Done(a)
+		if transfer {
+			par.start(ctx, actionKeys(a), run)
+		} else {
+			run(ctx)
 		}
+	}
+	if err := wait(); err != nil {
+		return res, err
 	}
 	if err := flush(); err != nil {
 		return res, err
@@ -130,12 +186,110 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 	return res, nil
 }
 
+// parallelOp reports an action that may run beside others, on its own
+// file: a copy, an import, a restore or a check.
+func parallelOp(op Op) bool {
+	switch op {
+	case OpCopy, OpImport, OpRestore, OpCheck:
+		return true
+	}
+	return false
+}
+
+// actionKeys are what an action reads or writes: its Library file, and
+// each path it touches on a Source. Two actions that share a key run in
+// the plan's order.
+func actionKeys(a Action) []string {
+	var ks []string
+	if a.FileID != "" {
+		ks = append(ks, "f\x00"+a.FileID)
+	}
+	for _, l := range []Loc{{a.Source, a.Path}, {a.Source, a.To}, a.From} {
+		if l.Path != "" {
+			ks = append(ks, "p\x00"+l.Source+"\x00"+PrimaryKey(fold.String(l.Path)))
+		}
+	}
+	return ks
+}
+
+// parallel runs up to n functions at once; one waits for those in
+// flight that share a key with it.
+type parallel struct {
+	n      int
+	slots  chan struct{}
+	mu     sync.Mutex
+	flying []*flight
+	wg     sync.WaitGroup
+}
+
+type flight struct {
+	keys []string
+	done chan struct{}
+}
+
+func newParallel(n int) *parallel {
+	if n < 1 {
+		n = 1
+	}
+	return &parallel{n: n, slots: make(chan struct{}, n)}
+}
+
+func (p *parallel) start(ctx context.Context, keys []string, run func(context.Context)) {
+	p.mu.Lock()
+	var before []*flight
+	live := p.flying[:0]
+	for _, fl := range p.flying {
+		select {
+		case <-fl.done:
+			continue // ended
+		default:
+		}
+		live = append(live, fl)
+		for _, k := range fl.keys {
+			if containsKey(keys, k) {
+				before = append(before, fl)
+				break
+			}
+		}
+	}
+	p.flying = live
+	me := &flight{keys: keys, done: make(chan struct{})}
+	p.flying = append(p.flying, me)
+	p.mu.Unlock()
+	for _, fl := range before {
+		<-fl.done
+	}
+	p.slots <- struct{}{}
+	p.wg.Add(1)
+	go func() {
+		defer func() {
+			<-p.slots
+			close(me.done)
+			p.wg.Done()
+		}()
+		run(ctx)
+	}()
+}
+
+func (p *parallel) wait() { p.wg.Wait() }
+
+func containsKey(ks []string, k string) bool {
+	for _, x := range ks {
+		if x == k {
+			return true
+		}
+	}
+	return false
+}
+
 type executor struct {
 	env   Env
 	pl    *Plan
 	res   *Result
 	stamp string
+	mu    sync.Mutex // n, res, stop: transfers run at once
 	n     int
+	stop  error // the error that stopped Apply
 }
 
 func (x *executor) handle(err error, a Action, primary string) error {
@@ -158,6 +312,8 @@ func (x *executor) fsOf(id string) (fs.Fs, error) {
 }
 
 func (x *executor) tmpName() string {
+	x.mu.Lock()
+	defer x.mu.Unlock()
 	x.n++
 	return fmt.Sprintf("%s/%s-%d", tmpDir, x.stamp, x.n)
 }
@@ -226,7 +382,9 @@ func (x *executor) do(ctx context.Context, a Action) error {
 			t.Verified = true
 			t.Hashes = t.Hashes.Merge(got.Hashes)
 		} else {
+			x.mu.Lock()
 			x.res.CheckFailed = append(x.res.CheckFailed, a.FileID)
+			x.mu.Unlock()
 		}
 	case OpWriteRepo:
 		f, err := x.fsOf(a.Source)
@@ -261,7 +419,9 @@ func (x *executor) do(ctx context.Context, a Action) error {
 		// Notes and Catalog changes: nothing to do on a file system.
 		return nil
 	}
+	x.mu.Lock()
 	x.res.Done = append(x.res.Done, a)
+	x.mu.Unlock()
 	return nil
 }
 
@@ -297,8 +457,11 @@ func (x *executor) toTrash(ctx context.Context, f fs.Fs, p string) error {
 	// Each file gets its own Trash folder, and nothing in a Trash is
 	// ever written over: a path trashed twice in one Sync keeps both.
 	for {
+		x.mu.Lock()
 		x.n++
-		dst := TrashPath(x.env.Now(), fmt.Sprintf("%s-%d", x.stamp, x.n), p)
+		n := x.n
+		x.mu.Unlock()
+		dst := TrashPath(x.env.Now(), fmt.Sprintf("%s-%d", x.stamp, n), p)
 		if _, err := f.NewObject(ctx, dst); err == nil {
 			continue
 		}
