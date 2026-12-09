@@ -818,6 +818,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	c.mu.Lock()
 	transfers := c.transfersLocked()
 	c.mu.Unlock()
+	var prog *applyProgress // the plan Apply is doing (newApplyProgress)
 	env := library.Env{Fs: map[string]fs.Fs{primary.ID: f}, Prober: syncer.Prober, Transfers: transfers,
 		Moved: func(src string, from, to fs.Object) {
 			had := facts.moved(folders[src], from.Remote(), from.Size(), from.ModTime(ctx), to.Remote(), to.Size(), to.ModTime(ctx))
@@ -828,7 +829,20 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 				}
 			}
 		},
-		Before: func(ctx context.Context, a library.Action) error { return checkLease(ctx) },
+		Before: func(ctx context.Context, a library.Action) error {
+			if err := checkLease(ctx); err != nil {
+				return err
+			}
+			// The status line moves on to the next kind of work as it
+			// starts, once the kind before it is done.
+			if k := stepOf(a.Op); k != "" {
+				c.setJob(func(j *jobStatus) {
+					prog.started[k]++
+					prog.at(j, k)
+				})
+			}
+			return nil
+		},
 		Checked: func(src string, fl library.File) {
 			// Kept at once, so the next Sync knows the files this one
 			// uploaded even if the app quits before it saves anything.
@@ -842,8 +856,9 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		},
 		Done: func(a library.Action) {
 			c.setJob(func(j *jobStatus) {
-				if fileOp(a.Op) {
-					j.Done++
+				if k := stepOf(a.Op); k != "" {
+					prog.done[k]++
+					prog.at(j, k)
 				}
 				j.Current = path.Base(a.Path)
 			})
@@ -868,8 +883,9 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 					wrote = true
 				}
 			}
-			step, total := applyStep(extra)
-			c.setJob(func(j *jobStatus) { j.Step, j.Done, j.Total, j.Current, j.Waiting = step, 0, int64(total), "", 0 })
+			p, step := newApplyProgress(extra)
+			prog = p
+			c.setJob(func(j *jobStatus) { p.show(j, step); j.Current, j.Waiting = "", 0 })
 			r, err := library.Apply(ctx, env, &library.Plan{Actions: extra, Catalog: cat}, primary.ID)
 			if err != nil {
 				c.mu.Lock()
@@ -1040,7 +1056,8 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			pl.States[strict] = library.StatePaused
 		}
 	}
-	step, total := applyStep(pl.Actions)
+	p, step := newApplyProgress(pl.Actions)
+	prog = p
 	waiting := 0
 	for _, a := range pl.Actions {
 		if a.Op == library.OpWait && a.Rule == 18 {
@@ -1048,7 +1065,8 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		}
 	}
 	c.setJob(func(j *jobStatus) {
-		j.Step, j.Done, j.Total, j.Current, j.Waiting = step, 0, int64(total), "", int64(waiting)
+		p.show(j, step)
+		j.Current, j.Waiting = "", int64(waiting)
 	})
 	for _, a := range pl.Actions {
 		if a.Source == primary.ID && fileOp(a.Op) {
@@ -1153,32 +1171,82 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	return wrote, nil
 }
 
-// applyStep is the job's Step while actions are done, named for the
-// slow part, and how many files they change: "importing" files to the
-// Primary when there are any, else "copying" files, else "renaming"
-// them when that is all, else "updating" them (the Trash too). The
-// count is every changed file whatever the name, so it never stalls.
-func applyStep(actions []library.Action) (string, int) {
-	step := "updating"
-	has := map[library.Op]bool{}
+// applyProgress counts the file changes of a plan by kind (stepOf), so
+// the status line names the kind of work going on and counts only it,
+// each from 0 to its own total, and not every change the sync makes.
+// Its counts change only inside setJob, under Core.mu.
+type applyProgress struct {
+	total, done map[string]int64
+	started     map[string]int64 // transfers begun (Before), by kind
+}
+
+// newApplyProgress counts actions' file changes; first is the kind the
+// plan starts with.
+func newApplyProgress(actions []library.Action) (p *applyProgress, first string) {
+	p = &applyProgress{total: map[string]int64{}, done: map[string]int64{}, started: map[string]int64{}}
 	for _, a := range actions {
-		has[a.Op] = true
-	}
-	switch {
-	case has[library.OpImport]:
-		step = "importing"
-	case has[library.OpCopy] || has[library.OpRestore]:
-		step = "copying"
-	case has[library.OpMove] && !has[library.OpTrash] && !has[library.OpPurge]:
-		step = "renaming"
-	}
-	n := 0
-	for _, a := range actions {
-		if fileOp(a.Op) {
-			n++
+		if k := stepOf(a.Op); k != "" {
+			p.total[k]++
+			if first == "" {
+				first = k
+			}
 		}
 	}
-	return step, n
+	return p, first
+}
+
+// show puts kind k's counts in j.
+func (p *applyProgress) show(j *jobStatus, k string) {
+	j.Step, j.Done, j.Total = k, p.done[k], p.total[k]
+}
+
+// at shows kind k, work of which starts or ends. Imports and copies
+// overlap where one kind's run ends and the other's begins: while
+// transfers of the kind shown are still going, the line keeps it, so it
+// doesn't flip between the two. Any other kind runs alone, once the
+// transfers before it are done, and shows at once.
+func (p *applyProgress) at(j *jobStatus, k string) {
+	if cur := j.Step; cur != k && transferStep(cur) && transferStep(k) && p.started[cur] > p.done[cur] {
+		p.show(j, cur)
+		return
+	}
+	p.show(j, k)
+	// Its last transfer done, the other kind's under way take over.
+	if o := otherTransfer(k); o != "" && p.started[k] <= p.done[k] && p.started[o] > p.done[o] {
+		p.show(j, o)
+	}
+}
+
+func otherTransfer(k string) string {
+	switch k {
+	case "importing":
+		return "copying"
+	case "copying":
+		return "importing"
+	}
+	return ""
+}
+
+func transferStep(k string) bool { return k == "importing" || k == "copying" }
+
+// stepOf is the job's Step for an action that changes a file:
+// "importing" it to the Primary, "copying" it (a restore too),
+// "renaming" it, "trashing" it or "purging" it from the Trash; "" for
+// any other action.
+func stepOf(op library.Op) string {
+	switch op {
+	case library.OpImport:
+		return "importing"
+	case library.OpCopy, library.OpRestore:
+		return "copying"
+	case library.OpMove:
+		return "renaming"
+	case library.OpTrash:
+		return "trashing"
+	case library.OpPurge:
+		return "purging"
+	}
+	return ""
 }
 
 // fileOp reports an action that changes a file.

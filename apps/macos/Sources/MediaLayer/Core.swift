@@ -10,8 +10,9 @@ struct CoreStatus: Decodable, Equatable {
         var failed: Int64 = 0
         var current: String?
         /// While mirroring: listing, checking (reading files for their
-        /// hashes), importing, copying, renaming, updating (moves and the
-        /// Trash too) or saving.
+        /// hashes), importing, copying, renaming, trashing, purging or
+        /// saving. While it changes files, done and total count only the
+        /// kind step names.
         var step: String?
         /// While importing: files left for the next batches.
         var waiting: Int64?

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -527,4 +528,38 @@ func TestTrackWithoutHashesTakesThePrimarysFile(t *testing.T) {
 		t.Errorf("track %+v", got)
 	}
 	expectActs(t, pl, []string{"12 copy s1:A/01.flac<-proton:A/01.flac"}, fileOps...)
+}
+
+// A group of moves tells Env.Done of each move as it is done, not all
+// of them once the last is: a group of thousands shows its progress.
+func TestMovesReportEachAsItIsDone(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	for _, n := range []string{"a.flac", "b.flac", "c.flac"} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(song(n, n)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, _ := fs.NewFs(ctx, dir)
+	pl := &Plan{Catalog: NewCatalog("LIB")}
+	for _, n := range []string{"a.flac", "b.flac", "c.flac"} {
+		pl.Actions = append(pl.Actions, Action{Rule: 15, Op: OpMove, Source: "s", Path: n, To: "new/" + n})
+	}
+	var left []int // files not yet moved as each move is reported
+	env := Env{Fs: map[string]fs.Fs{"s": f}, Prober: fakeProber{}, Now: func() time.Time { return t0 },
+		Done: func(a Action) {
+			n := 0
+			for _, x := range []string{"a.flac", "b.flac", "c.flac"} {
+				if _, err := os.Stat(filepath.Join(dir, x)); err == nil {
+					n++
+				}
+			}
+			left = append(left, n)
+		}}
+	if _, err := Apply(ctx, env, pl, "p"); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(left, []int{2, 1, 0}) {
+		t.Errorf("files left as each move was reported = %v, want [2 1 0]", left)
+	}
 }

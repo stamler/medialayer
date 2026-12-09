@@ -33,7 +33,7 @@ type Env struct {
 	// error stops Apply (the caller lost its sync lock, say).
 	Before func(ctx context.Context, a Action) error
 	// Done, if set, runs after each action that changed a file, for
-	// progress.
+	// progress: a group of moves reports each move as it is done.
 	Done func(a Action)
 	// Checked, if set, is told what each Check read of the file it
 	// checked, so the caller can keep its facts: a later Sync need not
@@ -115,11 +115,6 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 		}
 		if err := x.handle(x.moves(ctx, g), Action{Source: g[0].Source, Op: OpMove}, primary); err != nil {
 			return err
-		}
-		if env.Done != nil && res.Failed[g[0].Source] == nil {
-			for _, a := range g {
-				env.Done(a)
-			}
 		}
 		return nil
 	}
@@ -574,6 +569,7 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 		}
 		x.moved(ctx, f, o, to, a.To)
 		x.res.Done = append(x.res.Done, a)
+		x.progress(a)
 	}
 	for _, pm := range later {
 		o, err := f.NewObject(ctx, pm.tmp)
@@ -590,8 +586,17 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 		}
 		x.moved(ctx, f, pm.orig, to, pm.a.To)
 		x.res.Done = append(x.res.Done, pm.a)
+		x.progress(pm.a)
 	}
 	return nil
+}
+
+// progress tells the caller a move of a group is done (Env.Done), as it
+// is: a group of thousands shouldn't show none done until the last.
+func (x *executor) progress(a Action) {
+	if x.env.Done != nil {
+		x.env.Done(a)
+	}
 }
 
 // sameAs checks that o has the hashes want, with the first hash type

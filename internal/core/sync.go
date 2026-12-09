@@ -35,9 +35,9 @@ type jobStatus struct {
 	Current string `json:"current,omitempty"` // file being read
 	// Step, in PhaseMirroring: "listing" the Sources, "checking" files
 	// (reading them for their hashes), "importing" files to the Primary,
-	// "copying" files, "renaming" them, "updating" them (moves and the
-	// Trash), or "saving" the Library to the Sources. While importing,
-	// copying or renaming, Done and Total count those files only.
+	// "copying" files, "renaming" them, "trashing" them, "purging" them
+	// from the Trash, or "saving" the Library to the Sources. While it
+	// changes files, Done and Total count only the kind Step names.
 	Step string `json:"step,omitempty"`
 	// Waiting, while importing, are the files left for the next batches.
 	Waiting  int64     `json:"waiting,omitempty"`
