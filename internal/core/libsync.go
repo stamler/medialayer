@@ -22,6 +22,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 
+	"github.com/stamler/medialayer/internal/index"
 	"github.com/stamler/medialayer/internal/library"
 )
 
@@ -198,6 +199,30 @@ func (c chainFacts) Lookup(p string, size int64, mt time.Time) (library.File, bo
 		}
 	}
 	return library.File{}, false, false
+}
+
+// storeProbed records in db the audio hash and SHA-256 of fl, a file on
+// the Primary read whole, where the index has its row.
+func storeProbed(db *index.DB, fl library.File) {
+	stored := false
+	set := func(ok bool, err error) {
+		if err != nil {
+			fs.Errorf(nil, "index: %s: %v", fl.Path, err)
+		}
+		stored = stored || ok
+	}
+	mtime := fl.ModTime.UnixMilli()
+	if sha, err := hex.DecodeString(fl.AudioHash); err == nil && len(sha) == sha256.Size {
+		set(db.SetAudioSHA(fl.Path, fl.Size, mtime, sha))
+	}
+	if sha, err := hex.DecodeString(fl.Hashes.SHA256); err == nil && len(sha) == sha256.Size {
+		set(db.SetFileSHA(fl.Path, fl.Size, mtime, sha))
+	}
+	if stored {
+		if err := db.SetMeta("dirty", "1"); err != nil { // out with the next index version
+			fs.Errorf(nil, "index: %v", err)
+		}
+	}
 }
 
 // ---- Reading a file ----
@@ -616,18 +641,11 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 				fs.Errorf(nil, "%s: %v", factsFile, err)
 			}
 		}
-		// The Primary's Audio Hash goes into the index too, as the hash
-		// pass would put it (audiohash.go).
-		if src == primary.ID && fl.AudioHash != "" && db != nil {
-			if sha, err := hex.DecodeString(fl.AudioHash); err == nil {
-				stored, err := db.SetAudioSHA(fl.Path, fl.Size, fl.ModTime.UnixMilli(), sha)
-				if err == nil && stored {
-					err = db.SetMeta("dirty", "1") // out with the next index version
-				}
-				if err != nil {
-					fs.Errorf(nil, "index: %s: %v", fl.Path, err)
-				}
-			}
+		// The Primary's hashes go into the index too, as the hash pass
+		// would put them (audiohash.go): its audio hash, and the file's
+		// own SHA-256, which Proton doesn't list.
+		if src == primary.ID && db != nil {
+			storeProbed(db, fl)
 		}
 	}
 	movesRan := false
