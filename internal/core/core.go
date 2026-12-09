@@ -122,6 +122,8 @@ type Core struct {
 	primaryWrote      bool              // the Sync wrote to the Primary: index it again
 	again             int               // Syncs started in a row for those
 	moreImports       bool              // a Sync imported a batch, and more wait: go on now
+	importing         bool              // this Sync imports: if it fails, try again soon
+	importFails       int               // Syncs in a row that failed while importing
 	settleWindow      time.Duration     // tests: how long a file must be seen unchanged; 0 is the rule's
 	onRead            func(path string) // tests: told of each file a sync reads for its facts
 }

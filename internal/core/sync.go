@@ -209,6 +209,8 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 			c.job.Finished.Sub(c.phaseStart).Round(100*time.Millisecond),
 			c.job.Finished.Sub(c.job.Started).Round(100*time.Millisecond), errOrOK(err))
 		c.phaseStart = time.Time{}
+		importing := c.importing // this job imported: a failure is tried again
+		c.importing = false
 		var busy *leaseBusyError
 		switch {
 		case errors.As(err, &busy):
@@ -229,8 +231,18 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 			c.job.Phase = PhaseError
 			c.job.Error = err.Error()
 			c.again, c.primaryWrote, c.moreImports = 0, false, false
+			// A long import that failed (the network, say) goes on by
+			// itself in a few minutes, a few times in a row.
+			if importing && c.importFails < importRetries && !c.closed {
+				c.importFails++
+				if c.retry != nil {
+					c.retry.Stop()
+				}
+				c.retry = time.AfterFunc(importRetryWait, func() { _ = c.StartSync() })
+			}
 		default:
 			c.job.Phase = PhaseDone
+			c.importFails = 0
 			// The Sync wrote to the Primary (an import, a restore): sync
 			// again now, so the index shows it; twice in a row at most. A
 			// Trash view action asked for during the job waits for a Sync

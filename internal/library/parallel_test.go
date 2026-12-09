@@ -129,3 +129,63 @@ func TestParallelRunsAtMostNAndKeepsOrder(t *testing.T) {
 	}
 	_ = fs.ErrorObjectNotFound
 }
+
+// flakyProber fails its first read, as a dropped connection would.
+type flakyProber struct {
+	fakeProber
+	failed atomic.Bool
+}
+
+func (p *flakyProber) Probe(ctx context.Context, o fs.Object) (File, error) {
+	if !p.failed.Swap(true) {
+		return File{}, fmt.Errorf("use of closed network connection")
+	}
+	return p.fakeProber.Probe(ctx, o)
+}
+
+// A transfer that fails is tried again, and the Sync goes on; each
+// Check tells Env.Checked what it read.
+func TestTransferTriedAgain(t *testing.T) {
+	was := TransferRetries
+	TransferRetries = []time.Duration{time.Millisecond}
+	defer func() { TransferRetries = was }()
+	w := newWorld(t, "ssd")
+	w.write("ssd", "Blue/01 Song.flac", song("blue1", "Song"))
+	w.write("ssd", "Blue/02 Rain.flac", song("blue2", "Rain"))
+	w.sync() // read and settled: imported
+	if len(w.s.Catalog.Tracks) != 2 {
+		t.Fatalf("%d tracks", len(w.s.Catalog.Tracks))
+	}
+	// Now an import whose Check fails once.
+	w.write("ssd", "Blue/03 Sun.flac", song("blue3", "Sun"))
+	w.now = w.now.Add(10 * time.Minute)
+	for range 3 {
+		pl, _, err := w.s.Plan(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pl.Of(OpImport)) == 0 {
+			w.s.Catalog = pl.Catalog
+			w.now = w.now.Add(3 * time.Minute)
+			continue
+		}
+		var checked []string
+		var mu sync.Mutex
+		env := Env{Fs: map[string]fs.Fs{"proton": w.s.Primary.Fs, "ssd": w.s.Secondaries[0].Fs},
+			Prober: &flakyProber{}, Now: w.s.Now, Transfers: 2,
+			Checked: func(src string, f File) {
+				mu.Lock()
+				checked = append(checked, src+":"+f.Path)
+				mu.Unlock()
+			}}
+		res, err := Apply(context.Background(), env, pl, "proton")
+		if err != nil {
+			t.Fatalf("the sync stopped: %v", err)
+		}
+		if len(res.CheckFailed) != 0 || len(checked) != 1 || checked[0] != "proton:Blue/03 Sun.flac" {
+			t.Errorf("check failed %v, checked %v", res.CheckFailed, checked)
+		}
+		return
+	}
+	t.Fatal("no import planned")
+}

@@ -35,6 +35,11 @@ type Env struct {
 	// Done, if set, runs after each action that changed a file, for
 	// progress.
 	Done func(a Action)
+	// Checked, if set, is told what each Check read of the file it
+	// checked, so the caller can keep its facts: a later Sync need not
+	// read it again, even one after a Sync cut short. It may be called
+	// from several transfers at once.
+	Checked func(source string, f File)
 	// Transfers is how many copies, imports, restores and checks run at
 	// once (each on its own file); 1 or less runs one at a time. Every
 	// other action waits for those in flight, and runs alone.
@@ -158,6 +163,23 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 				return // its Source failed while it waited its turn
 			}
 			err := x.do(ctx, a)
+			if parallelOp(a.Op) {
+				// A transfer cut short by the network is tried again: one
+				// lost upload shouldn't end a sync of thousands.
+				for _, d := range TransferRetries {
+					if err == nil || ctx.Err() != nil {
+						break
+					}
+					fs.Errorf(nil, "%s: %v; trying again in %s", a, err, d)
+					select {
+					case <-ctx.Done():
+					case <-time.After(d):
+					}
+					if ctx.Err() == nil {
+						err = x.do(ctx, a)
+					}
+				}
+			}
 			x.mu.Lock()
 			defer x.mu.Unlock()
 			if err := x.handle(err, a, primary); err != nil {
@@ -185,6 +207,10 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 	}
 	return res, nil
 }
+
+// TransferRetries are the waits before each new try of a copy, import,
+// restore or check that failed.
+var TransferRetries = []time.Duration{5 * time.Second, 30 * time.Second}
 
 // parallelOp reports an action that may run beside others, on its own
 // file: a copy, an import, a restore or a check.
@@ -373,6 +399,10 @@ func (x *executor) do(ctx context.Context, a Action) error {
 		got, err := x.env.Prober.Probe(ctx, o)
 		if err != nil {
 			return err
+		}
+		if x.env.Checked != nil {
+			got.Path, got.Size, got.ModTime = o.Remote(), o.Size(), o.ModTime(ctx)
+			x.env.Checked(a.Source, got)
 		}
 		t := x.pl.Catalog.Tracks[a.FileID]
 		if t == nil {

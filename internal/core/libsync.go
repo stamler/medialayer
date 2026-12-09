@@ -684,6 +684,12 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			facts.moved(folders[src], from.Remote(), from.Size(), from.ModTime(ctx), to.Remote(), to.Size(), to.ModTime(ctx))
 		},
 		Before: func(ctx context.Context, a library.Action) error { return checkLease(ctx) },
+		Checked: func(src string, fl library.File) {
+			if onRead != nil {
+				onRead(fl.Path) // tests
+			}
+			facts.put(folders[src], fl)
+		},
 		Done: func(a library.Action) {
 			c.setJob(func(j *jobStatus) { j.Done++; j.Current = path.Base(a.Path) })
 		}}
@@ -889,6 +895,11 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		if a.Source == primary.ID && fileOp(a.Op) {
 			wrote = true
 		}
+	}
+	if len(pl.Of(library.OpImport)) > 0 {
+		c.mu.Lock()
+		c.importing = true
+		c.mu.Unlock()
 	}
 	res, err := library.Apply(ctx, env, pl, primary.ID)
 	if err != nil {

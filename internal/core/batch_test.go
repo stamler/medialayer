@@ -16,7 +16,7 @@ func TestImportGoesABatchASync(t *testing.T) {
 	importBatch = 2
 	defer func() { importBatch = was }()
 	c.mu.Lock()
-	c.settleWindow = 1 // settled at once
+	c.settleWindow = 1                              // settled at once
 	c.settings.Secondaries[0].Adopt = adoptApproved // a folder with music, the user said yes
 	c.mu.Unlock()
 	for i := 1; i <= 5; i++ {

@@ -12,6 +12,7 @@ import (
 	rtdebug "runtime/debug"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 )
@@ -93,6 +94,12 @@ const (
 // more goes on with the next batch at once, so a long import is saved,
 // and shows in the library, as it goes.
 var importBatch = 500 // a var for the tests
+
+// A sync that fails while it imports is tried again importRetryWait
+// later, up to importRetries times in a row.
+const importRetries = 5
+
+var importRetryWait = 2 * time.Minute
 
 func (c *Core) transfersLocked() int {
 	if n := c.settings.Transfers; n > 0 {
