@@ -269,3 +269,21 @@ and work on it continues after the AppKit table.
     catalog version opens and drops a track that no longer matches after
     a retag; a shared play-count playlist shows each installation's own
     results; and the Feel targets above still hold.
+12. **Prefetching the next track.** While a track plays, the core
+    downloads the track that would play next into a local cache, keyed
+    by the file's size and modification time so a retagged file isn't
+    served stale. Today the player already asks the core to `prepare`
+    the next track, which only looks up its cloud object; this goes on
+    to fetch the audio. The fetch starts once the current track's
+    stream has been read to the end, or has enough lead, and pauses
+    while that stream is reading, so it never stalls what is playing.
+    Playing another track or skipping past the next one cancels it. The
+    player also prepares the next item ahead (an `AVQueuePlayer`, or the
+    engine of milestone 10 if that comes first), so the hand-off isn't
+    left waiting on a new stream. On the Mac prefetched files count
+    against milestone 5's cache cap; on iOS only the next track is kept.
+    It follows shuffle and repeat once the player has them. Gate: with
+    the test library on Google Drive, the next track starts within about
+    half a second of the last one ending or of a skip to it, the current
+    track never pauses for the prefetch, and the Feel targets above
+    still hold.
