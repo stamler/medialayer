@@ -545,7 +545,10 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	cfg := func(s source, fsys fs.Fs) library.SourceConfig {
 		folder := fsKey(s)
 		inv := chainFacts{folderFacts{facts, folder}}
-		if s.sourceType() == smbType {
+		// The helper's inventory, where one runs: a share, or a disk of
+		// this Mac (an external drive it ran on), so that a folder isn't
+		// read whole again for hashes the helper made.
+		if t := s.sourceType(); t == smbType || t == "local" {
 			if h := HostFacts(ctx, fsys, ""); h != nil {
 				inv = chainFacts{h, inv[0]}
 			}
