@@ -81,6 +81,9 @@ type Core struct {
 	// checked are the hashes uploads' Checks read, by path on the
 	// Primary, until the index has their rows (checkedhash.go).
 	checked map[string]checkedHash
+	// factsStored: an index pass of this run took the facts file's
+	// hashes (storeFacts).
+	factsStored bool
 	// healPrimary: this device moved the primary (Move…), so the next
 	// write of repo.json names its new folder (healPrimaryFolder).
 	healPrimary bool

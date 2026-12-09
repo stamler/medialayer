@@ -80,3 +80,35 @@ func TestUploadsCheckHashesGoIntoTheIndex(t *testing.T) {
 		t.Errorf("%d checked hashes kept after the index took them", left)
 	}
 }
+
+// A restart between the upload and the index pass that lists the file
+// loses the checked hashes kept in memory; the facts file has them.
+func TestUploadsHashesSurviveARestart(t *testing.T) {
+	ctx := context.Background()
+	c, _, sec := newMirrorCore(t)
+	c.mu.Lock()
+	c.settleWindow = 1
+	c.settings.Secondaries[0].Adopt = adoptApproved
+	c.mu.Unlock()
+	write(t, filepath.Join(sec, "New/Album/01.flac"), encodedFLAC(t, "New1", 1, 4096))
+	for range 2 {
+		if err := c.sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		c.mu.Lock()
+		c.checked, c.factsStored = nil, false // a restart
+		c.mu.Unlock()
+	}
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	todo, err := c.currentDB().FilesToHash(hashFormats...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range todo {
+		if f.Path == "audio/music/New/Album/01.flac" {
+			t.Errorf("%s still to hash (audio %v, file %v)", f.Path, f.NeedAudio, f.NeedFile)
+		}
+	}
+}

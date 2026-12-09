@@ -2,6 +2,10 @@ package core
 
 import (
 	"encoding/hex"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 	"github.com/stamler/medialayer/internal/index"
@@ -102,6 +106,72 @@ func (c *Core) storeChecked(db *index.DB) error {
 	}
 	if marked {
 		fs.Debugf(nil, "index: stored the hashes uploads' checks read")
+	}
+	return nil
+}
+
+// storeFacts writes into db the hashes the facts file has for the
+// Primary's files that the index lacks them for: files a Sync uploaded
+// and read back, or read, before the app restarted (which empties
+// Core.checked), so the hash pass needn't download them again. A fact
+// matches a row of the same path and size, its time within the row's
+// millisecond (the index keeps milliseconds, the facts nanoseconds).
+// It runs once a run of the app: after that, Core.checked and the
+// Sync's own reads (storeProbed) give the hashes as they come.
+func (c *Core) storeFacts(db *index.DB) error {
+	c.mu.Lock()
+	done := c.factsStored
+	c.mu.Unlock()
+	if done {
+		return nil
+	}
+	todo, err := db.FilesToHash(hashFormats...)
+	if err != nil {
+		return err
+	}
+	if len(todo) > 0 {
+		if err := c.storeFactsFor(db, todo); err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
+	c.factsStored = true
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *Core) storeFactsFor(db *index.DB, todo []index.FileToHash) error {
+	need := make(map[string]index.FileToHash, len(todo))
+	for _, t := range todo {
+		need[t.Path] = t
+	}
+	c.mu.Lock()
+	folder := fsKey(source{Remote: c.primaryRemote(), Folder: c.settings.Folder})
+	c.mu.Unlock()
+	st := openFacts(filepath.Join(c.dataDir, factsFile))
+	for k, e := range st.m {
+		rest, ok := strings.CutPrefix(k, folder+"\x00")
+		if !ok {
+			continue
+		}
+		parts := strings.Split(rest, "\x00")
+		if len(parts) != 3 {
+			continue
+		}
+		t, ok := need[parts[0]]
+		size, err1 := strconv.ParseInt(parts[1], 10, 64)
+		nano, err2 := strconv.ParseInt(parts[2], 10, 64)
+		if !ok || err1 != nil || err2 != nil || size != t.Size || time.Unix(0, nano).UnixMilli() != t.MTime {
+			continue
+		}
+		f := library.File{Path: t.Path, Size: t.Size, ModTime: time.UnixMilli(t.MTime)}
+		if t.NeedFile {
+			f.Hashes.SHA256 = e.SHA256
+		}
+		if t.NeedAudio {
+			f.AudioHash = e.Audio // only where it has none: a damage mark stays
+		}
+		storeProbed(db, f)
 	}
 	return nil
 }

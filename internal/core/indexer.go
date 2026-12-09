@@ -152,6 +152,10 @@ func (c *Core) index(ctx context.Context, f fs.Fs) error {
 	if err := c.storeChecked(db); err != nil {
 		return err
 	}
+	// And those in the facts file, which outlives a restart.
+	if err := c.storeFacts(db); err != nil {
+		return err
+	}
 	if err := c.folderArt(ctx, db, pack, images); err != nil {
 		return err
 	}
