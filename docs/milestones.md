@@ -251,3 +251,21 @@ and work on it continues after the AppKit table.
     keeps its speed, two tracks from the test library mix with beats that
     stay aligned through the crossfade, a track still starts within about
     2 seconds, and the Feel targets above still hold.
+11. **Smart playlists.** A playlist defined by rules instead of a list of
+    tracks. Rules such as "genre is Jazz", "year before 1980" or "played
+    more than 10 times" combine with all or any, with an optional limit
+    and sort order, and the playlist updates by itself as the library
+    changes. Like other playlists it lives in the personal database (see
+    "Personal data" in [library-data.md](library-data.md)), but it keeps
+    only its rules, with a ULID, `updated_at` and tombstone so the later
+    sync covers it too. The app evaluates the rules as a query over the
+    catalog joined to the personal database, so rules on ratings and
+    play counts use this installation's own. A writer can share one,
+    which publishes its rules (not its tracks) into
+    `.medialayer/playlists/shared.sqlite`; each installation that shows
+    it evaluates them with its own ratings and counts, so the same shared
+    playlist can list different tracks for different people, as intended.
+    Gate: a smart playlist shows a track added on any writer once the new
+    catalog version opens and drops a track that no longer matches after
+    a retag; a shared play-count playlist shows each installation's own
+    results; and the Feel targets above still hold.
