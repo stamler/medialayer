@@ -24,6 +24,9 @@ struct Track: Identifiable, Hashable {
     let year: String
     let artSHA: String? // hex SHA-256 of the cover, front cover first
     let mtimeMS: Int64 // the file's modification time on the primary
+    /// When the file entered the library (the index's added_at), in Unix
+    /// ms; 0 if the index doesn't say.
+    var addedMS: Int64 = 0
     /// Lowercase hex SHA-256 of the whole file, as the cloud lists it, and
     /// of its audio alone (tags skipped); "" until known.
     var fileSHA = ""
@@ -80,7 +83,8 @@ extension Track {
             sampleRate: sampleRate, bitDepth: bitDepth, title: title, artist: numbered(artist),
             albumArtist: numbered(albumArtist), album: numbered(album), genre: genre, composer: composer,
             trackNumber: trackNumber, discNumber: discNumber, year: year, artSHA: artSHA, mtimeMS: mtimeMS,
-            fileSHA: fileSHA, audioSHA: audioSHA, audioError: audioError, audioCheckedMS: audioCheckedMS
+            addedMS: addedMS, fileSHA: fileSHA, audioSHA: audioSHA, audioError: audioError,
+            audioCheckedMS: audioCheckedMS
         )
     }
 }
@@ -116,14 +120,25 @@ final class LibraryDB {
     private static let tagColumns = ["TITLE", "ARTIST", "ALBUMARTIST", "ALBUM", "GENRE", "COMPOSER",
                                      "TRACKNUMBER", "DISCNUMBER", "DATE"]
 
+    /// Whether the index's file table has added_at. An index the core
+    /// hasn't opened since that column came in lacks it.
+    private func hasAddedAt() -> Bool {
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT 1 FROM pragma_table_info('file') WHERE name = 'added_at'",
+                                 -1, &stmt, nil) == SQLITE_OK else { return false }
+        defer { sqlite3_finalize(stmt) }
+        return sqlite3_step(stmt) == SQLITE_ROW
+    }
+
     func tracks() throws -> [Track] {
+        let added = hasAddedAt() ? "f.added_at" : "NULL"
         let tags = Self.tagColumns.map {
             "(SELECT value FROM tag WHERE file_id = f.id AND key = '\($0)' ORDER BY seq LIMIT 1)"
         }.joined(separator: ", ")
         let sql = """
             SELECT f.id, f.path, f.format, f.size, f.duration_ms, f.sample_rate, f.bit_depth, \(tags),
               (SELECT hex(art_sha256) FROM file_art WHERE file_id = f.id ORDER BY role <> 3, role LIMIT 1),
-              f.mtime, lower(hex(f.sha256)), lower(hex(f.audio_sha256)), f.audio_error, f.audio_checked
+              f.mtime, lower(hex(f.sha256)), lower(hex(f.audio_sha256)), f.audio_error, f.audio_checked, \(added)
             FROM file f WHERE f.missing = 0
             """
         var stmt: OpaquePointer?
@@ -147,7 +162,7 @@ final class LibraryDB {
                 genre: text(11), composer: text(12),
                 trackNumber: leadingInt(text(13)), discNumber: leadingInt(text(14)),
                 year: String(text(15).prefix(4)), artSHA: art.isEmpty ? nil : art,
-                mtimeMS: sqlite3_column_int64(stmt, 17),
+                mtimeMS: sqlite3_column_int64(stmt, 17), addedMS: sqlite3_column_int64(stmt, 22),
                 fileSHA: text(18), audioSHA: text(19), audioError: text(20),
                 audioCheckedMS: sqlite3_column_int64(stmt, 21)
             ))

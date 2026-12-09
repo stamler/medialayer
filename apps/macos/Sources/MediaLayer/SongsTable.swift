@@ -1049,7 +1049,7 @@ enum CloudGlyphs {
 /// The Songs table's columns, in their default order.
 enum SongColumn: String, CaseIterable, Identifiable {
     case art, name, time, artist, albumArtist, album, genre, composer, year, disc, track, kind,
-         bitRate, size, modified, clouds, fileHash, audioHash, integrity
+         bitRate, size, modified, added, clouds, fileHash, audioHash, integrity
 
     var id: String { rawValue } // saved, so don't rename
 
@@ -1070,6 +1070,7 @@ enum SongColumn: String, CaseIterable, Identifiable {
         case .bitRate: "Bit Rate"
         case .size: "Size"
         case .modified: "Date Modified"
+        case .added: "Date Added"
         case .clouds: "Clouds"
         case .fileHash: "File Hash"
         case .audioHash: "Audio Hash"
@@ -1079,7 +1080,7 @@ enum SongColumn: String, CaseIterable, Identifiable {
 
     var visibleByDefault: Bool {
         switch self {
-        case .albumArtist, .composer, .disc, .bitRate, .size, .modified, .fileHash, .audioHash, .integrity: false
+        case .albumArtist, .composer, .disc, .bitRate, .size, .modified, .added, .fileHash, .audioHash, .integrity: false
         default: true
         }
     }
@@ -1104,7 +1105,7 @@ enum SongColumn: String, CaseIterable, Identifiable {
         case .kind: return (60, 90, false)
         case .bitRate: return (60, 76, false)
         case .size: return (56, 70, false)
-        case .modified: return (90, 130, false)
+        case .modified, .added: return (90, 130, false)
         case .clouds: return (44, 60, false)
         case .fileHash, .audioHash: return (84, 84, true) // 7 characters and the copy button
         case .integrity: return (70, 70, true) // the header's title; the icon is 16
@@ -1114,7 +1115,7 @@ enum SongColumn: String, CaseIterable, Identifiable {
     /// Digits line up in these.
     var isNumeric: Bool {
         switch self {
-        case .time, .disc, .track, .bitRate, .size, .modified: return true
+        case .time, .disc, .track, .bitRate, .size, .modified, .added: return true
         default: return false
         }
     }
@@ -1137,6 +1138,7 @@ enum SongColumn: String, CaseIterable, Identifiable {
         case .bitRate: return KeyPathComparator(\Track.bitRate, order: order)
         case .size: return KeyPathComparator(\Track.size, order: order)
         case .modified: return KeyPathComparator(\Track.mtimeMS, order: order)
+        case .added: return KeyPathComparator(\Track.addedMS, order: order)
         case .fileHash: return KeyPathComparator(\Track.fileSHA, order: order)
         case .audioHash: return KeyPathComparator(\Track.audioSHA, order: order)
         case .integrity: return KeyPathComparator(\Track.audioCheck, order: order) // damaged first
@@ -1175,6 +1177,8 @@ enum SongColumn: String, CaseIterable, Identifiable {
         case .size: return ByteCountFormatter.string(fromByteCount: t.size, countStyle: .file)
         case .modified:
             return t.mtimeMS > 0 ? Self.dates.string(from: Date(timeIntervalSince1970: Double(t.mtimeMS) / 1000)) : ""
+        case .added:
+            return t.addedMS > 0 ? Self.dates.string(from: Date(timeIntervalSince1970: Double(t.addedMS) / 1000)) : ""
         }
     }
 
