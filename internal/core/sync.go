@@ -214,8 +214,8 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 			c.job.Finished.Sub(c.phaseStart).Round(100*time.Millisecond),
 			c.job.Finished.Sub(c.job.Started).Round(100*time.Millisecond), errOrOK(err))
 		c.phaseStart = time.Time{}
-		importing := c.importing // this job imported: a failure is tried again
-		c.importing = false
+		syncing := c.syncing // this job was a Sync: a failure is tried again
+		c.syncing = false
 		var busy *leaseBusyError
 		switch {
 		case errors.As(err, &busy):
@@ -236,18 +236,19 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 			c.job.Phase = PhaseError
 			c.job.Error = err.Error()
 			c.again, c.primaryWrote, c.moreImports = 0, false, false
-			// A long import that failed (the network, say) goes on by
-			// itself in a few minutes, a few times in a row.
-			if importing && c.importFails < importRetries && !c.closed {
-				c.importFails++
+			// A Sync that failed (the network, say) goes on by itself in
+			// a few minutes, a few times in a row: a long import, and
+			// one that failed before it imported anything too.
+			if syncing && c.syncFails < syncRetries && !c.closed {
+				c.syncFails++
 				if c.retry != nil {
 					c.retry.Stop()
 				}
-				c.retry = time.AfterFunc(importRetryWait, func() { _ = c.StartSync() })
+				c.retry = time.AfterFunc(syncRetryWait, func() { _ = c.StartSync() })
 			}
 		default:
 			c.job.Phase = PhaseDone
-			c.importFails = 0
+			c.syncFails = 0
 			// The Sync wrote to the Primary (an import, a restore): sync
 			// again now, so the index shows it; twice in a row at most. A
 			// Trash view action asked for during the job waits for a Sync
@@ -304,6 +305,9 @@ func (c *Core) retryLocked() {
 // sync restores, indexes and publishes, in that order, holding the
 // library's sync lease.
 func (c *Core) sync(ctx context.Context) error {
+	c.mu.Lock()
+	c.syncing = true
+	c.mu.Unlock()
 	f, err := c.libraryFs(ctx)
 	if err != nil {
 		return err

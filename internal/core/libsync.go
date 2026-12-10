@@ -1106,8 +1106,10 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		}
 	}
 	if len(pl.Of(library.OpImport)) > 0 {
+		// The Sync at the end of a Move or Promote job too: its import
+		// is tried again if it fails.
 		c.mu.Lock()
-		c.importing = true
+		c.syncing = true
 		c.mu.Unlock()
 	}
 	res, err := library.Apply(ctx, env, pl, primary.ID)

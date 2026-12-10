@@ -95,11 +95,11 @@ const (
 // and shows in the library, as it goes.
 var importBatch = 500 // a var for the tests
 
-// A sync that fails while it imports is tried again importRetryWait
-// later, up to importRetries times in a row.
-const importRetries = 5
+// A Sync that fails (Proton's server answered 502, say) is tried again
+// syncRetryWait later, up to syncRetries times in a row.
+const syncRetries = 5
 
-var importRetryWait = 2 * time.Minute
+var syncRetryWait = 2 * time.Minute // a var for the tests
 
 func (c *Core) transfersLocked() int {
 	if n := c.settings.Transfers; n > 0 {
