@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -255,5 +256,149 @@ func TestPlaylistOfCueTracks(t *testing.T) {
 	}
 	if got, want := playlistItems(t, c, pl), items[1:]; !slices.Equal(got, want) {
 		t.Errorf("after track 2 went, items = %v, want %v", got, want)
+	}
+}
+
+// Split into Tracks writes a FLAC file for each track, whose audio is
+// the track's (the first keeping the audio before its INDEX 01), and
+// moves the CD's file to every source's Trash.
+func TestSplitTracks(t *testing.T) {
+	ctx := context.Background()
+	c, lib, sec := newMirrorCore(t)
+	b, err := os.ReadFile(filepath.Join("..", "media", "testdata", "flac16.flac"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const p = "audio/music/CD/Album.flac"
+	write(t, filepath.Join(lib, p), b)
+	write(t, filepath.Join(lib, "audio/music/CD/Album.cue"), []byte("PERFORMER \"Band\"\nTITLE \"Album\"\n"+
+		"FILE \"Album.wav\" WAVE\nTRACK 01 AUDIO\nTITLE \"One: the start\"\nINDEX 00 00:00:00\nINDEX 01 00:00:05\n"+
+		"TRACK 02 AUDIO\nTITLE \"Two\"\nINDEX 01 00:00:20\n"))
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.sync(ctx); err != nil { // the file's hashes, for the delete
+		t.Fatal(err)
+	}
+	id := indexID(t, c, p)
+	if err := c.SplitTracks([]string{index.PartID(id, 1)}); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(c)
+	if st := c.Status(); st.Job.Error != "" || st.Notice != "" {
+		t.Fatalf("job = %+v, notice %q", st.Job, st.Notice)
+	}
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	_, whole := decodeFile(t, b)
+	var joined [][]int64
+	for _, name := range []string{"01 One_ the start.flac", "02 Two.flac"} {
+		for _, dir := range []string{lib, sec} {
+			if !exists(filepath.Join(dir, "audio/music/CD", name)) {
+				t.Errorf("%s isn't in %s", name, dir)
+			}
+		}
+		nb, err := os.ReadFile(filepath.Join(lib, "audio/music/CD", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		info, chans := decodeFile(t, nb)
+		if info.Channels != 2 && joined == nil {
+			t.Logf("%d channels", info.Channels)
+		}
+		if joined == nil {
+			joined = make([][]int64, len(chans))
+		}
+		for ch := range chans {
+			joined[ch] = append(joined[ch], chans[ch]...)
+		}
+		m, err := media.ParseFLAC(nb[:min(len(nb), 1<<16)])
+		if err != nil {
+			t.Fatal(err)
+		}
+		tags := map[string]string{}
+		for _, tg := range m.Tags {
+			tags[tg.Key] = tg.Value
+		}
+		if tags["ARTIST"] != "Band" || tags["ALBUM"] != "Album" || tags["TRACKTOTAL"] != "2" || tags["TITLE"] == "" {
+			t.Errorf("%s tags %v", name, tags)
+		}
+	}
+	for ch := range whole {
+		if !slices.Equal(joined[ch], whole[ch]) {
+			t.Fatalf("channel %d: the tracks' %d samples aren't the file's %d", ch, len(joined[ch]), len(whole[ch]))
+		}
+	}
+	for _, dir := range []string{lib, sec} {
+		if exists(filepath.Join(dir, p)) {
+			t.Errorf("%s is still in %s", p, dir)
+		}
+	}
+	if !exists(filepath.Join(lib, "audio/music/CD/Album.cue")) {
+		t.Error("the cue sheet went too")
+	}
+	// Split again: the file is gone, so nothing is.
+	if err := c.SplitTracks([]string{index.PartID(id, 1)}); err == nil {
+		t.Error("split a file that is gone")
+	}
+}
+
+func decodeFile(t *testing.T, b []byte) (media.StreamInfo, [][]int64) {
+	t.Helper()
+	d, err := media.NewFLACDecoder(bufio.NewReader(bytes.NewReader(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([][]int64, d.Info.Channels)
+	for {
+		n, err := d.Next()
+		if err != nil {
+			break
+		}
+		for c := range out {
+			out[c] = append(out[c], d.Samples[c][:n]...)
+		}
+	}
+	return d.Info, out
+}
+
+// A split cut short leaves tracks behind; splitting again keeps those
+// that are the same bytes, and stops at any other file in a track's place.
+func TestSplitTracksAgain(t *testing.T) {
+	ctx := context.Background()
+	c, lib, _ := newMirrorCore(t)
+	b, err := os.ReadFile(filepath.Join("..", "media", "testdata", "flac16.flac"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(lib, "audio/music/CD")
+	write(t, filepath.Join(dir, "Album.flac"), b)
+	write(t, filepath.Join(dir, "Album.cue"), []byte("FILE \"Album.flac\" WAVE\nTRACK 01 AUDIO\nTITLE \"One\"\n"+
+		"INDEX 01 00:00:00\nTRACK 02 AUDIO\nTITLE \"Two\"\nINDEX 01 00:00:20\n"))
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	id := indexID(t, c, "audio/music/CD/Album.flac")
+	// What a first split would have written, made here without it.
+	db := c.currentDB()
+	if err := c.splitFile(ctx, c.fsys, db, id); err != nil {
+		t.Fatal(err)
+	}
+	one, err := os.ReadFile(filepath.Join(dir, "01 One.flac"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Splitting again keeps them.
+	if err := c.splitFile(ctx, c.fsys, db, id); err != nil {
+		t.Errorf("again: %v", err)
+	}
+	// Another file in a track's place stops it.
+	write(t, filepath.Join(dir, "02 Two.flac"), one)
+	if err := c.splitFile(ctx, c.fsys, db, id); err == nil {
+		t.Error("split over another file")
 	}
 }

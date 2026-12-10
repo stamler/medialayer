@@ -21,6 +21,7 @@ const (
 	PhaseMirroring  = "mirroring"  // copying changes to the secondaries
 	PhasePromoting  = "promoting"  // switching the primary
 	PhaseMoving     = "moving"     // moving a source's folder; Current names it
+	PhaseSplitting  = "splitting"  // splitting files into their cue sheets' tracks; Current names the track
 	PhaseWaiting    = "waiting"    // another device holds the sync lock; Holder names it
 	PhaseDone       = "done"
 	PhaseError      = "error"

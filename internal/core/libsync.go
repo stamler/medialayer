@@ -610,7 +610,7 @@ func sourceRank(t string) int {
 // pendingOp is a Trash view action that the next Sync does, under the
 // sync lock and with fresh listings.
 type pendingOp struct {
-	kind  string // "delete", "restore" or "empty"
+	kind  string // "delete", "restore", "empty" or "split"
 	ids   []string
 	trash []trashKey
 }
@@ -872,6 +872,38 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	// plans from what it did.
 	if op != nil {
 		opBegun = true
+		if op.kind == "split" {
+			// The tracks are written first; each file whose tracks all
+			// are is then deleted, as Delete from Library does.
+			// Only files that can be deleted after: their hashes known.
+			var ids []string
+			for _, id := range op.ids {
+				if t := c.catalogTrack(cat, id); t == nil || !t.Hashes.Known() {
+					c.mu.Lock()
+					c.notice = "Split into Tracks waits for a file MediaLayer hasn't read yet; try again after the next sync."
+					c.mu.Unlock()
+					continue
+				}
+				ids = append(ids, id)
+			}
+			done, err := c.splitFiles(ctx, f, ids)
+			if len(ids) > 0 {
+				wrote = true // tracks, if only some; the Sync lists again
+			}
+			if ctx.Err() != nil {
+				// Stopped: nothing is deleted, and the split waits for the
+				// next Sync, which keeps the tracks already written.
+				opBegun = false
+				return wrote, ctx.Err()
+			}
+			if err != nil {
+				fs.Errorf(nil, "split: %v", err)
+				c.mu.Lock()
+				c.notice = "Split into Tracks stopped: " + err.Error()
+				c.mu.Unlock()
+			}
+			op = &pendingOp{kind: "delete", ids: done}
+		}
 		extra, err := c.trashOp(cat, in, op, device)
 		if err != nil {
 			c.mu.Lock()

@@ -62,6 +62,10 @@ func TestParts(t *testing.T) {
 	if n, err := d.TrackCount(); err != nil || n != 3 {
 		t.Errorf("TrackCount = %d, %v; want 3", n, err)
 	}
+	if got, err := d.Parts(id); err != nil || len(got) != 2 || got[0].End != 750 || got[1].End != -1 ||
+		got[1].Tags[0].Value != "Two" {
+		t.Errorf("Parts = %+v, %v", got, err)
+	}
 	if s, e, err := d.Part(id, 2); err != nil || s != 750 || e != -1 {
 		t.Errorf("Part 2 = %d, %d, %v", s, e, err)
 	}

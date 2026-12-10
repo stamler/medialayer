@@ -196,3 +196,64 @@ func (d *DB) Part(fileID string, n int) (start, end int64, err error) {
 	}
 	return start, e.Int64, nil
 }
+
+// Parts returns a file's parts in order, with their tags; none for a
+// file no cue sheet splits.
+func (d *DB) Parts(fileID string) ([]media.CuePart, error) {
+	rows, err := d.db.Query(`SELECT number, start_frame, coalesce(end_frame, -1) FROM part
+		WHERE file_id = ? ORDER BY number`, fileID)
+	if err != nil {
+		return nil, err
+	}
+	var out []media.CuePart
+	for rows.Next() {
+		var p media.CuePart
+		if err := rows.Scan(&p.Number, &p.Start, &p.End); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		tags, err := d.db.Query(`SELECT key, value FROM part_tag WHERE file_id = ? AND number = ? ORDER BY rowid`,
+			fileID, out[i].Number)
+		if err != nil {
+			return nil, err
+		}
+		for tags.Next() {
+			var t media.Tag
+			if err := tags.Scan(&t.Key, &t.Value); err != nil {
+				_ = tags.Close()
+				return nil, err
+			}
+			out[i].Tags = append(out[i].Tags, t)
+		}
+		_ = tags.Close()
+		if err := tags.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// FileTags returns a file's tags, in the order the file holds them.
+func (d *DB) FileTags(fileID string) ([]media.Tag, error) {
+	rows, err := d.db.Query(`SELECT key, value FROM tag WHERE file_id = ? ORDER BY rowid`, fileID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []media.Tag
+	for rows.Next() {
+		var t media.Tag
+		if err := rows.Scan(&t.Key, &t.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}

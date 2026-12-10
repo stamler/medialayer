@@ -507,6 +507,24 @@ func MLDeleteTracks(fileIDsJSON *C.char) *C.char {
 	return errStr(c.DeleteTracks(ids))
 }
 
+// MLSplitTracks splits the files of the tracks given as a JSON array of
+// track ids, each a file a cue sheet splits, into a FLAC file per track:
+// the sync that starts writes them, then moves each file to every
+// source's trash.
+//
+//export MLSplitTracks
+func MLSplitTracks(idsJSON *C.char) *C.char {
+	c, err := get()
+	if err != nil {
+		return errStr(err)
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(C.GoString(idsJSON)), &ids); err != nil {
+		return errStr(err)
+	}
+	return errStr(c.SplitTracks(ids))
+}
+
 // MLRestoreFromTrash puts back the Trash view's entries given as a JSON
 // array of their ids.
 //
