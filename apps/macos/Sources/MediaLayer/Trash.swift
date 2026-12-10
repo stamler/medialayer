@@ -12,6 +12,8 @@ final class TrashModel: ObservableObject {
     /// Tracks the user asked to delete from the library, waiting for the
     /// confirmation.
     @Published var confirmingDelete: [String]?
+    /// Some of them are a cue sheet's tracks, which go with their file.
+    var deletesWholeFiles = false
 
     func reload() {
         let new = Core.trash()
@@ -207,7 +209,10 @@ struct DeleteDialogs: ViewModifier {
                                 presenting: trash.confirmingDelete) { ids in
                 Button("Delete from Library", role: .destructive) { trash.delete(fileIDs: ids) }
             } message: { _ in
-                Text("MediaLayer moves them to the trash of each source, where they stay for 30 days. You can restore them from the Trash.")
+                Text((trash.deletesWholeFiles
+                        ? "A track from a cue sheet can't be deleted alone: its whole file goes, with every track in it. "
+                        : "") +
+                    "MediaLayer moves them to the trash of each source, where they stay for 30 days. You can restore them from the Trash.")
             }
             .alert("Couldn’t change the Trash",
                    isPresented: Binding(get: { trash.error != nil }, set: { if !$0 { trash.error = nil } })) {
@@ -216,6 +221,7 @@ struct DeleteDialogs: ViewModifier {
 
     private var deleteTitle: String {
         guard let n = trash.confirmingDelete?.count else { return "" }
+        if trash.deletesWholeFiles { return n == 1 ? "Delete 1 file from the library?" : "Delete \(n) files from the library?" }
         return n == 1 ? "Delete 1 song from the library?" : "Delete \(n) songs from the library?"
     }
 }

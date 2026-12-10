@@ -41,20 +41,21 @@ struct CloudIndex: Equatable {
         foldedClashes = Self.colliding(tracks) { $0.precomposedStringWithCanonicalMapping.lowercased() }
     }
 
-    /// The tracks whose paths share a key with another track's path.
+    /// The tracks whose paths share a key with another file's path. The
+    /// tracks of one cue sheet share their file's path, which is no clash.
     private static func colliding(_ tracks: [Track], key: (String) -> String) -> Set<Track.ID> {
-        var first: [String: Track.ID] = [:]
-        var out: Set<Track.ID> = []
+        var byKey: [String: (file: String, ids: [Track.ID], clash: Bool)] = [:]
         for t in tracks {
             let k = key(t.path)
-            if let other = first[k] {
-                out.insert(other)
-                out.insert(t.id)
+            if var e = byKey[k] {
+                e.ids.append(t.id)
+                e.clash = e.clash || e.file != t.fileID
+                byKey[k] = e
             } else {
-                first[k] = t.id
+                byKey[k] = (t.fileID, [t.id], false)
             }
         }
-        return out
+        return Set(byKey.values.filter(\.clash).flatMap(\.ids))
     }
 }
 

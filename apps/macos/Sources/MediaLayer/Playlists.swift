@@ -26,6 +26,17 @@ struct Playlist: Identifiable, Hashable {
         for (pos, file) in items.enumerated() where out[file] == nil { out[file] = pos }
         return out
     }
+
+    /// The positions of the items a row shows: the first of its own; or
+    /// of the whole file it is a cue sheet's track of; or, for a whole
+    /// file, those of every item naming a track of it that no sheet
+    /// places now (they show as this one row).
+    func positions(of id: String, in first: [String: Int]) -> [Int] {
+        let file = Track.fileID(of: id)
+        if let p = first[Track.coreID(of: id)] ?? first[file] { return [p] }
+        guard Track.coreID(of: id) == file else { return [] }
+        return items.indices.filter { Track.fileID(of: items[$0]) == file }
+    }
 }
 
 /// Tracks dragged from the table, to a sidebar playlist or within one.
@@ -76,19 +87,27 @@ extension AppModel {
 
     /// A playlist's tracks in order. Items whose file is missing from the
     /// library are skipped: they keep their place and come back with it.
+    /// An item that is a whole file which a cue sheet now splits (added
+    /// before the sheet was) stands for all of the file's tracks; one that
+    /// is a cue sheet's track of a file no sheet splits any more stands
+    /// for the whole file.
     func playlistTracks(_ id: String) -> [Track] {
         guard let p = playlists.first(where: { $0.id == id }) else { return [] }
         var seen = Set<String>()
-        return p.items.compactMap { file in
-            guard seen.insert(file).inserted else { return nil }
-            return trackByID[file]
-        }
+        return p.items.flatMap { itemTracks($0).filter { seen.insert($0.id).inserted } }
+    }
+
+    private func itemTracks(_ item: String) -> [Track] {
+        if let t = trackByID[item] { return [t] }
+        if let parts = partsByFile[item] { return parts }
+        if let whole = trackByID[Track.fileID(of: item)] { return [whole] }
+        return []
     }
 
     /// How many of a playlist's items are hidden because their file is
     /// missing from the library.
     func missingCount(_ p: Playlist) -> Int {
-        p.items.reduce(0) { $0 + (trackByID[$1] == nil ? 1 : 0) }
+        p.items.reduce(0) { $0 + (itemTracks($1).isEmpty ? 1 : 0) }
     }
 
     /// Runs a playlist change in the core, which saves it to the Personal
@@ -140,23 +159,29 @@ extension AppModel {
         change { try Core.addToPlaylist(id, fileIDs: new, before: before) }
     }
 
-    /// The file ids to give the core: a debug copy's (MEDIALAYER_FAKE_TRACKS)
+    /// The track ids to give the core: a debug copy's (MEDIALAYER_FAKE_TRACKS)
     /// is its original's, and each id comes once.
     private static func coreIDs(_ ids: [String]) -> [String] {
         var seen = Set<String>()
-        return ids.map { Track.fileID(of: $0) }.filter { seen.insert($0).inserted }
+        return ids.map { Track.coreID(of: $0) }.filter { seen.insert($0).inserted }
     }
 
-    /// Asks to delete tracks from the library (DeleteDialogs).
+    /// Asks to delete tracks from the library (DeleteDialogs). The core
+    /// deletes files, so a cue sheet's track takes its whole file, and
+    /// the confirmation says so.
     func confirmDelete(_ ids: [String]) {
-        let files = Self.coreIDs(ids)
-        if !files.isEmpty { trash.confirmingDelete = files }
+        var seen = Set<String>()
+        let files = ids.map { Track.fileID(of: $0) }.filter { seen.insert($0).inserted }
+        guard !files.isEmpty else { return }
+        trash.deletesWholeFiles = ids.contains { trackByID[$0]?.part ?? 0 != 0 }
+        trash.confirmingDelete = files
     }
 
     func remove(_ fileIDs: [String], from id: String) {
         guard let p = playlists.first(where: { $0.id == id }) else { return }
         let first = p.firstPositions
-        let positions = fileIDs.compactMap { first[$0] }
+        var seen = Set<Int>()
+        let positions = fileIDs.flatMap { p.positions(of: $0, in: first) }.filter { seen.insert($0).inserted }
         guard !positions.isEmpty else { return }
         change { try Core.removeFromPlaylist(id, positions: positions) }
     }
@@ -172,9 +197,10 @@ extension AppModel {
         let first = p.firstPositions
         // Positions count hidden (missing) items too, so name the row the
         // drop lands above by its position.
-        let before = rows.indices.contains(offset) ? first[rows[offset].id] ?? -1 : -1
+        let before = rows.indices.contains(offset) ? p.positions(of: rows[offset].id, in: first).first ?? -1 : -1
         if drops.allSatisfy({ $0.playlist == p.id }) {
-            let positions = ids.compactMap { first[$0] }
+            var seen = Set<Int>()
+            let positions = ids.flatMap { p.positions(of: $0, in: first) }.filter { seen.insert($0).inserted }
             guard !positions.isEmpty else { return }
             change { try Core.movePlaylistItems(p.id, positions: positions, before: before) }
         } else {

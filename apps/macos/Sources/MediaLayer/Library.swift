@@ -4,7 +4,9 @@ import ImageIO
 import SQLite3
 
 /// One row of the Songs table. Text fields are "" when the file has no
-/// such tag, so every column sorts.
+/// such tag, so every column sorts. A file a cue sheet splits shows as
+/// one row for each of its tracks (`part` 1 and up), with the id
+/// "<file id>-<part>"; any other file is one row, `part` 0.
 struct Track: Identifiable, Hashable {
     let id: String
     let path: String
@@ -37,6 +39,8 @@ struct Track: Identifiable, Hashable {
     /// When the audio was last checked (hashed or found damaged), in Unix
     /// ms; 0 if never.
     var audioCheckedMS: Int64 = 0
+    /// The track's number in its file's cue sheet; 0 for a whole file.
+    var part = 0
 
     /// What the hash pass found: the Integrity column.
     enum AudioCheck: Int, Comparable {
@@ -68,10 +72,20 @@ extension Track {
 
     /// The id the core knows this track's file by.
     var fileID: String { Track.fileID(of: id) }
+    /// The id the core knows this track by: its file's, or for a track of
+    /// a cue sheet, "<file id>-<part>".
+    var coreID: String { Track.coreID(of: id) }
 
-    static func fileID(of id: String) -> String {
+    static func coreID(of id: String) -> String {
         guard let i = id.firstIndex(of: fakeMark) else { return id }
         return String(id[..<i])
+    }
+
+    /// File ids are ULIDs, which never hold "-".
+    static func fileID(of id: String) -> String {
+        let core = coreID(of: id)
+        guard let i = core.firstIndex(of: "-") else { return core }
+        return String(core[..<i])
     }
 
     /// Copy `n` of this track. Its artist, album artist and album get the
@@ -84,7 +98,7 @@ extension Track {
             albumArtist: numbered(albumArtist), album: numbered(album), genre: genre, composer: composer,
             trackNumber: trackNumber, discNumber: discNumber, year: year, artSHA: artSHA, mtimeMS: mtimeMS,
             addedMS: addedMS, fileSHA: fileSHA, audioSHA: audioSHA, audioError: audioError,
-            audioCheckedMS: audioCheckedMS
+            audioCheckedMS: audioCheckedMS, part: part
         )
     }
 }
@@ -120,27 +134,61 @@ final class LibraryDB {
     private static let tagColumns = ["TITLE", "ARTIST", "ALBUMARTIST", "ALBUM", "GENRE", "COMPOSER",
                                      "TRACKNUMBER", "DISCNUMBER", "DATE"]
 
-    /// Whether the index's file table has added_at. An index the core
-    /// hasn't opened since that column came in lacks it.
-    private func hasAddedAt() -> Bool {
+    /// Whether a query finds a row: for what an index made by an older
+    /// core lacks.
+    private func exists(_ sql: String) -> Bool {
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, "SELECT 1 FROM pragma_table_info('file') WHERE name = 'added_at'",
-                                 -1, &stmt, nil) == SQLITE_OK else { return false }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return false }
         defer { sqlite3_finalize(stmt) }
         return sqlite3_step(stmt) == SQLITE_ROW
     }
 
+    /// Whether the index's file table has added_at. An index the core
+    /// hasn't opened since that column came in lacks it.
+    private func hasAddedAt() -> Bool {
+        exists("SELECT 1 FROM pragma_table_info('file') WHERE name = 'added_at'")
+    }
+
+    /// Whether the index has the tables of cue sheets' tracks.
+    private func hasParts() -> Bool {
+        exists("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'part_tag'")
+    }
+
     func tracks() throws -> [Track] {
         let added = hasAddedAt() ? "f.added_at" : "NULL"
-        let tags = Self.tagColumns.map {
-            "(SELECT value FROM tag WHERE file_id = f.id AND key = '\($0)' ORDER BY seq LIMIT 1)"
-        }.joined(separator: ", ")
-        let sql = """
-            SELECT f.id, f.path, f.format, f.size, f.duration_ms, f.sample_rate, f.bit_depth, \(tags),
-              (SELECT hex(art_sha256) FROM file_art WHERE file_id = f.id ORDER BY role <> 3, role LIMIT 1),
+        func tag(_ key: String) -> String {
+            "(SELECT value FROM tag WHERE file_id = f.id AND key = '\(key)' ORDER BY seq LIMIT 1)"
+        }
+        let common = """
+            (SELECT hex(art_sha256) FROM file_art WHERE file_id = f.id ORDER BY role <> 3, role LIMIT 1),
               f.mtime, lower(hex(f.sha256)), lower(hex(f.audio_sha256)), f.audio_error, f.audio_checked, \(added)
+            """
+        var sql = """
+            SELECT f.id, f.path, f.format, f.size, f.duration_ms, f.sample_rate, f.bit_depth,
+              \(Self.tagColumns.map(tag).joined(separator: ", ")), \(common), 0
             FROM file f WHERE f.missing = 0
             """
+        if hasParts() {
+            // A cue sheet's track: its own tags, then its file's; its length
+            // from its start to the next track's (CD frames, 1/75 s), and a
+            // share of the file's size in proportion.
+            let partTags = Self.tagColumns.map {
+                "coalesce((SELECT value FROM part_tag WHERE file_id = f.id AND number = p.number AND key = '\($0)' " +
+                    "ORDER BY seq LIMIT 1), \(tag($0)))"
+            }.joined(separator: ", ")
+            sql = """
+                WITH pt AS (SELECT q.file_id, q.number, CASE WHEN q.end_frame IS NULL
+                    THEN max(coalesce(f.duration_ms, 0) - q.start_frame * 1000 / 75, 0)
+                    ELSE (q.end_frame - q.start_frame) * 1000 / 75 END AS ms
+                  FROM part q JOIN file f ON f.id = q.file_id)
+                \(sql) AND NOT EXISTS (SELECT 1 FROM part q WHERE q.file_id = f.id)
+                UNION ALL
+                SELECT f.id || '-' || p.number, f.path, f.format,
+                  CASE WHEN f.duration_ms > 0 THEN f.size * p.ms / f.duration_ms ELSE 0 END,
+                  p.ms, f.sample_rate, f.bit_depth, \(partTags), \(common), p.number
+                FROM pt p JOIN file f ON f.id = p.file_id WHERE f.missing = 0
+                """
+        }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw CoreError(message: String(cString: sqlite3_errmsg(db)))
@@ -164,7 +212,7 @@ final class LibraryDB {
                 year: String(text(15).prefix(4)), artSHA: art.isEmpty ? nil : art,
                 mtimeMS: sqlite3_column_int64(stmt, 17), addedMS: sqlite3_column_int64(stmt, 22),
                 fileSHA: text(18), audioSHA: text(19), audioError: text(20),
-                audioCheckedMS: sqlite3_column_int64(stmt, 21)
+                audioCheckedMS: sqlite3_column_int64(stmt, 21), part: Int(sqlite3_column_int(stmt, 23))
             ))
             rc = sqlite3_step(stmt)
         }

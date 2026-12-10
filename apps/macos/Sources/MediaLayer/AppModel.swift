@@ -38,14 +38,18 @@ final class AppModel: ObservableObject {
             tracksGeneration += 1
             browseRank = nil
             trackByID = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            partsByFile = Dictionary(grouping: tracks.filter { $0.part != 0 }, by: \.fileID)
+                .mapValues { $0.sorted { $0.part < $1.part } }
             search.invalidate()
             searched = search.filter(tracks, query: searchText)
         }
     }
     /// Raised each time `tracks` is set: the sorted library's cache key.
     private var tracksGeneration = 0
-    /// The library's present tracks by file id, for playlists.
+    /// The library's present tracks by id, for playlists.
     private(set) var trackByID: [String: Track] = [:]
+    /// The tracks of each file a cue sheet splits, in order, by file id.
+    private(set) var partsByFile: [String: [Track]] = [:]
     /// The toolbar's search text; the column browser and table show only
     /// the tracks it leaves.
     var searchText = "" {
@@ -645,6 +649,7 @@ final class Player: ObservableObject {
     /// FLAC at 16 and 24 bits but not FLAC in Ogg or at other depths, so
     /// those come decoded, as WAVE.
     static func streamExtension(_ t: Track) -> String {
+        if t.part != 0 { return "wav" } // a cue sheet's track: just its samples
         switch t.format {
         case "oga": return "wav"
         case "flac" where t.bitDepth != 16 && t.bitDepth != 24: return "wav"
@@ -721,7 +726,7 @@ final class Player: ObservableObject {
         clock.position = 0
         started = Date()
         if queue.indices.contains(i + 1) { Core.prepare(queue[i + 1].fileID) }
-        let url = base.appendingPathComponent("\(track.fileID).\(Player.streamExtension(track))")
+        let url = base.appendingPathComponent("\(track.coreID).\(Player.streamExtension(track))")
         let item = AVPlayerItem(url: url)
         itemObservation = item.observe(\.status) { [weak self] item, _ in
             guard item.status == .failed else { return }
