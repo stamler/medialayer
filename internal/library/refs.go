@@ -1,5 +1,7 @@
 package library
 
+import "fmt"
+
 // Ref is a reference to a track from a Personal Database: a playlist
 // item, a rating, a play count or a play (R16).
 type Ref struct {
@@ -8,6 +10,20 @@ type Ref struct {
 	SHA256    string `json:"sha256,omitempty"`
 	AudioHash string `json:"audio_hash,omitempty"`
 	Path      string `json:"path,omitempty"`
+	// Part is the track's number in the file's cue sheet, for a track of
+	// a file a cue sheet splits; 0 for a whole file. R16 finds the file;
+	// the part stays the same.
+	Part int `json:"part,omitempty"`
+}
+
+// TrackID is the id the app knows the track by, once R16 has found its
+// file as fileID: the file id, or for a part the file id, "-" and the
+// part's number (as index.PartID makes it).
+func (r Ref) TrackID(fileID string) string {
+	if r.Part == 0 {
+		return fileID
+	}
+	return fmt.Sprintf("%s-%d", fileID, r.Part)
 }
 
 // RefOf is the reference to t.

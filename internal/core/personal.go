@@ -70,15 +70,20 @@ func (c *Core) openPersonal() (*personal.Installation, error) {
 	return in, nil
 }
 
-// refsOf are the references to files of the index, by id; an id the index
-// doesn't know keeps only its id.
+// refsOf are the references to tracks of the index, by the app's track
+// id (a file id, or index.PartID's for a track a cue sheet places); an
+// id the index doesn't know keeps only its id.
 func refsOf(db *index.DB, lib string, ids []string) ([]library.Ref, error) {
 	out := make([]library.Ref, len(ids))
-	for i, id := range ids {
-		r := library.Ref{LibraryID: lib, FileID: id}
+	for i, track := range ids {
+		id, part, err := index.SplitPartID(track)
+		if err != nil {
+			return nil, err
+		}
+		r := library.Ref{LibraryID: lib, FileID: id, Part: part}
 		var p string
 		var sha, audio []byte
-		err := db.SQL().QueryRow(`SELECT path, sha256, audio_sha256 FROM file WHERE id = ?`, id).Scan(&p, &sha, &audio)
+		err = db.SQL().QueryRow(`SELECT path, sha256, audio_sha256 FROM file WHERE id = ?`, id).Scan(&p, &sha, &audio)
 		switch {
 		case err == nil:
 			r.Path = p
@@ -172,16 +177,16 @@ func (c *Core) PersonalPlaylists() ([]PersonalPlaylist, error) {
 	return out, nil
 }
 
-// itemID is the file id a reference finds in the index, by R16 steps 1
+// itemID is the track id a reference finds in the index, by R16 steps 1
 // and 2: a possible match (steps 3 to 5) waits for the user, so the item
 // keeps its own id, which the app shows as missing.
 func itemID(cat *library.Catalog, r library.Ref) string {
 	if cat != nil {
 		if m := cat.Find(r); m.Track != nil && m.Exact && !m.NotAvailable {
-			return m.Track.FileID
+			return r.TrackID(m.Track.FileID)
 		}
 	}
-	return r.FileID
+	return r.TrackID(r.FileID)
 }
 
 // editPersonal writes a new version of a playlist: edit gets the current
@@ -345,9 +350,18 @@ func (c *Core) addPersonal(id string, fileIDs []string, before int) error {
 		if db == nil || cat == nil {
 			return "", nil, false, errNoLibrary
 		}
-		for _, f := range fileIDs {
+		for _, t := range fileIDs {
+			f, part, err := index.SplitPartID(t)
+			if err != nil {
+				return "", nil, false, err
+			}
 			if cat.Tracks[f] == nil {
 				return "", nil, false, fmt.Errorf("no file with id %q in the library", f)
+			}
+			if part != 0 {
+				if _, _, err := db.Part(f, part); err != nil {
+					return "", nil, false, fmt.Errorf("track %d of file %q: %w", part, f, err)
+				}
 			}
 		}
 		refs, err := refsOf(db, lib, fileIDs)
@@ -421,8 +435,22 @@ func (c *Core) removeMissingPersonal(id string) error {
 		if cat == nil {
 			return name, items, false, nil // no library open: nothing is known to be missing
 		}
+		db := c.currentDB()
 		return name, slices.DeleteFunc(items, func(r library.Ref) bool {
-			return cat.Tracks[itemID(cat, r)] == nil
+			f, part, err := index.SplitPartID(itemID(cat, r))
+			if err != nil || cat.Tracks[f] == nil {
+				return true
+			}
+			if part == 0 || db == nil {
+				return false
+			}
+			// A track the file's cue sheet no longer places. Without a
+			// sheet the item is the whole file, as the app shows it.
+			if _, _, err = db.Part(f, part); !errors.Is(err, index.ErrNoPart) {
+				return false
+			}
+			n, err := db.PartCount(f)
+			return err == nil && n > 0
 		}), false, nil
 	})
 	return err

@@ -103,7 +103,7 @@ func New(installation, device string) *DB {
 		Ratings: map[[2]string]Rating{}, Plays: map[string]Play{}, Resets: map[[2]string]Reset{}}
 }
 
-func refKey(r library.Ref) [2]string { return [2]string{r.LibraryID, r.FileID} }
+func refKey(r library.Ref) [2]string { return [2]string{r.LibraryID, r.TrackID(r.FileID)} }
 
 // FileName is the name of an Installation's file in the Personal Folder.
 func FileName(installation string) string { return installation + ".sqlite" }
@@ -568,6 +568,7 @@ func (in *Installation) UpdateRefs(c *library.Catalog) int {
 		m := c.Find(r)
 		if m.Exact && !m.NotAvailable {
 			nr := c.RefOf(m.Track)
+			nr.Part = r.Part // R16 finds the file; the track in it stays
 			if nr != r {
 				n++
 			}
@@ -682,7 +683,7 @@ func Join(self *DB, others []*DB, cats ...*library.Catalog) *Joined {
 func (j *Joined) resolve(r library.Ref) ([2]string, bool) {
 	if c := j.cat[r.LibraryID]; c != nil {
 		if m := c.Find(r); m.Track != nil {
-			return [2]string{r.LibraryID, m.Track.FileID}, m.Exact
+			return [2]string{r.LibraryID, r.TrackID(m.Track.FileID)}, m.Exact
 		}
 	}
 	return refKey(r), true
