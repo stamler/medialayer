@@ -177,6 +177,14 @@ extension AppModel {
         trash.confirmingDelete = files
     }
 
+    /// Asks to split the files of these cue sheets' tracks into a file per
+    /// track (DeleteDialogs).
+    func confirmSplit(_ ids: [String]) {
+        var seen = Set<String>()
+        let files = ids.filter { trackByID[$0]?.part ?? 0 != 0 }.filter { seen.insert(Track.fileID(of: $0)).inserted }
+        if !files.isEmpty { trash.confirmingSplit = files.map { Track.coreID(of: $0) } }
+    }
+
     func remove(_ fileIDs: [String], from id: String) {
         guard let p = playlists.first(where: { $0.id == id }) else { return }
         let first = p.firstPositions

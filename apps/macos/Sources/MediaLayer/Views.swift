@@ -949,6 +949,7 @@ struct StatusBar: View {
             case "publishing": Text("Saving the library to \(primaryCloud)…")
             case "promoting": Text("Switching the primary…")
             case "moving": Text("Moving “\(j.current ?? "")”…")
+            case "splitting": Text("Splitting into tracks… \(j.done + 1) of \(j.total)").help(j.current ?? "")
             case "waiting": Text("Syncing on \(j.holder ?? "another device"). This Mac will sync after it.")
             case "mirroring":
                 let count = j.total > 0 ? " \(j.done) of \(j.total)" : ""

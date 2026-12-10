@@ -520,6 +520,12 @@ final class SongsTableController: NSObject, NSTableViewDataSource, NSTableViewDe
             })
         }
         menu.addItem(.separator())
+        let cueTracks = ids.filter { model.trackByID[$0]?.part ?? 0 != 0 }
+        if !cueTracks.isEmpty {
+            menu.addItem(menuItem("Split into Tracks…", enabled: !model.status.isBusy) { [weak self] in
+                self?.model.confirmSplit(cueTracks)
+            })
+        }
         menu.addItem(menuItem("Delete from Library…", enabled: !ids.isEmpty) { [weak self] in
             self?.model.confirmDelete(ids)
         })

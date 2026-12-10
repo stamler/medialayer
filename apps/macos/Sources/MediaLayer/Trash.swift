@@ -14,6 +14,9 @@ final class TrashModel: ObservableObject {
     @Published var confirmingDelete: [String]?
     /// Some of them are a cue sheet's tracks, which go with their file.
     var deletesWholeFiles = false
+    /// A track of each file the user asked to split into a file per
+    /// track, waiting for the confirmation.
+    @Published var confirmingSplit: [String]?
 
     func reload() {
         let new = Core.trash()
@@ -26,6 +29,11 @@ final class TrashModel: ObservableObject {
 
     func empty(_ ids: [Int64]) {
         run { try Core.emptyTrash(ids) }
+    }
+
+    /// Splits the files of these tracks (after the confirmation).
+    func split(trackIDs: [String]) {
+        run { try Core.splitTracks(trackIDs) }
     }
 
     /// Deletes files from the library (after the confirmation).
@@ -214,9 +222,22 @@ struct DeleteDialogs: ViewModifier {
                         : "") +
                     "MediaLayer moves them to the trash of each source, where they stay for 30 days. You can restore them from the Trash.")
             }
+            .confirmationDialog(splitTitle,
+                                isPresented: Binding(get: { trash.confirmingSplit != nil },
+                                                     set: { if !$0 { trash.confirmingSplit = nil } }),
+                                presenting: trash.confirmingSplit) { ids in
+                Button("Split into Tracks") { trash.split(trackIDs: ids) }
+            } message: { _ in
+                Text("MediaLayer writes a FLAC file for each track of its cue sheet, beside the CD’s file, and checks each against the CD’s audio. Then it moves the CD’s file to the trash of each source, where it stays for 30 days. The cue sheet stays.")
+            }
             .alert("Couldn’t change the Trash",
                    isPresented: Binding(get: { trash.error != nil }, set: { if !$0 { trash.error = nil } })) {
             } message: { Text(trash.error ?? "") }
+    }
+
+    private var splitTitle: String {
+        guard let n = trash.confirmingSplit?.count else { return "" }
+        return n == 1 ? "Split 1 file into its tracks?" : "Split \(n) files into their tracks?"
     }
 
     private var deleteTitle: String {

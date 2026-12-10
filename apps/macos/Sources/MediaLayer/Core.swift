@@ -124,7 +124,9 @@ struct CoreStatus: Decodable, Equatable {
         var fileHashed: Int64? // File Hashes made this session, where the cloud listed none
     }
 
-    var isBusy: Bool { ["opening", "listing", "indexing", "publishing", "mirroring", "promoting", "moving"].contains(job.phase) }
+    var isBusy: Bool {
+        ["opening", "listing", "indexing", "publishing", "mirroring", "promoting", "moving", "splitting"].contains(job.phase)
+    }
 }
 
 struct CoreError: LocalizedError {
@@ -480,6 +482,14 @@ enum Core {
     static func deleteTracks(fileIDs: [String]) throws {
         let ids = json(fileIDs)
         try check(ids.withCString { MLDeleteTracks(UnsafeMutablePointer(mutating: $0)) })
+    }
+
+    /// Splits the files of these cue sheets' tracks into a file per track:
+    /// the next sync writes them, then moves each file to every source's
+    /// trash.
+    static func splitTracks(_ trackIDs: [String]) throws {
+        let ids = json(trackIDs)
+        try check(ids.withCString { MLSplitTracks(UnsafeMutablePointer(mutating: $0)) })
     }
 
     static func restoreFromTrash(_ ids: [Int64]) throws {
