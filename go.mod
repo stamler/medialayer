@@ -281,3 +281,5 @@ require (
 	storj.io/picobuf v0.0.4 // indirect
 	storj.io/uplink v1.14.5 // indirect
 )
+
+replace github.com/rclone/Proton-API-Bridge => ./third_party/proton-api-bridge
