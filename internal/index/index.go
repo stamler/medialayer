@@ -95,6 +95,33 @@ CREATE TABLE IF NOT EXISTS location (
   PRIMARY KEY (file_id, replica)
 );
 
+CREATE TABLE IF NOT EXISTS cue (
+  path   TEXT PRIMARY KEY,
+  size   INTEGER NOT NULL,
+  mtime  INTEGER NOT NULL,
+  stem   TEXT NOT NULL,
+  sheet  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS part (
+  file_id     TEXT NOT NULL REFERENCES file(id),
+  number      INTEGER NOT NULL,
+  start_frame INTEGER NOT NULL,
+  end_frame   INTEGER,
+  cue         TEXT NOT NULL,
+  PRIMARY KEY (file_id, number)
+);
+
+CREATE TABLE IF NOT EXISTS part_tag (
+  file_id TEXT NOT NULL,
+  number  INTEGER NOT NULL,
+  key     TEXT NOT NULL,
+  value   TEXT NOT NULL,
+  seq     INTEGER NOT NULL,
+  PRIMARY KEY (file_id, number, key, seq),
+  FOREIGN KEY (file_id, number) REFERENCES part(file_id, number)
+);
+
 CREATE INDEX IF NOT EXISTS tag_lookup ON tag (key, value);
 CREATE INDEX IF NOT EXISTS file_sha ON file (sha256);
 CREATE INDEX IF NOT EXISTS file_audio ON file (audio_sha256);
@@ -418,7 +445,10 @@ func (d *DB) PutFile(f File) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("write file row: %w", err)
 	}
-	for _, q := range []string{`DELETE FROM tag WHERE file_id = ?`, `DELETE FROM file_art WHERE file_id = ?`} {
+	// A file read again has its cue sheet's tracks placed again, from
+	// the cue table (see SetParts): its length may have changed.
+	for _, q := range []string{`DELETE FROM tag WHERE file_id = ?`, `DELETE FROM file_art WHERE file_id = ?`,
+		`DELETE FROM part_tag WHERE file_id = ?`, `DELETE FROM part WHERE file_id = ?`} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return "", err
 		}
@@ -636,10 +666,12 @@ func (d *DB) setAudio(path string, size, mtime int64, sha, reason any) (bool, er
 	return n > 0, err
 }
 
-// TrackCount is the number of files that are not missing.
+// TrackCount is the number of tracks of the files that are not missing:
+// a file a cue sheet splits counts its tracks, and any other file is one.
 func (d *DB) TrackCount() (int64, error) {
 	var n int64
-	err := d.db.QueryRow(`SELECT count(*) FROM file WHERE missing = 0`).Scan(&n)
+	err := d.db.QueryRow(`SELECT coalesce(sum(max(1, (SELECT count(*) FROM part p WHERE p.file_id = f.id))), 0)
+		FROM file f WHERE missing = 0`).Scan(&n)
 	return n, err
 }
 
