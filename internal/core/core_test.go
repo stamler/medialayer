@@ -705,13 +705,19 @@ func TestStreamServesDecodedFLAC(t *testing.T) {
 
 func TestWAVLayoutPadsOddData(t *testing.T) {
 	src := &media.FLACSource{Info: media.StreamInfo{SampleRate: 44100, Channels: 1, BitsPerSample: 24}, Total: 3}
-	l, err := newWAVLayout(src)
+	l, err := newWAVLayout(src, 0, src.Total)
 	if err != nil || l.size != wavHeaderLen+10 || binary.LittleEndian.Uint32(l.header[4:]) != uint32(l.size-8) ||
 		binary.LittleEndian.Uint32(l.header[64:]) != 9 {
 		t.Fatalf("%+v, %v", l, err)
 	}
+	if l, err := newWAVLayout(src, 1, 2); err != nil || l.size != wavHeaderLen+4 { // 3 bytes, padded
+		t.Fatalf("one sample: %+v, %v", l, err)
+	}
+	if _, err := newWAVLayout(src, 3, 3); err == nil {
+		t.Fatal("a WAVE file of no samples")
+	}
 	src.Total = 1 << 40
-	if _, err := newWAVLayout(src); err == nil {
+	if _, err := newWAVLayout(src, 0, src.Total); err == nil {
 		t.Fatal("a WAVE file over 4 GB")
 	}
 }

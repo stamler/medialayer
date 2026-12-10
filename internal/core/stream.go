@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/rclone/rclone/fs"
+
+	"github.com/stamler/medialayer/internal/index"
 )
 
 // streamServer serves tracks to the player over HTTP on the loopback
@@ -23,7 +25,8 @@ import (
 // file once, and the cloud sends it as it plays.
 //
 // URLs are http://127.0.0.1:<port>/<token>/<file id>.<format>, or
-// <file id>.wav for FLAC decoded (see pcmstream.go). The random
+// <file id>.wav for FLAC decoded, or <file id>-<n>.wav for track n of a
+// file a cue sheet splits (see pcmstream.go). The random
 // token and the Host check keep other local processes and web pages (DNS
 // rebinding) from reading the library.
 type streamServer struct {
@@ -141,7 +144,12 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	id, ext, _ := strings.Cut(name, ".")
+	track, ext, _ := strings.Cut(name, ".")
+	id, part, err := index.SplitPartID(track)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
 	o, format, err := s.object(r.Context(), id)
 	if err != nil {
 		fs.Errorf(nil, "stream %s: %v", id, err)
@@ -149,7 +157,11 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ext == "wav" {
-		s.servePCM(w, r, id, o, format)
+		s.servePCM(w, r, id, part, o, format)
+		return
+	}
+	if part != 0 {
+		http.Error(w, "a cue sheet's track is served only decoded", http.StatusNotFound)
 		return
 	}
 	size := o.Size()

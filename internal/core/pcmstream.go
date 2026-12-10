@@ -20,6 +20,9 @@ import (
 // way. The WAVE file is never made whole: each request decodes just the
 // samples its byte range covers, from the frame that holds the first,
 // found by bisecting the file (see media.FLACSource.Seek).
+//
+// <file id>-<n>.wav is track n of a file a cue sheet splits: a WAVE file
+// of just the samples the index places the track at (index.Part).
 
 // wavHeaderLen is the length of the WAVE header: RIFF, a
 // WAVE_FORMAT_EXTENSIBLE fmt chunk and the data chunk's header.
@@ -34,24 +37,33 @@ type pcmSource struct {
 	src     *media.FLACSource
 }
 
-// wavLayout is the WAVE file a FLAC stream becomes.
+// wavLayout is the WAVE file a FLAC stream, or samples [first, last) of
+// it, becomes.
 type wavLayout struct {
-	width      int  // bytes a sample
-	shift      uint // bits each sample is shifted up
-	frameBytes int64
-	header     []byte
-	size       int64
+	width       int  // bytes a sample
+	shift       uint // bits each sample is shifted up
+	frameBytes  int64
+	header      []byte
+	size        int64
+	first, last uint64
 }
 
-func newWAVLayout(src *media.FLACSource) (wavLayout, error) {
+// newWAVLayout lays out samples [first, last) of src as WAVE; last is
+// cut to the stream's end.
+func newWAVLayout(src *media.FLACSource, first, last uint64) (wavLayout, error) {
 	info := src.Info
-	l := wavLayout{}
+	last = min(last, src.Total)
+	if first >= last {
+		return wavLayout{}, fmt.Errorf("no samples from %d to %d of %d", first, last, src.Total)
+	}
+	l := wavLayout{first: first, last: last}
 	l.width, l.shift = src.PCMLayout()
 	l.frameBytes = int64(l.width) * int64(info.Channels)
-	if src.Total > uint64(1<<32-2-wavHeaderLen)/uint64(l.frameBytes) {
-		return l, fmt.Errorf("%d samples are too many for a WAVE file (4 GB)", src.Total)
+	count := last - first
+	if count > uint64(1<<32-2-wavHeaderLen)/uint64(l.frameBytes) {
+		return l, fmt.Errorf("%d samples are too many for a WAVE file (4 GB)", count)
 	}
-	data := int64(src.Total) * l.frameBytes
+	data := int64(count) * l.frameBytes
 	l.size = wavHeaderLen + data + data&1 // chunks are padded to even lengths
 	h := make([]byte, 0, wavHeaderLen)
 	h = append(h, "RIFF"...)
@@ -98,17 +110,33 @@ func (s *streamServer) pcmSourceFor(ctx context.Context, id string, o fs.Object,
 	return src, nil
 }
 
-// servePCM answers a request for <id>.wav.
-func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id string, o fs.Object, format string) {
+// servePCM answers a request for <id>.wav, or <id>-<part>.wav for a
+// part other than 0.
+func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id string, part int, o fs.Object, format string) {
 	ctx := r.Context()
 	if format != "flac" && format != "oga" {
 		http.Error(w, "only FLAC is served decoded", http.StatusNotFound)
 		return
 	}
+	var startFrame, endFrame int64 = 0, -1
+	if part != 0 {
+		db := s.c.currentDB()
+		if db == nil {
+			http.Error(w, "no library", http.StatusNotFound)
+			return
+		}
+		var err error
+		if startFrame, endFrame, err = db.Part(id, part); err != nil {
+			fs.Errorf(o, "stream track %d: %v", part, err)
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+	}
 	src, err := s.pcmSourceFor(ctx, id, o, format)
 	if err == nil {
+		first, last := partSamples(src.Info.SampleRate, startFrame, endFrame, src.Total)
 		var l wavLayout
-		if l, err = newWAVLayout(src); err == nil {
+		if l, err = newWAVLayout(src, first, last); err == nil {
 			s.writePCM(w, r, o, src, l)
 			return
 		}
@@ -150,7 +178,7 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 	// Find the first frame before answering, so a failure is an error.
 	var frames *media.FLACFrames
 	from := max(start, wavHeaderLen) - wavHeaderLen
-	sample := uint64(from / l.frameBytes)
+	sample := l.first + uint64(from/l.frameBytes)
 	open := func(off, n int64) (io.ReadCloser, error) {
 		rc, err := o.Open(ctx, &fs.RangeOption{Start: off, End: off + n - 1})
 		if err != nil {
@@ -199,7 +227,7 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 		return true
 	}
 	retries := 0
-	for left > 0 && sample < src.Total {
+	for left > 0 && sample < l.last {
 		first, n, err := frames.Next()
 		if err != nil {
 			if errors.Is(err, io.EOF) || ctx.Err() != nil {
@@ -214,7 +242,7 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 			continue
 		}
 		retries = 0
-		n = int(min(uint64(n), src.Total-min(first, src.Total))) // past what the header promised
+		n = int(min(uint64(n), l.last-min(first, l.last))) // past the track's end, or what the header promised
 		if first+uint64(n) <= sample {
 			continue
 		}
@@ -239,4 +267,15 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 	// A stream that ends early (a damaged file) ends in silence, so the
 	// length matches what the header said; so does the pad byte.
 	silence(left)
+}
+
+// partSamples converts a track's place in CD frames (1/75 s; end -1 for
+// the end of the stream) to samples [first, last) at rate.
+func partSamples(rate uint32, startFrame, endFrame int64, total uint64) (first, last uint64) {
+	at := func(frame int64) uint64 { return uint64(frame) * uint64(rate) / media.CueFramesPerSecond }
+	first, last = at(max(startFrame, 0)), total
+	if endFrame >= 0 {
+		last = min(at(endFrame), total)
+	}
+	return first, last
 }

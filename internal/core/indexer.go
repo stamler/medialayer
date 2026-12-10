@@ -67,6 +67,7 @@ func (c *Core) index(ctx context.Context, f fs.Fs) error {
 	c.setJob(func(j *jobStatus) { j.Phase, j.Done, j.Total = PhaseListing, 0, 0 })
 	var objs []fs.Object
 	images := map[string][]fs.Object{} // by folder
+	cues := map[string]fs.Object{}     // by path
 	all := newListing()                // for mirroring, which then needn't list again
 	err := walk.ListR(ctx, f, "", true, -1, walk.ListObjects, func(entries fs.DirEntries) error {
 		for _, e := range entries {
@@ -81,6 +82,10 @@ func (c *Core) index(ctx context.Context, f fs.Fs) error {
 			if isImage(o.Remote()) {
 				dir := path.Dir(o.Remote())
 				images[dir] = append(images[dir], o)
+				continue
+			}
+			if isCue(o.Remote()) {
+				cues[o.Remote()] = o
 				continue
 			}
 			if mediaFormat(o.Remote()) == "" {
@@ -146,6 +151,10 @@ func (c *Core) index(ctx context.Context, f fs.Fs) error {
 		if err := c.indexFiles(ctx, db, pack, todo, inv); err != nil {
 			return err
 		}
+	}
+	// Cue sheets after the files they split, which must be indexed.
+	if err := c.indexCues(ctx, f, db, cues); err != nil {
+		return err
 	}
 	// The hashes of files this device uploaded and read back, so the
 	// hash pass needn't download them again.
