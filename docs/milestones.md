@@ -319,3 +319,34 @@ and work on it continues after the AppKit table.
     half a second of the last one ending or of a skip to it, the current
     track never pauses for the prefetch, and the Feel targets above
     still hold.
+
+## To evaluate
+
+Two ways to speed up a long import to Proton Drive, measured on Dean's
+import from the SSD in December 2026 and not built yet. With Files at
+Once at 8 the import averaged about 3.3 to 4.0 MiB/s overall and about
+5.8 to 6.2 MiB/s while files were moving, on a 90 Mbit/s uplink (about
+10.7 MiB/s). One connection to Proton's storage carries about 0.8 MiB/s,
+so filling the uplink takes about 13 4 MB blocks in flight at once.
+
+- **Less time between batches.** An import goes in batches of 500 files
+  (`importBatch`). Each batch first opens, lists, indexes and publishes
+  the library, which took about 10 to 20 minutes (listing 2 to 7,
+  indexing 1 to 8, publishing about 2), against 40 to 60 minutes of
+  uploading. That is about a fifth of the wall time with nothing
+  uploading. Bigger batches would spend it less often but publish the
+  library less often too, so more is lost when a batch is cut short.
+  Alternatively, a batch that follows another of the same import could
+  reuse the last listing and index instead of reading them again.
+  Evaluate how much of that time each saves, and what a cut-short batch
+  then costs.
+- **Read-back checks in their own slots.** A Files at Once slot is held
+  through a file's upload, about 9 s of Proton bookkeeping after it
+  (find the file, compare its hash, move it into place), and, for the
+  check that follows, a download of the whole file one block at a time
+  at 2 to 4 MiB/s. In one batch at 6 slots a song held a slot for about
+  44 s and uploaded for about 25 of them, so about 3.4 uploads ran at
+  once. Giving the checks a small pool of their own would let Files at
+  Once count uploads. Evaluate it against simply raising Files at Once
+  (now at most 8): going from 6 to 8 raised the speed while files were
+  moving from about 3.5 to 6.2 MiB/s.
