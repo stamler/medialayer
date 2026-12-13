@@ -4,10 +4,11 @@
 // writes nothing to any folder. Quit MediaLayer first: a renewed Proton
 // session is saved to the config the app uses too.
 //
-// No file is downloaded in full except a few samples: the SHA-1s come
-// from what each side keeps (Google Drive's and Proton's listings, an
-// SMB share's Host Helper inventory). A primary file with none of those
-// is read, up to -read-limit in all.
+// No file is downloaded in full except a few samples, read from both
+// sides: the SHA-1s come from what each side keeps (Google Drive's and
+// Proton's listings, an SMB share's Host Helper inventory). A file with
+// none of those, and every file on a local disk, is read, up to
+// -read-limit in all.
 //
 //	mlverify -sample 5 -out ~/Desktop/verify.tsv
 package main
@@ -118,7 +119,7 @@ func report(r *core.VerifyResult) {
 		fmt.Printf("    %-9s %s\n", f.Group, f.Path)
 	}
 	if len(r.Samples) > 0 {
-		fmt.Println("\n  Downloaded from the secondary and hashed:")
+		fmt.Println("\n  Read from both sides and hashed:")
 	}
 	for _, s := range r.Samples {
 		status := "matches"

@@ -6,6 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/rclone/rclone/fs"
+
+	"github.com/stamler/medialayer/internal/library"
 )
 
 func TestVerifyFindsWhatDiffers(t *testing.T) {
@@ -119,5 +123,50 @@ func TestVerifyKeepsToTheReadLimit(t *testing.T) {
 	}
 	if r.PrimaryType != "local" {
 		t.Errorf("primary type %q", r.PrimaryType)
+	}
+}
+
+func TestVerifySamplesReadBothSides(t *testing.T) {
+	ctx := context.Background()
+	prim, sec := t.TempDir(), t.TempDir()
+	for _, d := range []string{prim, sec} {
+		if err := os.WriteFile(filepath.Join(d, "a.flac"), []byte("audio"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(dir string) *listing {
+		f, err := fs.NewFs(ctx, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l, err := listLibrary(ctx, f, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	right := "a06a492959ce12b3f0292406ec84177d07ae19b1" // SHA-1 of "audio"
+	sample := func(want string) VerifySample {
+		t.Helper()
+		pl, sl := list(prim), list(sec)
+		ss := sampleCopy(ctx, &VerifyResult{same: []string{"a.flac"}}, pl, sl,
+			&sums{sha1: map[string]string{"a.flac": want}}, &sums{sha1: map[string]string{"a.flac": want}},
+			library.LocalRules, 1, func(string, ...any) {})
+		if len(ss) != 1 {
+			t.Fatalf("%d samples", len(ss))
+		}
+		return ss[0]
+	}
+	if s := sample(right); !s.OK() || s.GotPrimary != right || s.Got != right {
+		t.Errorf("matching sample: %+v", s)
+	}
+	if s := sample("0000000000000000000000000000000000000000"); s.OK() || s.Err != "neither side's content matches the primary's SHA-1" {
+		t.Errorf("wrong recorded SHA-1: %+v", s)
+	}
+	if err := os.WriteFile(filepath.Join(sec, "a.flac"), []byte("AUDIO"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if s := sample(right); s.OK() || s.Err != "the secondary's content differs from the primary's SHA-1" {
+		t.Errorf("changed secondary: %+v", s)
 	}
 }

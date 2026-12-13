@@ -30,11 +30,12 @@ import (
 // reads the app's settings and saved sign-ins and writes nothing to any
 // folder. Hashes come from what each side already keeps where it can:
 // the listing (Google Drive's SHA-1, Proton's, which the uploader
-// recorded), or an SMB share's Host Helper inventory. A primary file
-// with none of those is read whole, up to VerifyOptions.ReadLimit bytes
+// recorded), or an SMB share's Host Helper inventory. A file on either
+// side with none of those is read whole, up to VerifyOptions.ReadLimit bytes
 // in all (a local folder is always read). An inventory's hashes are as
-// fresh as the helper's last scan of a file of that size and time. A few files are then downloaded from the secondary and
-// hashed, to check that its recorded hashes match what comes back.
+// fresh as the helper's last scan of a file of that size and time. A few
+// matching files are then read from both sides and hashed, to check
+// that each side's content matches the SHA-1s compared.
 
 // Verify groups.
 const (
@@ -69,19 +70,22 @@ type VerifyFile struct {
 	PrimarySHA1, OtherSHA1 string
 }
 
-// VerifySample is one downloaded file.
+// VerifySample is one file downloaded from both sides and hashed.
 type VerifySample struct {
-	Path     string
-	Size     int64
-	Want     string // the primary's SHA-1
-	Listed   string // the secondary's recorded SHA-1
-	Got      string // the SHA-1 of what was downloaded
-	Err      string
-	Duration time.Duration
+	Path       string
+	Size       int64
+	Want       string // the primary's SHA-1, as found for the comparison
+	Listed     string // the secondary's, as found for the comparison
+	Got        string // the SHA-1 of what was read from the secondary
+	GotPrimary string // the SHA-1 of what was read from the primary
+	Err        string
+	Duration   time.Duration
 }
 
-// OK reports whether the download matched.
-func (s VerifySample) OK() bool { return s.Err == "" && s.Got == s.Want }
+// OK reports whether both downloads matched the primary's SHA-1.
+func (s VerifySample) OK() bool {
+	return s.Err == "" && sameHex(s.Got, s.Want) && sameHex(s.GotPrimary, s.Want)
+}
 
 // VerifyResult is one secondary's check.
 type VerifyResult struct {
@@ -202,7 +206,7 @@ func Verify(ctx context.Context, dataDir, configKey string, o VerifyOptions) ([]
 		r.Secondary, r.SecondaryType = verifyName(s), verifyType(s)
 		r.HashFrom, r.PrimaryRead, r.PrimaryUnread = ph.from, ph.read, ph.unread
 		r.OtherHashFrom, r.OtherRead, r.OtherUnread = sh.from, sh.read, sh.unread
-		r.Samples = sampleCopy(ctx, r, sl, ph, s.pathRules(), o.Sample, say)
+		r.Samples = sampleCopy(ctx, r, pl, sl, ph, sh, s.pathRules(), o.Sample, say)
 		r.Took = time.Since(start)
 		shutdownFs(sf)
 		if err := ctx.Err(); err != nil {
@@ -453,9 +457,11 @@ func compareCopy(pl *listing, ph *sums, sl *listing, sh *sums, rules library.Pat
 	return r
 }
 
-// sampleCopy downloads n of the secondary's matching files, picked at
-// random, and checks their SHA-1 against the primary's.
-func sampleCopy(ctx context.Context, r *VerifyResult, sl *listing, ph *sums, rules library.PathRules, n int,
+// sampleCopy downloads n of the matching files, picked at random, from
+// both sides, and checks what came back against the SHA-1s compared:
+// so a cloud's recorded SHA-1 is checked against its content, whichever
+// side the cloud is.
+func sampleCopy(ctx context.Context, r *VerifyResult, pl, sl *listing, ph, sh *sums, rules library.PathRules, n int,
 	say func(string, ...any)) []VerifySample {
 	if n <= 0 {
 		return nil
@@ -474,19 +480,28 @@ func sampleCopy(ctx context.Context, r *VerifyResult, sl *listing, ph *sums, rul
 		if ctx.Err() != nil {
 			break
 		}
-		o := byKey[rules.Key(p)]
-		s := VerifySample{Path: p, Size: o.Size(), Want: ph.sha1[p]}
-		s.Listed, _ = o.Hash(ctx, hash.SHA1)
-		say("downloading %s (%s)", p, fs.SizeSuffix(o.Size()))
+		o, po := byKey[rules.Key(p)], pl.files[p]
+		s := VerifySample{Path: p, Size: o.Size(), Want: ph.sha1[p], Listed: sh.sha1[o.Remote()]}
+		say("reading %s (%s) from both sides", p, fs.SizeSuffix(o.Size()))
 		start := time.Now()
-		h, err := sha1Of(ctx, o)
-		s.Duration = time.Since(start)
-		if err != nil {
-			s.Err = err.Error()
+		var errs []string
+		var err error
+		if s.GotPrimary, err = sha1Of(ctx, po); err != nil {
+			errs = append(errs, "primary: "+err.Error())
 		}
-		s.Got = h
-		if s.Err == "" && !sameHex(s.Got, s.Want) {
-			s.Err = "the download's SHA-1 differs from the primary's"
+		if s.Got, err = sha1Of(ctx, o); err != nil {
+			errs = append(errs, "secondary: "+err.Error())
+		}
+		s.Duration = time.Since(start)
+		switch {
+		case len(errs) > 0:
+			s.Err = strings.Join(errs, "; ")
+		case !sameHex(s.GotPrimary, s.Want) && !sameHex(s.Got, s.Want):
+			s.Err = "neither side's content matches the primary's SHA-1"
+		case !sameHex(s.GotPrimary, s.Want):
+			s.Err = "the primary's content differs from its SHA-1"
+		case !sameHex(s.Got, s.Want):
+			s.Err = "the secondary's content differs from the primary's SHA-1"
 		}
 		out = append(out, s)
 	}
