@@ -96,7 +96,7 @@ and work on it continues after the AppKit table.
    user goes from opening the app to playing a track with no other steps, a
    track starts within about 2 seconds, and a 10,000-track table scrolls
    smoothly.
-4. **Secondary sources.** Add a second folder (another Google Drive
+4. **Secondary sources.** (Done, 13 December 2026.) Add a second folder (another Google Drive
    folder or account, a folder on the Mac or a disk, then Proton or SMB) as
    a secondary and sync from the primary with the rules above, starting as
    soon as it is added. The status bar shows each source with an icon for
@@ -112,6 +112,18 @@ and work on it continues after the AppKit table.
    account's password and 2FA code and keeping only the session, and a
    synced Proton secondary can be made the primary; one Proton account
    is connected at a time. SMB comes next. How it works now: [sync.md](sync.md).
+
+   Gate met on the real library: `mlverify` (read-only; it compares
+   paths, sizes and SHA-1s from each side's listing, inventory or a
+   local read, and reads a few samples from both sides) found all
+   19,205 files (479.6 GiB) on the Proton primary on the external SSD
+   secondary with the same path, size and SHA-1, and 10 samples
+   downloaded from Proton matched. The SSD's only extras were 3,056
+   files left in its old `flac/` folder after import: artwork in
+   folders without music, types the app doesn't import (m3u, lrc, nfo,
+   APE...), 5 FLAC tracks that don't decode, and 53 covers, logs and cue
+   sheets whose album's tracks were moved out first, so they never
+   followed the music into `audio/music/`. That last is a gap to fix.
 
    An idea for SMB, to be worked out: a small helper installed on the
    machine that serves the share pre-generates the library there, all of
