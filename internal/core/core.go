@@ -124,6 +124,7 @@ type Core struct {
 	movesAsked        []movePair
 	movesYes, movesNo map[string]bool
 	movesAnswered     bool              // answered during a job: sync again after it
+	approvedDuring    bool              // a pause approved during a job: sync again after it
 	approvedPause     string            // the pause (pauseKey) the user said yes to, for the next Sync
 	lastPlan          *lastSync         // the last Sync's Catalog and listings
 	settleAgain       bool              // a file waited to be Settled: sync again soon

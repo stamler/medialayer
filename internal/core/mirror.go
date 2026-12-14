@@ -382,19 +382,21 @@ func (c *Core) PendingChanges(id string) ([]PendingChange, int, error) {
 }
 
 // ApproveChanges lets a paused secondary go ahead with the removals and
-// replacements it paused for, and starts a sync.
+// replacements it paused for, and starts a sync. During a sync the yes
+// is kept for the next one, which starts when this one ends: the pause
+// it answers is the one the last sync showed, which the running sync
+// doesn't change until it ends.
 func (c *Core) ApproveChanges(id string) error {
 	c.mu.Lock()
 	m := c.mirrors[id]
 	switch {
-	case c.jobDone != nil:
-		c.mu.Unlock()
-		return errors.New("the library is syncing; wait for it to finish")
 	case m == nil || m.state != MirrorPaused:
 		c.mu.Unlock()
 		return errors.New("that folder isn't waiting for approval")
 	}
 	m.approved = m.pending
+	// The card goes: the yes is taken, and a sync goes ahead with it.
+	m.state, m.err, m.activity = MirrorSyncing, "", ""
 	// The yes is for what the pause showed, and only that: another pause
 	// behind it is shown next.
 	switch m.pauseKind {
@@ -421,8 +423,15 @@ func (c *Core) ApproveChanges(id string) error {
 			return err
 		}
 	}
-	c.mu.Unlock()
-	return c.StartSync()
+	defer c.mu.Unlock()
+	switch {
+	case c.jobDone != nil:
+		c.approvedDuring = true // the running job starts a sync when it ends
+		return nil
+	case c.closed:
+		return nil
+	}
+	return c.startJobLocked(c.sync)
 }
 
 func (c *Core) setMirror(id string, update func(m *mirrorState)) {
@@ -882,7 +891,14 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 			fail(t.s, inside)
 			continue
 		}
-		c.setMirror(t.s.ID, func(m *mirrorState) { m.state, m.err, m.activity = MirrorSyncing, "", "" })
+		c.setMirror(t.s.ID, func(m *mirrorState) {
+			if m.state == MirrorPaused {
+				// The pause the last sync showed stays until this one
+				// ends, and can be approved meanwhile (ApproveChanges).
+				return
+			}
+			m.state, m.err, m.activity = MirrorSyncing, "", ""
+		})
 		good = append(good, t)
 	}
 	return c.syncSources(ctx, f, repo, version, good)

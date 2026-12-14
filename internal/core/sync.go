@@ -216,6 +216,11 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 		c.phaseStart = time.Time{}
 		syncing := c.syncing // this job was a Sync: a failure is tried again
 		c.syncing = false
+		// A pause approved during this job: the yes is kept (ApproveChanges)
+		// for the next Sync, which starts below if nothing else starts one;
+		// a failed Sync takes it when it is tried again.
+		approved := c.approvedDuring
+		c.approvedDuring = false
 		var busy *leaseBusyError
 		switch {
 		case errors.As(err, &busy):
@@ -241,6 +246,12 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 			// one that failed before it imported anything too.
 			if syncing && c.syncFails < syncRetries && !c.closed {
 				c.syncFails++
+				if c.retry != nil {
+					c.retry.Stop()
+				}
+				c.retry = time.AfterFunc(syncRetryWait, func() { _ = c.StartSync() })
+			} else if approved && !c.closed {
+				// No retry: the sync the user said yes to runs anyway.
 				if c.retry != nil {
 					c.retry.Stop()
 				}
@@ -272,6 +283,11 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 				return
 			case c.movesAnswered && !c.closed:
 				c.movesAnswered = false
+				if err := c.startJobLocked(c.sync); err != nil {
+					c.job.Phase, c.job.Error = PhaseError, err.Error()
+				}
+				return
+			case approved && !c.closed:
 				if err := c.startJobLocked(c.sync); err != nil {
 					c.job.Phase, c.job.Error = PhaseError, err.Error()
 				}

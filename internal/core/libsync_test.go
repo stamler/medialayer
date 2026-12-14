@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -485,5 +486,50 @@ func TestTrashKeepsWhatWasRead(t *testing.T) {
 	}
 	if len(trashed) != 2 {
 		t.Errorf("trash facts in %d folders, want the primary's and the secondary's: %v", len(trashed), trashed)
+	}
+}
+
+// A yes given while a sync runs is kept, and the next sync, started when
+// that one ends, goes ahead with it.
+func TestApproveDuringASync(t *testing.T) {
+	ctx := context.Background()
+	c, lib, sec := newMirrorCore(t)
+	for i := range 8 {
+		write(t, filepath.Join(lib, "audio/music/Rip", string(rune('a'+i))+".flac"), encodedFLAC(t, "Old", int64(i), 4096))
+	}
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 5 { // past the limit of 4 for 72 files
+		write(t, filepath.Join(lib, "audio/music/Rip", string(rune('a'+i))+".flac"), encodedFLAC(t, "Old", int64(100+i), 4096))
+	}
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorPaused {
+		t.Fatalf("secondary = %+v, want paused", s)
+	}
+	// A job runs (a sync, say) until release is closed.
+	release := make(chan struct{})
+	c.mu.Lock()
+	err := c.startJobLocked(func(context.Context) error { <-release; return nil })
+	c.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ApproveChanges("sec1"); err != nil {
+		t.Fatalf("a yes during a sync: %v", err)
+	}
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSyncing {
+		t.Errorf("secondary = %+v after the yes, want syncing", s)
+	}
+	close(release)
+	waitJob(c)
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced {
+		t.Fatalf("after the job = %+v, want synced by the next sync", s)
+	}
+	got, _ := os.ReadFile(filepath.Join(sec, "audio/music/Rip/a.flac"))
+	if want, _ := os.ReadFile(filepath.Join(lib, "audio/music/Rip/a.flac")); !bytes.Equal(got, want) {
+		t.Error("the approved change wasn't copied")
 	}
 }
