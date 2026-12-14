@@ -123,7 +123,10 @@ and work on it continues after the AppKit table.
    folders without music, types the app doesn't import (m3u, lrc, nfo,
    APE...), 5 FLAC tracks that don't decode, and 53 covers, logs and cue
    sheets whose album's tracks were moved out first, so they never
-   followed the music into `audio/music/`. That last is a gap to fix.
+   followed the music into `audio/music/`. That last gap is fixed: covers,
+   logs, cue sheets, scans and booklets in an album's subfolders, PDFs and
+   `.lrc` lyrics now follow their album, including one imported in an
+   earlier batch or already in the Library.
 
    An idea for SMB, to be worked out: a small helper installed on the
    machine that serves the share pre-generates the library there, all of
@@ -268,6 +271,13 @@ and work on it continues after the AppKit table.
      library nested below the folder's top is covered.
    - How the user previews and approves the merge before anything is
      written, as tag editing does.
+   - Files a source keeps as "not imported" (playlists, `.nfo` files,
+     checksums, images in folders without music, audio that doesn't
+     decode or isn't a type MediaLayer reads). The spec gives the user
+     Import or Move to Trash for each one; the app only lists them (and
+     exports the list). Build both actions, with one choice for a whole
+     folder or for every file of a kind (all `.m3u` playlists, say), so
+     an old format folder such as `flac/` can be emptied after its import.
 
    Gate: to be decided.
 10. **Tempo, pitch and beat matching.** Three playback controls on the
