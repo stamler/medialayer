@@ -109,7 +109,7 @@ This spec uses each term below with this meaning only.
 | **File History** | All the File Hashes that one Library file had: the current File Hash and each older File Hash. |
 | **Duplicates** | Two or more Library files with the same Audio Hash. |
 | **Audio File** | A FLAC, ALAC, MP3 or AAC file that MediaLayer can read. MediaLayer must also be able to decode a FLAC file or an ALAC file. |
-| **Companion File** | An image file, a `.cue` file, a `.log` file or a `.txt` file in a folder that holds Audio Files. |
+| **Companion File** | An image file, a PDF, a `.cue` file, a `.log` file, a `.txt` file or an `.lrc` (lyrics) file in a folder that holds Audio Files, or, below a top folder that only sorts by format (such as `flac/`), in a folder with Audio Files somewhere inside it (an album's Artwork or Scans folder, a box set's folder above its discs, an artist's folder). Audio Files that MediaLayer imported from that folder before count. |
 | **Trash** | The folder `.medialayer/trash` in a Source. Each Source has its own Trash. |
 | **Trash view** | The view of a Writer that shows each deleted track that a Trash still holds (R24). |
 | **Restore from Trash** | The action "Restore" in the Trash view. "Restore from Trash" puts a deleted track back in the Library (Part 3). It is different from a restore by rules 9, 10 and 14. |
@@ -317,7 +317,9 @@ rules 7 to 12 to the Primary first. Then MediaLayer applies rules 13 to
     to each other Secondary. When a Library file has the same Audio Hash,
     the imported file and that Library file are Duplicates.
     MediaLayer does not import the file in these three cases:
-    - The file is not an Audio File or a Companion File.
+    - The file is not an Audio File or a Companion File, or it is a
+      Companion File of music that is now in more than one folder of
+      the Library, so that no folder is its own.
     - An entry in the Deletions Log has the Audio Hash of the file, and
       no Library file has that Audio Hash.
     - Imports are off for that Secondary (Part 8, question 1).

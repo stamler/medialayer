@@ -89,9 +89,10 @@ const (
 var audioExt = map[string]bool{".flac": true, ".oga": true, ".m4a": true, ".mp4": true, ".m4b": true,
 	".caf": true, ".mp3": true}
 
-// companionExt are the extensions of Companion Files.
+// companionExt are the extensions of Companion Files: images, booklets,
+// cue sheets, rip logs, notes and synced lyrics.
 var companionExt = map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".gif": true, ".webp": true,
-	".bmp": true, ".tif": true, ".tiff": true, ".cue": true, ".log": true, ".txt": true}
+	".bmp": true, ".tif": true, ".tiff": true, ".pdf": true, ".cue": true, ".log": true, ".txt": true, ".lrc": true}
 
 // AudioName reports whether p has the extension of an Audio File.
 func AudioName(p string) bool { return audioExt[strings.ToLower(path.Ext(p))] }

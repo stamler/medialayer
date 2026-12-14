@@ -983,7 +983,9 @@ type secPass struct {
 	copyOf     map[*File]*Track // copies that rule 15 trashes, and the Library file
 
 	byHash    map[string][]*Track // withHashes
-	audioDirs map[string]bool     // folderHoldsAudio
+	audioDirs map[string]bool     // companionHome
+	audioIn   map[string]bool     // companionHome
+	noHome    map[string]bool     // albums here (by key) of companions only, whose tracks are in several folders
 }
 
 type arrival struct {
@@ -1493,7 +1495,7 @@ func (sp *secPass) rule18(files []*File) {
 		if sp.handled[f] {
 			continue
 		}
-		if src, _, _, ok := ImportAlbum(f.Path); ok && sp.unreadWait[sp.s.Rules.Key(src)] {
+		if sp.albumWaits(f.Path) {
 			// Its album waits (importAlbums): its companions too, as where
 			// they go depends on the album's folder.
 			d := sp.unreadAt(albums, f)
@@ -1551,7 +1553,10 @@ func (sp *secPass) rule18(files []*File) {
 			case sp.delAudio[f.AudioHash] && !sp.libAudio[f.AudioHash]:
 				why = "a Writer deleted a file with this audio"
 			}
-		case CompanionName(f.Path) && sp.folderHoldsAudio(f.Path):
+		case CompanionName(f.Path) && sp.companionHome(f.Path):
+			if !sp.companionPlaced(albums, f) {
+				why = "a Companion File of music in more than one folder of the Library"
+			}
 		default:
 			why = "not an Audio File or a Companion File"
 		}
@@ -1598,12 +1603,42 @@ func (sp *secPass) rule18(files []*File) {
 	}
 }
 
+// albumWaits reports a file whose album waits for unread files on the
+// Primary (importAlbums): its own album folder, or for a companion one
+// that holds it.
+func (sp *secPass) albumWaits(p string) bool {
+	src, _, _, ok := ImportAlbum(p)
+	if !ok {
+		return false
+	}
+	if sp.unreadWait[sp.s.Rules.Key(src)] {
+		return true
+	}
+	if AudioName(p) {
+		return false
+	}
+	for _, a := range albumsAbove(p) {
+		if sp.unreadWait[sp.s.Rules.Key(a)] {
+			return true
+		}
+	}
+	return false
+}
+
 // unreadAt returns where on the Primary an unread file may be f already,
 // or "": f's album waits for one (importAlbums), or f would go where one
 // is.
 func (sp *secPass) unreadAt(albums map[string]string, f *File) string {
 	if src, rel, _, ok := ImportAlbum(f.Path); ok && sp.unreadWait[sp.s.Rules.Key(src)] {
 		return sp.p.in.MusicDir + "/" + rel
+	}
+	if !AudioName(f.Path) {
+		for _, a := range albumsAbove(f.Path) {
+			if sp.unreadWait[sp.s.Rules.Key(a)] {
+				_, rel := formatFolder(a)
+				return sp.p.in.MusicDir + "/" + rel
+			}
+		}
 	}
 	pr := sp.p.in.Primary.Rules
 	if to := pr.Sanitize(sp.importPath(albums, f)); sp.p.unread[pr.Key(to)] {
@@ -1619,7 +1654,7 @@ func (sp *secPass) unreadAt(albums map[string]string, f *File) string {
 func (sp *secPass) albumCompanion(f *File) bool {
 	in := sp.p.in
 	return in.MusicDir != "" && CompanionName(f.Path) && !inMediaRoot(f.Path, in.Primary.Rules.Key) &&
-		sp.folderHoldsAudio(f.Path)
+		sp.companionHome(f.Path)
 }
 
 // companionInPlace handles an albumCompanion f that is a version of the
@@ -1659,8 +1694,108 @@ func (sp *secPass) importPath(albums map[string]string, f *File) string {
 		if d, ok := albums[sp.s.Rules.Key(src)]; ok {
 			return d + f.Path[len(src):]
 		}
+		if !AudioName(f.Path) {
+			if d, ok := sp.companionFolder(albums, f.Path); ok && d != "" {
+				return d
+			}
+		}
 	}
 	return want
+}
+
+// albumsAbove are the folders above p's album folder (ImportAlbum) that
+// may be albums themselves, nearest first, up to the first folder under
+// the format folder.
+func albumsAbove(p string) []string {
+	src, _, _, ok := ImportAlbum(p)
+	if !ok {
+		return nil
+	}
+	var out []string
+	for a := path.Dir(src); strings.Contains(a, "/"); a = path.Dir(a) {
+		out = append(out, a)
+	}
+	return out
+}
+
+// companionPlaced reports whether rule 18 has a folder for a Companion
+// File f: not when its album's tracks went to several folders, when
+// the albums beside it did, or when they share their folder with
+// another format's edition (companionFolder).
+func (sp *secPass) companionPlaced(albums map[string]string, f *File) bool {
+	src, _, _, ok := ImportAlbum(f.Path)
+	if !ok {
+		return true
+	}
+	if sp.noHome[sp.s.Rules.Key(src)] {
+		return false
+	}
+	for _, a := range albumsAbove(f.Path) {
+		if sp.noHome[sp.s.Rules.Key(a)] {
+			return false
+		}
+	}
+	if _, own := albums[sp.s.Rules.Key(src)]; own {
+		return true
+	}
+	_, ok = sp.companionFolder(albums, f.Path)
+	return ok
+}
+
+// companionFolder places a Companion File whose own album folder
+// (ImportAlbum) holds no audio, by the albums around it: in a folder
+// inside an album ("flac/X/Scans", where flac/X is the album) it goes
+// into that album's folder; in a folder that holds albums ("flac/Box"
+// beside "flac/Box/CD1") it goes beside their folders. d is "" where
+// neither gives a folder (the plain path is right); ok is false where
+// the albums beside it went to different folders, so no path is right.
+func (sp *secPass) companionFolder(albums map[string]string, p string) (d string, ok bool) {
+	sk := sp.s.Rules.Key
+	for a := path.Dir(p); strings.Contains(a, "/"); a = path.Dir(a) {
+		if to, ok := albums[sk(a)]; ok {
+			return to + p[len(a):], true
+		}
+	}
+	dir := sk(path.Dir(p))
+	parent := ""
+	for k, to := range albums {
+		if path.Dir(k) != dir {
+			continue
+		}
+		if parent != "" && sp.p.in.Primary.Rules.Key(parent) != sp.p.in.Primary.Rules.Key(path.Dir(to)) {
+			return "", false
+		}
+		parent = path.Dir(to)
+	}
+	if parent == "" {
+		return "", true
+	}
+	// Disc folders of the same box in two format folders share that
+	// parent: its booklet is the one of the edition whose discs took the
+	// plain names (importAlbums: FLAC first, then by folder); another
+	// edition's isn't imported.
+	format, _ := formatFolder(dir)
+	first := func(a, b string) bool { // a's edition before b's
+		fa, _ := formatFolder(a)
+		fb, _ := formatFolder(b)
+		if x, y := strings.EqualFold(fa, "flac"), strings.EqualFold(fb, "flac"); x != y {
+			return x
+		}
+		return a < b
+	}
+	for k := range albums {
+		if path.Dir(k) != dir {
+			continue
+		}
+		_, rel := formatFolder(k)
+		for k2 := range albums {
+			f2, rel2 := formatFolder(k2)
+			if !strings.EqualFold(f2, format) && rel2 == rel && first(k2, k) {
+				return "", false
+			}
+		}
+	}
+	return parent + "/" + path.Base(p), true
 }
 
 // importAlbums picks the folder on the Primary for each album folder on
@@ -1679,6 +1814,7 @@ func (sp *secPass) importPath(albums map[string]string, f *File) string {
 //     plain name before the others.
 func (sp *secPass) importAlbums(files []*File) map[string]string {
 	p, in := sp.p, sp.p.in
+	sp.noHome = map[string]bool{}
 	if in.MusicDir == "" {
 		return nil
 	}
@@ -1694,22 +1830,47 @@ func (sp *secPass) importAlbums(files []*File) map[string]string {
 			}
 		}
 	}
+	// Albums whose audio was imported from here before, all of it in an
+	// earlier batch, are albums still for the companions left: they
+	// follow it to its folder (below).
+	before := map[string]bool{}
+	mine := sp.s.ID + ":"
+	for _, t := range p.cat.Tracks {
+		if from, ok := strings.CutPrefix(t.ImportedFrom, mine); ok && t.State != Missing && AudioName(from) {
+			if src, _, _, ok := ImportAlbum(from); ok {
+				before[sk(src)] = true
+			}
+		}
+	}
 	// A folder right in a format folder is an album only if no album
 	// is in it: flac/Artist/song.flac is a track loose in an artist's
 	// folder when flac/Artist/Album is beside it.
 	artists := map[string]bool{}
-	for k := range audio {
-		if i := strings.LastIndexByte(k, '/'); i > 0 {
-			artists[k[:i]] = true
+	for _, m := range []map[string]bool{boolKeys(audio), before} {
+		for k := range m {
+			if i := strings.LastIndexByte(k, '/'); i > 0 {
+				artists[k[:i]] = true
+			}
 		}
 	}
 	for _, f := range files {
 		if sp.handled[f] || inMediaRoot(f.Path, pk) {
 			continue
 		}
-		if src, rel, format, ok := ImportAlbum(f.Path); ok && audio[sk(src)] > 0 &&
+		if src, rel, format, ok := ImportAlbum(f.Path); ok && (audio[sk(src)] > 0 || before[sk(src)]) &&
 			(strings.Contains(rel, "/") || !artists[sk(src)]) {
 			albums[sk(src)] = album{src, rel, format}
+		} else if ok && !AudioName(f.Path) {
+			// A companion in a folder inside an album ("flac/X/Scans"
+			// of the album flac/X) makes that album one to place, even
+			// when nothing else of it is left here.
+			for _, a := range albumsAbove(f.Path) {
+				format, rel := formatFolder(a)
+				if (audio[sk(a)] > 0 || before[sk(a)]) && (strings.Contains(rel, "/") || !artists[sk(a)]) {
+					albums[sk(a)] = album{a, rel, format}
+					break
+				}
+			}
 		}
 	}
 	if len(albums) == 0 {
@@ -1784,7 +1945,6 @@ func (sp *secPass) importAlbums(files []*File) map[string]string {
 		}
 	}
 	// Its files imported before (a Sync that stopped part way through).
-	mine := sp.s.ID + ":"
 	for _, t := range p.cat.Tracks {
 		if from, ok := strings.CutPrefix(t.ImportedFrom, mine); ok && t.State != Missing {
 			addFollow(from, t)
@@ -1822,6 +1982,12 @@ func (sp *secPass) importAlbums(files []*File) map[string]string {
 	for k, a := range albums {
 		if d, ok := follow[k]; ok && !split[k] {
 			out[k] = d
+			continue
+		}
+		if audio[k] == 0 {
+			// Only companions left, and no one folder their album went
+			// to: they are not imported, as no folder is theirs.
+			sp.noHome[k] = true
 			continue
 		}
 		d := pk(san(in.MusicDir + "/" + a.rel))
@@ -1868,6 +2034,14 @@ func (sp *secPass) importAlbums(files []*File) map[string]string {
 		}
 		held[pk(d)] = true
 		out[k] = d
+	}
+	return out
+}
+
+func boolKeys(m map[string]int) map[string]bool {
+	out := make(map[string]bool, len(m))
+	for k := range m {
+		out[k] = true
 	}
 	return out
 }
@@ -1935,23 +2109,65 @@ func (sp *secPass) currentOf(f *File) *Track {
 	return nil
 }
 
-// folderHoldsAudio: a Companion File is one in a folder with Audio
-// Files, on this Secondary or in the Library.
-func (sp *secPass) folderHoldsAudio(p string) bool {
+// companionHome reports whether a file named as a Companion File at p
+// is one: it is in a folder with Audio Files, on this Secondary or in the
+// Library, or in a folder below a format folder (such as flac/) that has
+// Audio Files somewhere inside it, here or imported from here before
+// (Track.ImportedFrom). So an album's covers go with it when its audio
+// went in an earlier batch, and so do its Artwork or Scans folder, a box
+// set's booklet and artwork beside its disc folders, and an artist's
+// picture.
+func (sp *secPass) companionHome(p string) bool {
+	sk := sp.s.Rules.Key
 	if sp.audioDirs == nil {
-		sp.audioDirs = map[string]bool{}
+		sp.audioDirs, sp.audioIn = map[string]bool{}, map[string]bool{}
+		// in marks the folder of a, an audio file here, and every folder
+		// above it.
+		in := func(a string) {
+			for d := path.Dir(sk(a)); d != "." && d != "/" && !sp.audioIn[d]; d = path.Dir(d) {
+				sp.audioIn[d] = true
+			}
+		}
 		for i := range sp.s.Files {
 			if AudioName(sp.s.Files[i].Path) {
 				sp.audioDirs[path.Dir(sp.s.Files[i].Path)] = true
+				in(sp.s.Files[i].Path)
 			}
 		}
+		mine := sp.s.ID + ":"
 		for _, t := range sp.p.cat.Tracks {
 			if AudioName(t.Path) {
 				sp.audioDirs[path.Dir(t.Path)] = true
+				if from, ok := strings.CutPrefix(t.ImportedFrom, mine); ok && t.State != Missing {
+					sp.audioDirs[path.Dir(from)] = true
+					in(from)
+				}
 			}
 		}
 	}
-	return sp.audioDirs[path.Dir(p)]
+	if sp.audioDirs[path.Dir(p)] {
+		return true
+	}
+	if inMediaRoot(p, sp.p.in.Primary.Rules.Key) {
+		return false
+	}
+	if _, _, _, ok := ImportAlbum(p); !ok {
+		return false // right in a format folder, or at the top
+	}
+	format, rest := formatFolder(sk(p))
+	if format == "" {
+		return false // a folder of any kind: only beside its audio
+	}
+	top, _, _ := strings.Cut(rest, "/")
+	top = format + "/" + top
+	for d := path.Dir(sk(p)); ; d = path.Dir(d) {
+		if sp.audioIn[d] {
+			return true
+		}
+		if d == top || !strings.Contains(d, "/") {
+			return false
+		}
+	}
 }
 
 // withHashes are the tracks that may be the bytes h, in Catalog.Sorted

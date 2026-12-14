@@ -515,3 +515,182 @@ func TestRule18CutShortAlbumNamedWithParentheses(t *testing.T) {
 	pl = MakePlan(musicInput(catalog(), primaryOf(unread), secondaryOf("ssd", LocalRules, 1, file("alac/A/X/01.m4a", "a", "a"))))
 	expectActs(t, pl, []string{"18 import proton:audio/music/A/X/01.m4a<-ssd:alac/A/X/01.m4a"}, OpImport)
 }
+
+// An album whose audio went in one batch, its cover and rip log left for
+// the next: in the next Sync its folder here holds no audio, and they
+// still follow it.
+func TestRule18CompanionsFollowAnAlbumImportedInAnEarlierBatch(t *testing.T) {
+	ssd := secondaryOf("ssd", LocalRules, 1, file("flac/A/X/01.flac", "1", "1"), file("flac/A/X/02.flac", "2", "2"),
+		file("flac/A/X/cover.jpg", "cov", ""), file("flac/A/X/rip.log", "log", ""))
+	in := musicInput(catalog(), primaryOf(), ssd)
+	in.ImportBatch = 2
+	pl := MakePlan(in)
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/A/X/01.flac<-ssd:flac/A/X/01.flac",
+		"18 import proton:audio/music/A/X/02.flac<-ssd:flac/A/X/02.flac",
+	}, OpImport)
+	c := pl.Catalog
+	in = musicInput(c, primaryOf(filesOf(c)...), secondaryOf("ssd", LocalRules, 1,
+		file("audio/music/A/X/01.flac", "1", "1"), file("audio/music/A/X/02.flac", "2", "2"),
+		file("flac/A/X/cover.jpg", "cov", ""), file("flac/A/X/rip.log", "log", "")))
+	in.ImportBatch = 2
+	expectActs(t, MakePlan(in), []string{
+		"18 import proton:audio/music/A/X/cover.jpg<-ssd:flac/A/X/cover.jpg",
+		"18 import proton:audio/music/A/X/rip.log<-ssd:flac/A/X/rip.log",
+	}, OpImport)
+}
+
+// The same, for an album in a suffixed folder: the cover goes there, not
+// to the plain folder that is another album's.
+func TestRule18CompanionsFollowASuffixedAlbumImportedBefore(t *testing.T) {
+	x := track("X1", "audio/music/A/X/01.flac", "x1", "x1")
+	a := track("A1", "audio/music/A/X (ALAC)/01.m4a", "a1", "a1")
+	a.ImportedFrom = "ssd:alac/A/X/01.m4a"
+	c := catalog(x, a)
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), secondaryOf("ssd", LocalRules, 1,
+		file("audio/music/A/X/01.flac", "x1", "x1"), file("audio/music/A/X (ALAC)/01.m4a", "a1", "a1"),
+		file("alac/A/X/cover.jpg", "cov", ""))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/A/X (ALAC)/cover.jpg<-ssd:alac/A/X/cover.jpg",
+	}, OpImport)
+}
+
+// Artwork and scans in an album's subfolders, a box set's booklet beside
+// its disc folders, an artist's picture and synced lyrics go with the
+// music. Images in a folder with no audio anywhere in it, and files of
+// other kinds, don't.
+func TestRule18AlbumSubfoldersBookletsAndLyrics(t *testing.T) {
+	pl := MakePlan(musicInput(catalog(), primaryOf(), secondaryOf("ssd", LocalRules, 1,
+		file("flac/A/X/01.flac", "1", "1"), file("flac/A/X/01.lrc", "lrc", ""),
+		file("flac/A/X/Artwork/front.jpg", "front", ""), file("flac/A/X/Scans/booklet.PDF", "pdf", ""),
+		file("flac/A/X/info.nfo", "nfo", ""),
+		file("flac/Box/CD1/01.flac", "b1", "b1"), file("flac/Box/booklet.pdf", "bpdf", ""),
+		file("flac/Box/Artwork/cd1.png", "png", ""),
+		file("flac/A/artist.jpg", "artist", ""),
+		file("flac/Z/Y/Artwork/lonely.jpg", "lonely", ""), file("flac/lonely.jpg", "top", ""))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/A/X/01.flac<-ssd:flac/A/X/01.flac",
+		"18 import proton:audio/music/A/X/01.lrc<-ssd:flac/A/X/01.lrc",
+		"18 import proton:audio/music/A/X/Artwork/front.jpg<-ssd:flac/A/X/Artwork/front.jpg",
+		"18 import proton:audio/music/A/X/Scans/booklet.PDF<-ssd:flac/A/X/Scans/booklet.PDF",
+		"18 import proton:audio/music/Box/CD1/01.flac<-ssd:flac/Box/CD1/01.flac",
+		"18 import proton:audio/music/Box/booklet.pdf<-ssd:flac/Box/booklet.pdf",
+		"18 import proton:audio/music/Box/Artwork/cd1.png<-ssd:flac/Box/Artwork/cd1.png",
+		"18 import proton:audio/music/A/artist.jpg<-ssd:flac/A/artist.jpg",
+	}, OpImport)
+	for _, p := range []string{"flac/A/X/info.nfo", "flac/Z/Y/Artwork/lonely.jpg", "flac/lonely.jpg"} {
+		if !hasAct(pl, 18, OpNotImported, "ssd", p) {
+			t.Errorf("%s is not shown as not imported\n%s", p, dump(pl))
+		}
+	}
+}
+
+// Scans in a folder inside an album of one folder ("flac/X") go with
+// that album, into its suffixed folder when it has one.
+func TestRule18ScansFollowAOneFolderAlbum(t *testing.T) {
+	pl := MakePlan(musicInput(catalog(), primaryOf(), secondaryOf("ssd", LocalRules, 1,
+		file("flac/X/01.flac", "f", "f"), file("flac/X/Scans/b.jpg", "fb", ""),
+		file("alac/X/01.m4a", "a", "a"), file("alac/X/Scans/b.jpg", "ab", ""))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/X/01.flac<-ssd:flac/X/01.flac",
+		"18 import proton:audio/music/X/Scans/b.jpg<-ssd:flac/X/Scans/b.jpg",
+		"18 import proton:audio/music/X (ALAC)/01.m4a<-ssd:alac/X/01.m4a",
+		"18 import proton:audio/music/X (ALAC)/Scans/b.jpg<-ssd:alac/X/Scans/b.jpg",
+	}, OpImport)
+}
+
+// A cover left from an album whose tracks are now in two folders of the
+// Library has no folder of its own: it isn't imported into another
+// album's.
+func TestRule18CompanionOfASplitAlbumIsNotImported(t *testing.T) {
+	a1 := track("A1", "audio/music/A/X (ALAC)/01.m4a", "a1", "a1")
+	a1.ImportedFrom = "ssd:alac/A/X/01.m4a"
+	a2 := track("A2", "audio/music/A/Other/02.m4a", "a2", "a2")
+	a2.ImportedFrom = "ssd:alac/A/X/02.m4a"
+	c := catalog(track("X1", "audio/music/A/X/01.flac", "x1", "x1"), a1, a2)
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), secondaryOf("ssd", LocalRules, 1,
+		file("audio/music/A/X/01.flac", "x1", "x1"), file("audio/music/A/X (ALAC)/01.m4a", "a1", "a1"),
+		file("audio/music/A/Other/02.m4a", "a2", "a2"), file("alac/A/X/cover.jpg", "cov", ""))))
+	expectActs(t, pl, nil, OpImport)
+	if !hasAct(pl, 18, OpNotImported, "ssd", "alac/A/X/cover.jpg") {
+		t.Errorf("the cover is not shown as not imported\n%s", dump(pl))
+	}
+}
+
+// Outside a format folder, a document is a Companion File only beside
+// audio: a top folder of any kind isn't swept.
+func TestRule18NoFormatFolderOnlyBesideAudio(t *testing.T) {
+	pl := MakePlan(musicInput(catalog(), primaryOf(), secondaryOf("ssd", LocalRules, 1,
+		file("Music/A/X/01.flac", "1", "1"), file("Music/A/X/cover.jpg", "c", ""),
+		file("Music/Receipts/2024/r.pdf", "r", ""))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/Music/A/X/01.flac<-ssd:Music/A/X/01.flac",
+		"18 import proton:audio/music/Music/A/X/cover.jpg<-ssd:Music/A/X/cover.jpg",
+	}, OpImport)
+}
+
+// Scans left after the rest of their album went in earlier batches
+// follow it to its suffixed folder; those of an album now in two
+// folders are not imported.
+func TestRule18ScansLeftAfterTheirAlbum(t *testing.T) {
+	a := track("A1", "audio/music/X (ALAC)/01.m4a", "a1", "a1")
+	a.ImportedFrom = "ssd:alac/X/01.m4a"
+	c := catalog(track("X1", "audio/music/X/01.flac", "x1", "x1"), a)
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), secondaryOf("ssd", LocalRules, 1,
+		file("audio/music/X/01.flac", "x1", "x1"), file("audio/music/X (ALAC)/01.m4a", "a1", "a1"),
+		file("alac/X/Scans/b.jpg", "ab", ""))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/X (ALAC)/Scans/b.jpg<-ssd:alac/X/Scans/b.jpg",
+	}, OpImport)
+
+	a2 := track("A2", "audio/music/Other/02.m4a", "a2", "a2")
+	a2.ImportedFrom = "ssd:alac/X/02.m4a"
+	c = catalog(track("X1", "audio/music/X/01.flac", "x1", "x1"), a, a2)
+	pl = MakePlan(musicInput(c, primaryOf(filesOf(c)...), secondaryOf("ssd", LocalRules, 1,
+		file("audio/music/X/01.flac", "x1", "x1"), file("audio/music/X (ALAC)/01.m4a", "a1", "a1"),
+		file("audio/music/Other/02.m4a", "a2", "a2"), file("alac/X/cover.jpg", "cov", ""),
+		file("alac/X/Scans/b.jpg", "ab", ""))))
+	expectActs(t, pl, nil, OpImport)
+	for _, p := range []string{"alac/X/cover.jpg", "alac/X/Scans/b.jpg"} {
+		if !hasAct(pl, 18, OpNotImported, "ssd", p) {
+			t.Errorf("%s is not shown as not imported\n%s", p, dump(pl))
+		}
+	}
+}
+
+// A box of disc folders in flac/ and alac/: the discs get folders of
+// their own, and the booklet beside them is the FLAC edition's.
+func TestRule18BoxBookletInTwoFormats(t *testing.T) {
+	pl := MakePlan(musicInput(catalog(), primaryOf(), secondaryOf("ssd", LocalRules, 1,
+		file("flac/X/CD1/01.flac", "f", "f"), file("flac/X/booklet.pdf", "fb", ""),
+		file("alac/X/CD1/01.m4a", "a", "a"), file("alac/X/booklet.pdf", "ab", ""))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/X/CD1/01.flac<-ssd:flac/X/CD1/01.flac",
+		"18 import proton:audio/music/X/booklet.pdf<-ssd:flac/X/booklet.pdf",
+		"18 import proton:audio/music/X/CD1 (ALAC)/01.m4a<-ssd:alac/X/CD1/01.m4a",
+	}, OpImport)
+	if !hasAct(pl, 18, OpNotImported, "ssd", "alac/X/booklet.pdf") {
+		t.Errorf("the ALAC booklet is not shown as not imported\n%s", dump(pl))
+	}
+}
+
+// With no FLAC edition, the booklet is the edition's whose discs took
+// the plain names; an artist's picture isn't held back by another
+// format's other albums.
+func TestRule18BoxBookletWithoutFLACAndArtistPicture(t *testing.T) {
+	pl := MakePlan(musicInput(catalog(), primaryOf(), secondaryOf("ssd", LocalRules, 1,
+		file("alac/X/CD1/01.m4a", "a", "a"), file("alac/X/booklet.pdf", "ab", ""),
+		file("mp3/X/CD1/01.mp3", "m", "m"), file("mp3/X/booklet.pdf", "mb", ""),
+		file("flac/A/X/01.flac", "f", "f"), file("alac/A/Y/01.m4a", "y", "y"), file("alac/A/artist.jpg", "art", ""))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/X/CD1/01.m4a<-ssd:alac/X/CD1/01.m4a",
+		"18 import proton:audio/music/X/booklet.pdf<-ssd:alac/X/booklet.pdf",
+		"18 import proton:audio/music/X/CD1 (MP3)/01.mp3<-ssd:mp3/X/CD1/01.mp3",
+		"18 import proton:audio/music/A/X/01.flac<-ssd:flac/A/X/01.flac",
+		"18 import proton:audio/music/A/Y/01.m4a<-ssd:alac/A/Y/01.m4a",
+		"18 import proton:audio/music/A/artist.jpg<-ssd:alac/A/artist.jpg",
+	}, OpImport)
+	if !hasAct(pl, 18, OpNotImported, "ssd", "mp3/X/booklet.pdf") {
+		t.Errorf("the MP3 booklet is not shown as not imported\n%s", dump(pl))
+	}
+}
