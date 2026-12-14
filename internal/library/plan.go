@@ -985,6 +985,10 @@ type secPass struct {
 	byHash    map[string][]*Track // withHashes
 	audioDirs map[string]bool     // companionHome
 	audioIn   map[string]bool     // companionHome
+	libIn     map[string]bool     // companionHome: folders with Library audio inside, by the Primary's key
+	libDirs   map[string]bool     // companionHome: folders with Library audio right in them, by the Primary's key
+	libNested map[string]bool     // companionHome: folders with Library audio in a folder below them, by the Primary's key
+	libSuffix map[string]bool     // companionHome: album folders (by key) the Library has also with a suffix, "X (ALAC)"
 	noHome    map[string]bool     // albums here (by key) of companions only, whose tracks are in several folders
 }
 
@@ -2109,14 +2113,39 @@ func (sp *secPass) currentOf(f *File) *Track {
 	return nil
 }
 
+// libraryHas reports whether the Library has audio at the folder that
+// d, a folder here at, inside or above the album folder src (rel under
+// music), is imported to: an album the Library had before, its audio
+// here moved into place (rule 15) rather than imported. Inside the album
+// any audio below counts; at or above it, as for "Album/Artwork" in a
+// one-folder album, only a folder with audio right in it and none in
+// folders below, so an artist's folder doesn't. Not where the Library has the album twice, "X" and
+// "X (ALAC)": which edition is which isn't known.
+func (sp *secPass) libraryHas(d, src, rel string) bool {
+	pr := sp.p.in.Primary.Rules
+	at := func(q string) string {
+		_, r := formatFolder(q)
+		return pr.Key(pr.Sanitize(sp.p.in.MusicDir + "/" + r))
+	}
+	k := at(d)
+	if sp.libSuffix[k] || sp.libSuffix[at(src)] {
+		return false
+	}
+	if len(d) > len(src) || (len(d) == len(src) && strings.Contains(rel, "/")) {
+		return sp.libIn[k]
+	}
+	return sp.libDirs[k] && !sp.libNested[k] // an album's folder, not an artist's
+}
+
 // companionHome reports whether a file named as a Companion File at p
 // is one: it is in a folder with Audio Files, on this Secondary or in the
 // Library, or in a folder below a format folder (such as flac/) that has
 // Audio Files somewhere inside it, here or imported from here before
-// (Track.ImportedFrom). So an album's covers go with it when its audio
-// went in an earlier batch, and so do its Artwork or Scans folder, a box
-// set's booklet and artwork beside its disc folders, and an artist's
-// picture.
+// (Track.ImportedFrom), or in the Library at the folder it is imported
+// to. So an album's covers go with it when its audio went in an earlier
+// batch or was in the Library already, and so do its Artwork or Scans
+// folder, a box set's booklet and artwork beside its disc folders, and
+// an artist's picture.
 func (sp *secPass) companionHome(p string) bool {
 	sk := sp.s.Rules.Key
 	if sp.audioDirs == nil {
@@ -2134,14 +2163,30 @@ func (sp *secPass) companionHome(p string) bool {
 				in(sp.s.Files[i].Path)
 			}
 		}
+		sp.libIn, sp.libDirs, sp.libNested, sp.libSuffix = map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+		pk := sp.p.in.Primary.Rules.Key
 		mine := sp.s.ID + ":"
 		for _, t := range sp.p.cat.Tracks {
 			if AudioName(t.Path) {
 				sp.audioDirs[path.Dir(t.Path)] = true
+				if t.State != Missing {
+					sp.libDirs[path.Dir(pk(t.Path))] = true
+					for d := path.Dir(path.Dir(pk(t.Path))); d != "." && d != "/" && !sp.libNested[d]; d = path.Dir(d) {
+						sp.libNested[d] = true
+					}
+					for d := path.Dir(pk(t.Path)); d != "." && d != "/" && !sp.libIn[d]; d = path.Dir(d) {
+						sp.libIn[d] = true
+					}
+				}
 				if from, ok := strings.CutPrefix(t.ImportedFrom, mine); ok && t.State != Missing {
 					sp.audioDirs[path.Dir(from)] = true
 					in(from)
 				}
+			}
+		}
+		for d := range sp.libIn {
+			if i := strings.LastIndex(d, " ("); i > 0 && albumFolder(d[:i], d) {
+				sp.libSuffix[d[:i]] = true
 			}
 		}
 	}
@@ -2151,20 +2196,28 @@ func (sp *secPass) companionHome(p string) bool {
 	if inMediaRoot(p, sp.p.in.Primary.Rules.Key) {
 		return false
 	}
-	if _, _, _, ok := ImportAlbum(p); !ok {
+	src, rel, _, ok := ImportAlbum(p)
+	if !ok {
 		return false // right in a format folder, or at the top
 	}
-	format, rest := formatFolder(sk(p))
+	format, rest := formatFolder(p)
 	if format == "" {
 		return false // a folder of any kind: only beside its audio
 	}
 	top, _, _ := strings.Cut(rest, "/")
-	top = format + "/" + top
-	for d := path.Dir(sk(p)); ; d = path.Dir(d) {
-		if sp.audioIn[d] {
+	top = sk(format + "/" + top)
+	in := sp.p.in
+	for d := path.Dir(p); ; d = path.Dir(d) {
+		if sp.audioIn[sk(d)] {
 			return true
 		}
-		if d == top || !strings.Contains(d, "/") {
+		// Its album, or a folder inside it, has audio in the Library at
+		// the path it is imported to: an album that was there before,
+		// its files here moved into place (rule 15) rather than imported.
+		if in.MusicDir != "" && sp.libraryHas(d, src, rel) {
+			return true
+		}
+		if sk(d) == top || !strings.Contains(d, "/") {
 			return false
 		}
 	}

@@ -694,3 +694,45 @@ func TestRule18BoxBookletWithoutFLACAndArtistPicture(t *testing.T) {
 		t.Errorf("the MP3 booklet is not shown as not imported\n%s", dump(pl))
 	}
 }
+
+// An album the Library had already, its audio here moved into place
+// rather than imported: its lyrics and artwork left here go to its
+// folder by name. Artwork of an album the Library hasn't stays.
+func TestRule18CompanionsOfAnAlbumTheLibraryHad(t *testing.T) {
+	c := catalog(track("X1", "audio/music/A/X/01.flac", "x1", "x1"))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), secondaryOf("ssd", LocalRules, 1,
+		file("audio/music/A/X/01.flac", "x1", "x1"),
+		file("flac/A/X/01.lrc", "lrc", ""), file("flac/A/X/Artwork/front.jpg", "front", ""),
+		file("flac/A/Z/Artwork/z.jpg", "z", ""))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/A/X/01.lrc<-ssd:flac/A/X/01.lrc",
+		"18 import proton:audio/music/A/X/Artwork/front.jpg<-ssd:flac/A/X/Artwork/front.jpg",
+	}, OpImport)
+	if !hasAct(pl, 18, OpNotImported, "ssd", "flac/A/Z/Artwork/z.jpg") {
+		t.Errorf("z.jpg is not shown as not imported\n%s", dump(pl))
+	}
+}
+
+// The name match leaves alone an album the Library has in two editions
+// ("X" and "X (ALAC)"), and an artist's folder with no audio here, even
+// one with a loose track in it.
+func TestRule18NameMatchSkipsTwoEditionsAndArtists(t *testing.T) {
+	c := catalog(track("X1", "audio/music/A/X/01.flac", "x1", "x1"), track("A1", "audio/music/A/X (ALAC)/01.m4a", "a1", "a1"),
+		track("L1", "audio/music/A/loose.flac", "l1", "l1"), track("B1", "audio/music/B Best Of/01.flac", "b1", "b1"))
+	pl := MakePlan(musicInput(c, primaryOf(filesOf(c)...), secondaryOf("ssd", LocalRules, 1,
+		file("audio/music/A/X/01.flac", "x1", "x1"), file("audio/music/A/X (ALAC)/01.m4a", "a1", "a1"),
+		file("audio/music/B Best Of/01.flac", "b1", "b1"), file("audio/music/A/loose.flac", "l1", "l1"),
+		file("flac/A/Z/Artwork/z.jpg", "z", ""),
+		file("alac/A/X/01.lrc", "lrc", ""), file("alac/A/X/Artwork/front.jpg", "front", ""),
+		file("flac/A/artist.jpg", "art", ""),
+		file("flac/B Best Of/Artwork/b.jpg", "bart", ""), file("flac/B Best Of/folder.jpg", "bf", ""))))
+	expectActs(t, pl, []string{
+		"18 import proton:audio/music/B Best Of/Artwork/b.jpg<-ssd:flac/B Best Of/Artwork/b.jpg",
+		"18 import proton:audio/music/B Best Of/folder.jpg<-ssd:flac/B Best Of/folder.jpg",
+	}, OpImport)
+	for _, p := range []string{"alac/A/X/01.lrc", "alac/A/X/Artwork/front.jpg", "flac/A/artist.jpg", "flac/A/Z/Artwork/z.jpg"} {
+		if !hasAct(pl, 18, OpNotImported, "ssd", p) {
+			t.Errorf("%s is not shown as not imported\n%s", p, dump(pl))
+		}
+	}
+}
