@@ -182,7 +182,73 @@ func Open(path string) (*DB, error) {
 			return nil, fmt.Errorf("reset audio hashes: %w", err)
 		}
 	}
+	if err := d.repairText(); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("repair tag text: %w", err)
+	}
 	return d, nil
+}
+
+// repairText applies media.RepairText to the tag values the index holds,
+// once for each media.TextRepairVersion, so text read before a repair
+// existed is shown repaired without reading the files again.
+func (d *DB) repairText() error {
+	if v, err := d.Meta("text_repair_version"); err != nil || v == media.TextRepairVersion {
+		return err
+	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Write first, so the transaction holds the write lock before it
+	// reads: a write after a read can fail with SQLITE_BUSY_SNAPSHOT if
+	// another connection committed in between.
+	if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES ('text_repair_version', ?)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, media.TextRepairVersion); err != nil {
+		return err
+	}
+	changed := false
+	for _, table := range []string{"tag", "part_tag"} {
+		rows, err := tx.Query(`SELECT rowid, value FROM ` + table)
+		if err != nil {
+			return err
+		}
+		type fix struct {
+			id    int64
+			value string
+		}
+		var fixes []fix
+		for rows.Next() {
+			var f fix
+			if err := rows.Scan(&f.id, &f.value); err != nil {
+				_ = rows.Close()
+				return err
+			}
+			if v := media.RepairText(f.value); v != f.value {
+				fixes = append(fixes, fix{f.id, v})
+			}
+		}
+		if err := rows.Close(); err != nil {
+			return err
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, f := range fixes {
+			if _, err := tx.Exec(`UPDATE `+table+` SET value = ? WHERE rowid = ?`, f.value, f.id); err != nil {
+				return err
+			}
+		}
+		changed = changed || len(fixes) > 0
+	}
+	if changed { // as MarkFilesChanged: a new version is due
+		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES ('dirty', '1'), ('files_dirty', '1')
+			ON CONFLICT (key) DO UPDATE SET value = excluded.value`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // addedColumns are the file table's columns added since schema version

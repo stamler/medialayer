@@ -113,3 +113,43 @@ func TestAddedAtBackfill(t *testing.T) {
 		t.Fatalf("new file added_at %v, want after %v", got, stamp)
 	}
 }
+
+// Tag values read before RepairText existed are repaired once, on open.
+func TestOpenRepairsStoredTagText(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "index.db")
+	d, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := d.PutFile(File{Path: "a.mp3", Size: 1, MTime: 1, Info: &media.Info{Format: "mp3",
+		Tags: []media.Tag{{Key: "TITLE", Value: "x"}, {Key: "ARTIST", Value: "Gérard"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As an older release stored it, before any repair.
+	if _, err := d.db.Exec(`UPDATE tag SET value = 'Íàñ íå äîãîíÿò' WHERE key = 'TITLE'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.db.Exec(`DELETE FROM meta WHERE key IN ('text_repair_version', 'dirty', 'files_dirty')`); err != nil {
+		t.Fatal(err)
+	}
+	_ = d.Close()
+	if d, err = Open(p); err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	tags, err := d.FileTags(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []media.Tag{{Key: "TITLE", Value: "Нас не догонят"}, {Key: "ARTIST", Value: "Gérard"}}
+	if len(tags) != 2 || tags[0] != want[0] || tags[1] != want[1] {
+		t.Errorf("tags = %v, want %v", tags, want)
+	}
+	if v, _ := d.Meta("files_dirty"); v != "1" {
+		t.Errorf("files_dirty = %q, want 1", v)
+	}
+	if v, _ := d.Meta("text_repair_version"); v != media.TextRepairVersion {
+		t.Errorf("text_repair_version = %q", v)
+	}
+}
