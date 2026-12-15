@@ -121,7 +121,7 @@ func (s *CueSheet) tags(t CueTrack) []Tag {
 	add := func(key string, values ...string) {
 		for _, v := range values {
 			if v = strings.TrimSpace(v); v != "" {
-				out = append(out, Tag{Key: key, Value: v})
+				out = append(out, Tag{Key: key, Value: RepairText(v)})
 				return
 			}
 		}
@@ -141,6 +141,7 @@ func (s *CueSheet) tags(t CueTrack) []Tag {
 
 // ParseCue reads a cue sheet. Its text may be UTF-8 (with or without a
 // byte order mark), UTF-16 with a byte order mark, or, failing those,
+// Windows-1251 where it reads as Cyrillic (see cyrillicWords), or else
 // Windows-1252, which is what most older rippers wrote. Commands it
 // doesn't know are skipped.
 func ParseCue(data []byte) (*CueSheet, error) {
@@ -299,6 +300,9 @@ func cueText(b []byte) (string, error) {
 	}
 	if utf8.Valid(b) {
 		return string(b), nil
+	}
+	if s, ok := cyrillicWords(b); ok {
+		return s, nil
 	}
 	s, err := charmap.Windows1252.NewDecoder().Bytes(b)
 	if err != nil {

@@ -214,6 +214,7 @@ func ParseCAF(fetch FetchFunc, size int64) (*Info, error) {
 	info := &Info{Format: "caf", SampleRate: int(c.SampleRate), Channels: int(c.Channels), BitDepth: int(c.BitDepth)}
 	info.DurationMS = f.duration(fetch) * 1000 / int64(c.SampleRate)
 	parseCAFInfo(f.info, info)
+	repairTags(info.Tags)
 	return info, nil
 }
 

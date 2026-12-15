@@ -6,7 +6,7 @@ import "errors"
 // helper's rows (core's host.go) are used by a device only when its
 // parser version is the device's, so any change to the tags, the
 // audio properties or the pictures a file gives bumps it.
-const ParserVersion = "1"
+const ParserVersion = "2"
 
 // Info is what MediaLayer indexes about one audio file.
 type Info struct {

@@ -402,6 +402,7 @@ func ParseMP4(fetch FetchFunc, size int64) (*Info, error) {
 	} else if ilst := child(meta, "ilst"); ilst != nil { // QuickTime: meta isn't a full box
 		parseILST(ilst, info)
 	}
+	repairTags(info.Tags)
 	return info, nil
 }
 

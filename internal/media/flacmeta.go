@@ -73,6 +73,7 @@ func ParseFLAC(header []byte) (*Info, error) {
 	if !seenStreamInfo {
 		return nil, fmt.Errorf("no STREAMINFO block: %w", ErrNotFLAC)
 	}
+	repairTags(info.Tags)
 	return info, nil
 }
 

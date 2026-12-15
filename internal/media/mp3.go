@@ -58,6 +58,7 @@ func ParseMP3(fetch FetchFunc, size int64) (*Info, error) {
 	if len(info.Tags) == 0 && info.SampleRate == 0 {
 		return nil, ErrNotMP3
 	}
+	repairTags(info.Tags)
 	return info, nil
 }
 
