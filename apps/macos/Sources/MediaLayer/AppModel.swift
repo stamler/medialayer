@@ -449,8 +449,8 @@ final class AppModel: ObservableObject {
         refresh()
     }
 
-    func approveChanges(_ id: String) throws {
-        try Core.approveChanges(id)
+    func approveChanges(_ id: String, except: [String] = []) throws {
+        try Core.approveChanges(id, except: except)
         refresh()
     }
 

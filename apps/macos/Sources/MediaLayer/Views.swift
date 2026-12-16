@@ -1013,6 +1013,7 @@ struct SourcesList: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var core: StatusModel
     @State private var approving: CoreStatus.Source?
+    @State private var choosing: CoreStatus.Source? // an added folder's card, applied by kind
     @State private var promoting: CoreStatus.Source?
     @State private var moving: CoreStatus.Source?
     @State private var moveName = ""
@@ -1062,6 +1063,14 @@ struct SourcesList: View {
         } message: { source in
             Text("“\(source.name)” becomes the library's source of truth, and the current primary becomes a copy that follows it. Nothing is moved: the copy already holds every file. You can switch back the same way once the old primary shows as synced.")
         }
+        .sheet(item: $choosing) { source in
+            ApplyInPartSheet(source: source, why: source.error ?? "",
+                             onSave: { saveLists(source) },
+                             onCancel: { choosing = nil }) { except in
+                choosing = nil
+                do { try model.approveChanges(source.id, except: except) } catch { self.error = error.localizedDescription }
+            }
+        }
         .sheet(item: $moving) { source in
             DriveFolderPicker(
                 remote: source.remote,
@@ -1099,7 +1108,7 @@ struct SourcesList: View {
         .help(help(source))
         .contextMenu {
             if source.state == "paused" {
-                Button("Review Changes…") { approving = source }
+                Button("Review Changes…") { review(source) }
             }
             if ["drive", "protondrive", "smb", "local"].contains(source.type) {
                 Button("Move To…") { move(source) }
@@ -1114,7 +1123,13 @@ struct SourcesList: View {
                 .disabled(core.status.isBusy)
             }
         }
-        .onTapGesture { if source.state == "paused" { approving = source } }
+        .onTapGesture { if source.state == "paused" { review(source) } }
+    }
+
+    /// Opens a paused source's card: an added folder's lets the user
+    /// pick the kinds of change to apply.
+    private func review(_ source: CoreStatus.Source) {
+        if source.choose == true { choosing = source } else { approving = source }
     }
 
     /// Move To…: where on the source's own account, and the name.
@@ -1256,6 +1271,74 @@ struct SourcesList: View {
                 try csv.write(to: url, atomically: true, encoding: .utf8)
             }
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// An added folder's card: what applying its changes would do, a
+/// checkbox for each kind of change, all ticked at first. The kinds left
+/// unticked wait, and the card shows them again after the sync.
+struct ApplyInPartSheet: View {
+    let source: CoreStatus.Source
+    let why: String
+    let onSave: () -> Void
+    let onCancel: () -> Void
+    let onApply: ([String]) -> Void
+    @State private var off: Set<String> = []
+
+    init(source: CoreStatus.Source, why: String, onSave: @escaping () -> Void,
+         onCancel: @escaping () -> Void, onApply: @escaping ([String]) -> Void) {
+        self.source = source
+        self.why = why
+        self.onSave = onSave
+        self.onCancel = onCancel
+        self.onApply = onApply
+    }
+
+    /// The kinds of change on the card, with their counts.
+    private var kinds: [(key: String, label: String)] {
+        var out: [(String, String)] = []
+        if let n = source.moves, n > 0 { out.append(("rename", "Rename \(n) files into place on the folder's own storage, uploading nothing")) }
+        if let n = source.imports, n > 0 { out.append(("import", "Import \(n) files the library lacks")) }
+        if source.copies > 0 { out.append(("copy", "Copy \(source.copies) library files the folder lacks")) }
+        if source.replaces > 0 { out.append(("replace", "Replace \(source.replaces) files that differ, keeping the old ones in its trash")) }
+        if source.deletes > 0 { out.append(("trash", "Move \(source.deletes) files to its trash")) }
+        return out
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Apply changes to “\(source.name)”?").font(.headline)
+            if !why.isEmpty {
+                Text(why.prefix(1).uppercased() + why.dropFirst() + ".")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(kinds, id: \.key) { kind in
+                    Toggle(kind.label, isOn: Binding(get: { !off.contains(kind.key) },
+                                                     set: { if $0 { off.remove(kind.key) } else { off.insert(kind.key) } }))
+                }
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                if let n = source.restores, n > 0 {
+                    Text("\(n) library files missing from the primary are copied back to it.")
+                }
+                if let n = source.notImported, n > 0 {
+                    Text("\(n) files stay where they are and aren't imported; the not-imported list says why for each.")
+                }
+                Text("What you leave unticked waits: the card shows it again after the sync. The trash keeps files for 30 days.")
+            }
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Save Lists as CSV…", action: onSave)
+                Spacer()
+                Button("Cancel", role: .cancel, action: onCancel).keyboardShortcut(.cancelAction)
+                Button("Apply") { onApply(kinds.map(\.key).filter { off.contains($0) }) }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!kinds.isEmpty && kinds.allSatisfy { off.contains($0.key) })
+            }
+        }
+        .padding(20)
+        .frame(width: 520)
     }
 }
 

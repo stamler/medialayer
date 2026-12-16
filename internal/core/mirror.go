@@ -71,6 +71,10 @@ type source struct {
 	// user has seen what it would do and said yes (adoptReview, then
 	// adoptApproved).
 	Adopt string `json:"adopt,omitempty"`
+	// AdoptSkip are the kinds of change (ListRename, ...) the user left
+	// out when applying an added folder's changes (ApproveChangesExcept):
+	// the next sync does the rest, then the folder is reviewed again.
+	AdoptSkip []string `json:"adopt_skip,omitempty"`
 }
 
 // States of a source's Adopt.
@@ -195,6 +199,9 @@ type SourceStatus struct {
 	// CaseBlind is set for a secondary whose paths sync matches ignoring
 	// case, so paths that differ only by case are not kept there.
 	CaseBlind bool `json:"case_blind,omitempty"`
+	// Choose is set while the card is an added folder's review: its
+	// changes can be applied in part, by kind (ApproveChangesExcept).
+	Choose bool `json:"choose,omitempty"`
 }
 
 // sourcesLocked lists the primary and the secondaries. The caller holds
@@ -227,6 +234,7 @@ func (c *Core) sourcesLocked() []SourceStatus {
 			}
 			st.Copies, st.Replaces, st.Deletes, st.TagOnly = m.copies, m.replaces, m.deletes, m.tagOnly
 			st.Moves, st.Imports, st.NotImported, st.Restores, st.Plan = m.moves, m.imports, m.notImported, m.restores, m.plan
+			st.Choose = m.state == MirrorPaused && m.pauseKind == pauseReview && s.Adopt == adoptReview
 			if m.state == MirrorPaused && m.limit >= 0 {
 				limit := m.limit
 				st.Recent, st.Limit = m.recent, &limit
@@ -386,13 +394,35 @@ func (c *Core) PendingChanges(id string) ([]PendingChange, int, error) {
 // is kept for the next one, which starts when this one ends: the pause
 // it answers is the one the last sync showed, which the running sync
 // doesn't change until it ends.
-func (c *Core) ApproveChanges(id string) error {
+func (c *Core) ApproveChanges(id string) error { return c.ApproveChangesExcept(id, nil) }
+
+// ApproveChangesExcept is ApproveChanges for an added folder's review
+// that leaves out the kinds of change in skip (ListRename, ListCopy,
+// ListReplace, ListTrash, ListImport): the sync does the rest, and the
+// card then shows what was left out.
+func (c *Core) ApproveChangesExcept(id string, skip []string) error {
+	skip, err := checkAdoptSkip(skip)
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	m := c.mirrors[id]
+	var adopt *source
+	for i := range c.settings.Secondaries {
+		if s := &c.settings.Secondaries[i]; s.ID == id && s.Adopt == adoptReview {
+			adopt = s
+		}
+	}
 	switch {
 	case m == nil || m.state != MirrorPaused:
 		c.mu.Unlock()
 		return errors.New("that folder isn't waiting for approval")
+	case len(skip) > 0 && (m.pauseKind != pauseReview || adopt == nil):
+		c.mu.Unlock()
+		return errors.New("only an added folder's changes can be applied in part")
+	case len(skip) == len(adoptKinds):
+		c.mu.Unlock()
+		return errors.New("pick at least one kind of change to apply")
 	}
 	m.approved = m.pending
 	// The card goes: the yes is taken, and a sync goes ahead with it.
@@ -413,7 +443,7 @@ func (c *Core) ApproveChanges(id string) error {
 		}
 		for i := range c.settings.Secondaries {
 			if s := &c.settings.Secondaries[i]; s.ID == id && s.Adopt == adoptReview {
-				s.Adopt = adoptApproved
+				s.Adopt, s.AdoptSkip = adoptApproved, skip
 			}
 		}
 	}

@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -725,6 +726,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		MusicDir: library.MusicDir, ImportBatch: batch}
 	syncer.Primary.Rank = 100 // copies come from a Secondary when one has the file
 	folders := map[string]string{primary.ID: fsKey(primary)}
+	skip := map[string][]string{} // kinds an added folder leaves out (adoptpart.go)
 	for _, t := range targets {
 		sc := cfg(t.s, t.dst)
 		// The first Sync of a Secondary has no import limit; after it,
@@ -737,6 +739,12 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		}
 		sc.ImportsApproved = time.Since(c.settings.ImportsYes[t.s.ID]) < massWindow
 		c.mu.Unlock()
+		if t.s.Adopt == adoptApproved && len(t.s.AdoptSkip) > 0 {
+			// Applied in part (adoptpart.go): as the settings were when
+			// this Sync began, as a yes during it is for the next one.
+			skip[t.s.ID] = slices.Clone(t.s.AdoptSkip)
+			sc.ImportsOff = slices.Contains(t.s.AdoptSkip, ListImport)
+		}
 		syncer.Secondaries = append(syncer.Secondaries, sc)
 		folders[t.s.ID] = fsKey(t.s)
 	}
@@ -1055,6 +1063,17 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			}
 		}
 	}
+	// An added folder applied in part: the kinds the user left out wait
+	// for the card again (adoptpart.go).
+	leftOut := leaveOut(pl, &report, in, skip)
+	for _, s := range in.Secondaries {
+		if skip[s.ID] != nil && s.Online && s.ListErr == nil {
+			// Imports left out show only as not imported: whatever is
+			// left, a folder this Sync reached is reviewed again, and with
+			// nothing left it syncs on as any other.
+			leftOut[s.ID] = true
+		}
+	}
 	// A demoted primary (ReviewFirst): anything the Sync would remove or
 	// replace there was changed on it since the last check, so its
 	// actions wait for the user's yes (Approve).
@@ -1151,9 +1170,15 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	for i := range c.settings.Secondaries {
 		// An added folder that is a synced copy now syncs as any other.
 		s := &c.settings.Secondaries[i]
+		if leftOut[s.ID] && res.Failed[s.ID] == nil {
+			// The rest was applied: what was left out is reviewed again.
+			s.Adopt, s.AdoptSkip = adoptReview, nil
+			_ = c.saveSettings()
+			continue
+		}
 		if s.Adopt != "" && (empty[s.ID] || !adoptHeld[s.ID] && !adoptWaits[s.ID] && res.Failed[s.ID] == nil &&
 			pl.States[s.ID] == library.StateSynced) {
-			s.Adopt = ""
+			s.Adopt, s.AdoptSkip = "", nil
 			_ = c.saveSettings()
 		}
 	}

@@ -282,6 +282,22 @@ func MLApproveChanges(id *C.char) *C.char {
 	return errStr(c.ApproveChanges(C.GoString(id)))
 }
 
+// MLApproveChangesExcept applies an added folder's changes without the
+// kinds in skipJSON, a JSON array such as ["trash","import"].
+//
+//export MLApproveChangesExcept
+func MLApproveChangesExcept(id, skipJSON *C.char) *C.char {
+	c, err := get()
+	if err != nil {
+		return errStr(err)
+	}
+	var skip []string
+	if err := json.Unmarshal([]byte(C.GoString(skipJSON)), &skip); err != nil {
+		return errStr(err)
+	}
+	return errStr(c.ApproveChangesExcept(C.GoString(id), skip))
+}
+
 // MLPendingChanges is the last sync's plan for a source, file by file:
 // {"changes": [{"list", "path", "to", "reason"}], "plan"}, or {"error"}.
 //

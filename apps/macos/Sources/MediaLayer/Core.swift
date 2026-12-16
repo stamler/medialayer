@@ -39,6 +39,7 @@ struct CoreStatus: Decodable, Equatable {
         var notImported: Int? // files kept on it and not imported; the list says why
         var restores: Int? // library files missing from the primary, copied back from it
         var plan: Int? // names the sync's plan that pendingChanges lists
+        var choose: Bool? // an added folder's card: its changes can be applied in part, by kind
         var recent: Int? // when paused: files removed or replaced in the last day
         var limit: Int? // when paused: how many a day allows without asking
         var error: String?
@@ -336,8 +337,20 @@ enum Core {
         return (reply.changes ?? [], reply.plan ?? 0)
     }
 
-    static func approveChanges(_ id: String) throws {
-        try check(id.withCString { MLApproveChanges(UnsafeMutablePointer(mutating: $0)) })
+    /// Applies a paused source's changes; except lists the kinds an
+    /// added folder's card leaves out ("rename", "copy", "replace",
+    /// "trash", "import"), which its card then shows again.
+    static func approveChanges(_ id: String, except: [String] = []) throws {
+        if except.isEmpty {
+            try check(id.withCString { MLApproveChanges(UnsafeMutablePointer(mutating: $0)) })
+            return
+        }
+        let json = String(decoding: try JSONEncoder().encode(except), as: UTF8.self)
+        try check(id.withCString { i in
+            json.withCString { j in
+                MLApproveChangesExcept(UnsafeMutablePointer(mutating: i), UnsafeMutablePointer(mutating: j))
+            }
+        })
     }
 
     /// Answers the status's question about moved files.

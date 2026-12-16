@@ -163,3 +163,89 @@ func TestAdoptEmptyFolderAsksNothing(t *testing.T) {
 		t.Errorf("Adopt = %q once synced", adopt)
 	}
 }
+
+// The card's changes applied in part: renames only. The sync renames
+// the files into place, imports and copies nothing, and the card comes
+// back with what was left out; applying that finishes the folder.
+func TestAdoptFolderInPart(t *testing.T) {
+	ctx := context.Background()
+	c, lib, sec := newMirrorCore(t)
+	c.mu.Lock()
+	c.settings.Secondaries[0].Adopt = adoptReview
+	c.settleWindow = 50 * time.Millisecond
+	c.mu.Unlock()
+	b, err := os.ReadFile(filepath.Join(lib, "audio/music/A/Album/01.flac"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(sec, "A/Album/01.flac"), b)
+	before, _ := os.Stat(filepath.Join(sec, "A/Album/01.flac"))
+	write(t, filepath.Join(sec, "New/Album/01.flac"), encodedFLAC(t, "New", 7, 4096))
+	untilPaused := func(what string) SourceStatus {
+		t.Helper()
+		for range 6 {
+			if err := c.sync(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if s := mirrorOf(t, c, "sec1"); s.State == MirrorPaused {
+				return s
+			}
+			time.Sleep(60 * time.Millisecond)
+		}
+		t.Fatalf("%s: no card", what)
+		return SourceStatus{}
+	}
+	s := untilPaused("first")
+	// Two renames: the copy into place, and the import's own file.
+	if s.Moves != 2 || s.Imports != 1 || s.Copies == 0 || !s.Choose {
+		t.Fatalf("first card = %+v", s)
+	}
+	if err := c.ApproveChangesExcept("sec1", []string{ListRestore}); err == nil {
+		t.Error("restores were left out")
+	}
+	if err := c.ApproveChangesExcept("sec1", adoptKinds); err == nil {
+		t.Error("everything was left out")
+	}
+	if err := c.ApproveChangesExcept("sec1", []string{ListImport, ListCopy}); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(c)
+	got, err := os.Stat(filepath.Join(sec, "audio/music/A/Album/01.flac"))
+	if err != nil || !os.SameFile(before, got) {
+		t.Errorf("not renamed into place: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(lib, "audio/music/New/Album/01.flac")); !os.IsNotExist(err) {
+		t.Errorf("imported though left out (%v)", err)
+	}
+	if _, err := os.Stat(filepath.Join(sec, "audio/music/Extras/01.txt")); !os.IsNotExist(err) {
+		t.Errorf("copied though left out (%v)", err)
+	}
+	c.mu.Lock()
+	adopt, skip := c.settings.Secondaries[0].Adopt, c.settings.Secondaries[0].AdoptSkip
+	c.mu.Unlock()
+	if adopt != adoptReview || skip != nil {
+		t.Fatalf("after the part = %q %v, want review again", adopt, skip)
+	}
+	s = untilPaused("second")
+	if s.Moves != 1 || s.Imports != 1 || s.Copies == 0 || !s.Choose {
+		t.Fatalf("second card = %+v, want the import (and its rename) and copies only", s)
+	}
+	if err := c.ApproveChanges("sec1"); err != nil {
+		t.Fatal(err)
+	}
+	waitJob(c)
+	for range 3 {
+		if mirrorOf(t, c, "sec1").State == MirrorSynced {
+			break
+		}
+		if err := c.sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced {
+		t.Fatalf("after the rest = %+v", s)
+	}
+	if _, err := os.Stat(filepath.Join(lib, "audio/music/New/Album/01.flac")); err != nil {
+		t.Errorf("not imported at last: %v", err)
+	}
+}

@@ -258,6 +258,14 @@ go on as for any copy until it is synced; then `adopt` is cleared. The
 yes is for the folder, not for the exact list: a file added to it
 between the card and the yes goes through too.
 
+The card has a checkbox for each kind of change (renames, imports,
+copies, replacements, trash), all ticked at first. A kind left unticked
+waits: the next sync does the rest, without imports if those were left
+out, and the folder is then reviewed again, so the card shows what is
+left. A rename onto a path whose file a left-out trash or rename would
+have moved away waits too, and so does a trash of the file a left-out
+rename would have replaced. Restores are always applied.
+
 A retagged copy (same audio, other bytes) is not the same file: at a
 Library Path it is replaced (rule 17); at another path it is imported,
 and the two are Duplicates (rule 18), as library-spec.md says.
