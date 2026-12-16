@@ -1541,6 +1541,13 @@ func (sp *secPass) rule18(files []*File) {
 				Reason: "a copy of the Missing Track " + m.Path + ", kept until that track is restored, relinked or deleted"})
 			continue
 		}
+		if t := sp.unholdableCopy(f); t != nil {
+			sp.handled[f] = true
+			sp.kept[sp.s.Rules.Key(f.Path)] = true
+			sp.note(Action{Rule: 12, Op: OpWait, Source: sp.s.ID, Path: f.Path, FileID: t.FileID,
+				Reason: "a copy of the Library file " + t.Path + ", whose path this Secondary cannot hold: kept, not imported; rename the file on the Primary"})
+			continue
+		}
 		var why string
 		switch {
 		case AudioName(f.Path):
@@ -2095,6 +2102,20 @@ func rule9Can(m *Track, f *File) bool {
 	return f.Decodes != No
 }
 
+// unholdableCopy is the Library file that f's bytes are, at a Library
+// Path this Secondary cannot hold (rule 12), or nil. Such a file is
+// already in the Library: importing it would add it again, under the
+// name the server shows for it (such as Samba's "LS5F7K~B" for a name
+// with a colon).
+func (sp *secPass) unholdableCopy(f *File) *Track {
+	for _, t := range sp.withHashes(f.Hashes, nil) {
+		if t.State != Missing && sp.unholdable[sp.s.Rules.Key(t.Path)] && t.Has(f.Hashes) {
+			return t
+		}
+	}
+	return nil
+}
+
 func (sp *secPass) missingCopy(f *File) *Track {
 	for _, t := range sp.withHashes(f.Hashes, nil) {
 		if t.State == Missing && t.Has(f.Hashes) {
@@ -2265,6 +2286,9 @@ func (sp *secPass) indexHashes(t *Track) {
 }
 
 func hashKeys(h Hashes) []string {
+	if h.Empty() {
+		return nil // every empty file has these hashes
+	}
 	var ks []string
 	if h.SHA256 != "" {
 		ks = append(ks, "s:"+h.SHA256)

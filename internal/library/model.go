@@ -31,6 +31,20 @@ type Hashes struct {
 // Known reports whether any hash is known.
 func (h Hashes) Known() bool { return h.SHA256 != "" || h.SHA1 != "" || h.MD5 != "" }
 
+// The hashes of no bytes.
+const (
+	emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	emptySHA1   = "da39a3ee5e6b4b0d3255bfef95601890afd80709"
+	emptyMD5    = "d41d8cd98f00b204e9800998ecf8427e"
+)
+
+// Empty reports whether h are the hashes of an empty file. Every empty
+// file has them, so they don't say which file it is: an empty file is
+// never taken for a copy of a Library file at another path.
+func (h Hashes) Empty() bool {
+	return h.SHA256 == emptySHA256 || h.SHA1 == emptySHA1 || h.MD5 == emptyMD5
+}
+
 // Compare reports whether h and o are the same bytes, using the
 // strongest hash that both know. known is false when they share none.
 func (h Hashes) Compare(o Hashes) (same, known bool) {

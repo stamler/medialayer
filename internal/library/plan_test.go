@@ -810,6 +810,40 @@ func TestPathsASecondaryCannotHold(t *testing.T) {
 	}
 }
 
+// A copy, at a name the server makes up, of a Library file whose path
+// the Secondary cannot hold (Samba shows a name with a colon as
+// "LS5F7K~B"): kept and listed, never imported again.
+func TestCopyOfAPathASecondaryCannotHold(t *testing.T) {
+	c := catalog(track("A", "Lahti : Vanska/01.flac", "v", "v"), track("B", "Lahti : Vanska/cover.jpg", "c", ""))
+	srv := secondaryOf("server", SMBRules, 2, file("flac/LS5F7K~B/01.flac", "v", "v"), file("flac/LS5F7K~B/cover.jpg", "c", ""))
+	pl := MakePlan(input(c, primaryOf(filesOf(c)...), srv))
+	expectActs(t, pl, nil, fileOps...)
+	if pl.States["server"] != StateIncomplete || !hasAct(pl, 12, OpWait, "server", "flac/LS5F7K~B/01.flac") ||
+		!hasAct(pl, 12, OpWait, "server", "flac/LS5F7K~B/cover.jpg") {
+		t.Errorf("plan %s", dump(pl))
+	}
+}
+
+// Every empty file has the same hashes, so an empty file is never taken
+// for a copy of an empty Library file at another path: not moved there,
+// not trashed as a second copy.
+func TestEmptyFilesAreNotCopiesOfEachOther(t *testing.T) {
+	empty := func(f File) File {
+		f.Size, f.Hashes = 0, Hashes{SHA256: emptySHA256}
+		return f
+	}
+	a := track("A", "Corrs/Good.txt", "x", "")
+	a.Size, a.Hashes = 0, Hashes{SHA256: emptySHA256}
+	b := track("B", "Corrs/RuTracker.txt", "x", "")
+	b.Size, b.Hashes = 0, Hashes{SHA256: emptySHA256}
+	c := catalog(a, b)
+	pr := primaryOf(empty(file("Corrs/Good.txt", "x", "")), empty(file("Corrs/RuTracker.txt", "x", "")))
+	srv := secondaryOf("server", SMBRules, 2, empty(file("Corrs/Good.txt", "x", "")),
+		empty(damaged("flac/Cartel/07 Luckie St.flac", "x")), empty(damaged("flac/Cartel/09 If I Fail.flac", "x")))
+	pl := MakePlan(input(c, pr, srv))
+	expectActs(t, pl, []string{"12 copy server:Corrs/RuTracker.txt<-proton:Corrs/RuTracker.txt"}, fileOps...)
+}
+
 // S16 and S62: a delete while the SSD is offline; a month later, the
 // SSD's copies go to its Trash (rule 16).
 func TestDeleteWhileASecondaryIsOffline(t *testing.T) {
