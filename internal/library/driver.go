@@ -239,6 +239,9 @@ func (s *Syncer) recoverHeld(ctx context.Context, in *Input) error {
 			}
 		}
 		n, err := RecoverHeld(ctx, sc.Fs, src.Held, in.Now)
+		if err != nil && ctx.Err() != nil {
+			return fmt.Errorf("%w: %w", ErrStopped, err)
+		}
 		if err != nil {
 			src.ListErr = fmt.Errorf("put back the files a move cut short left: %w", err)
 			src.Complete = false

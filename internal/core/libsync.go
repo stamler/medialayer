@@ -923,6 +923,9 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			op = &pendingOp{kind: "delete", ids: done}
 		}
 		extra, err := c.trashOp(cat, in, op, device)
+		// Only a stop while its actions are done or saved keeps it for
+		// the next Sync; one that failed or had nothing to do is over.
+		opDone = err != nil || len(extra) == 0
 		if err != nil {
 			c.mu.Lock()
 			c.notice = err.Error()

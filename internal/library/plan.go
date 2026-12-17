@@ -945,9 +945,12 @@ func (p *planner) secondary(s *Source) {
 		return
 	}
 	if s.ListErr != nil || !s.Complete {
+		why := "the listing of this Secondary did not complete"
+		if s.ListErr != nil {
+			why += ": " + s.ListErr.Error()
+		}
 		p.plan.States[s.ID] = StateOffline
-		p.sa(s).notes = append(p.sa(s).notes, Action{Rule: 2, Op: OpOffline, Source: s.ID,
-			Reason: "the listing of this Secondary did not complete"})
+		p.sa(s).notes = append(p.sa(s).notes, Action{Rule: 2, Op: OpOffline, Source: s.ID, Reason: why})
 		return
 	}
 	// Rule 2: the folder must be this Secondary. A folder with the
