@@ -1,8 +1,21 @@
 import AppKit
 import SwiftUI
 
+/// Lets the core stop its job and free the sync lock before the app
+/// quits, without holding the quit up for long.
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        DispatchQueue.global(qos: .userInitiated).async {
+            Core.quit(timeout: 3)
+            DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
+        }
+        return .terminateLater
+    }
+}
+
 @main
 struct MediaLayerApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     // @State, not @StateObject: the scene doesn't observe the model, so a
     // change to it doesn't rebuild the scene and its menus. The menus
     // that show the model's state observe it themselves.

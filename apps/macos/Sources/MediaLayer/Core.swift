@@ -373,6 +373,12 @@ enum Core {
         })
     }
 
+    /// Gets the core ready to quit, within timeout seconds: the running
+    /// job stops and frees the sync lock for other devices.
+    static func quit(timeout: TimeInterval) {
+        MLQuit(Int32(timeout * 1000))
+    }
+
     static func startSync() throws {
         try check(MLStartSync())
     }

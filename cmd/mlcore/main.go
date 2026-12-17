@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/stamler/medialayer/internal/core"
@@ -611,6 +612,31 @@ func MLSetPersonalFolder(dir *C.char) *C.char {
 		return errStr(err)
 	}
 	return errStr(c.SetPersonalFolder(C.GoString(dir)))
+}
+
+// MLQuit gets the core ready for the app to quit, waiting at most
+// timeoutMs: it stops the running job, which releases the sync lock so
+// that other devices can sync at once, and closes the index. What it
+// can't finish in time is left as a force quit leaves it, which the
+// next launch handles.
+//
+//export MLQuit
+func MLQuit(timeoutMs C.int) {
+	mu.Lock()
+	c := lib
+	mu.Unlock()
+	if c == nil {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = c.Close()
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Duration(timeoutMs) * time.Millisecond):
+	}
 }
 
 // MLFree frees a string returned by any ML function.
