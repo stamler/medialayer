@@ -446,10 +446,9 @@ func Open(folder, work, id, device string, now func() time.Time) (*Installation,
 	local.Device = device
 	in.DB = local
 	// What a write cut short by a quit left of this Installation's file.
-	for _, x := range []string{firstID, id} {
-		removeTemps(folder, FileName(x))
-		removeTemps(filepath.Dir(work), filepath.Base(work))
-	}
+	// Only this Installation's: firstID may be another device's now.
+	removeTemps(folder, FileName(id))
+	removeTemps(filepath.Dir(work), filepath.Base(work))
 	// A quit between the working copy and the file in the folder left
 	// the folder behind: it gets the changes now, not with the next one.
 	if loaded && (theirs == nil || id != firstID || local.WrittenAt.After(theirs.WrittenAt)) {

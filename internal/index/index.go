@@ -778,7 +778,9 @@ func (d *DB) Snapshot(dst string) error {
 		return fmt.Errorf("snapshot %s already exists", dst)
 	}
 	tmp := dst + ".tmp"
-	_ = os.Remove(tmp)
+	for _, x := range []string{tmp, tmp + "-journal", tmp + "-wal", tmp + "-shm"} {
+		_ = os.Remove(x)
+	}
 	if _, err := d.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
 		_ = os.Remove(tmp)
 		return err
