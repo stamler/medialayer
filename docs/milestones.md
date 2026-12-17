@@ -291,10 +291,20 @@ and work on it continues after the AppKit table.
     fetches and decodes the stream itself and handles seeking, buffering
     and (on iOS) interruptions and route changes. Beat matching needs each
     track's tempo and beat grid, measured from the audio when the track
-    plays (or is cached, on the Mac), with a BPM tag as a hint. These
-    measurements stay in a cache on each device rather than in the shared
-    index, so listening never republishes the index; sharing them is a
-    later choice. Indexing still never reads audio. Gate: a track stretched
+    plays (or is cached, on the Mac), with a BPM tag as a hint. The
+    candidate analyser is Desert Ant Labs' Groove
+    (https://desertant.com/models/groove/), an on-device model with Swift
+    and Kotlin SDKs: it reports the tempo, every beat with the bar starts
+    marked, drum hits, energy over time and sections that snap to bar
+    lines, from a 1.4 MB Core ML model said to take about 0.1 s for a
+    three-minute song on an iPhone 16 Pro. Its weights download from
+    Hugging Face on first use and are free up to 100k monthly active
+    devices, so check that its licence fits an open source app before
+    building on it; aubio or Essentia are the fallbacks. It can report a
+    fast song at double tempo, so a BPM tag, when present, is passed in.
+    These measurements stay in a cache on each device rather than in the
+    shared index, so listening never republishes the index; sharing them
+    is a later choice. Indexing still never reads audio. Gate: a track stretched
     from 0.5x to 2x keeps its pitch, a shift of plus or minus 12 semitones
     keeps its speed, two tracks from the test library mix with beats that
     stay aligned through the crossfade, a track still starts within about
@@ -341,6 +351,38 @@ and work on it continues after the AppKit table.
     half a second of the last one ending or of a skip to it, the current
     track never pauses for the prefetch, and the Feel targets above
     still hold.
+13. **Crossfades and automatic DJ sets.** Builds on milestone 10's
+    engine and analysis. Three steps, each usable alone:
+    - **Crossfades.** A setting (off, or 1 to 12 seconds) that fades each
+      track into the next, in any queue, playlist or shuffle. Gapless
+      albums (tracks that run into each other, such as a live album) are
+      left gapless rather than faded. Needs milestone 12's prefetch so the
+      next track is ready before the fade starts.
+    - **Beat-matched transitions.** With beat matching on, the fade
+      starts on a bar line near the end of a section of the outgoing
+      track and brings the next track in on its first downbeat, at the
+      outgoing track's tempo, then eases back to its own tempo. Tracks
+      too far apart in tempo (more than about 8%, before trying half or
+      double) fall back to a plain crossfade.
+    - **Automatic DJ sets.** Pick a starting point (a playlist, a smart
+      playlist, a genre, or the whole library) and a length, and the app
+      orders the tracks so neighbours are close in tempo and energy, with
+      an optional energy shape (steady, build, or build and cool down),
+      then plays them with beat-matched transitions. The tempo and energy
+      also become a BPM column and sort, and rules for smart playlists
+      (milestone 11), such as "BPM between 120 and 128". Only analysed
+      tracks can be placed, so the Mac analyses a set's tracks ahead
+      (cached tracks first); on iOS a set draws from tracks already
+      analysed, plus the next few, fetched ahead. Key detection, for
+      harmonic mixing, isn't in Groove and would need another analyser;
+      it is left for later.
+
+    Gate: with a 6-second crossfade, every track in a 20-track playlist
+    fades into the next with no silent gap and no stall;
+    in a one-hour automatic set from the test library, every transition
+    lands on a downbeat with beats staying aligned through the fade,
+    neighbouring tracks stay within the tempo limit, and the Feel targets
+    above still hold.
 
 ## To evaluate
 
