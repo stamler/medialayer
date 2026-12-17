@@ -66,7 +66,7 @@ func (c *Core) logActivity(kind, text string, details ...string) {
 		more := len(details) - activityDetails
 		details = append(details[:activityDetails:activityDetails], fmt.Sprintf("…and %d more", more))
 	}
-	b, err := json.Marshal(ActivityEntry{At: time.Now().UTC(), Kind: kind, Text: text, Details: details})
+	b, err := json.Marshal(ActivityEntry{At: time.Now().UTC().Truncate(time.Millisecond), Kind: kind, Text: text, Details: details})
 	if err != nil {
 		return
 	}

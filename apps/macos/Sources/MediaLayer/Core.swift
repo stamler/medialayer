@@ -486,6 +486,17 @@ enum Core {
     // core starts; the Trash view is as the last sync saw it.
 
     /// The deleted tracks, by path.
+    /// The newest entries of the activity log, newest first.
+    static func activity(limit: Int = 500) -> [ActivityEntry] {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .iso8601withFraction
+        guard let json = take(MLActivity(Int32(limit))), let data = json.data(using: .utf8),
+              let entries = try? decoder.decode([ActivityEntry].self, from: data)
+        else { return [] }
+        return entries
+    }
+
     static func trash() -> [TrashEntry] {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -524,6 +535,15 @@ enum Core {
 }
 
 /// A deleted track in the Trash view (core.TrashEntry).
+/// One entry of the activity log: what MediaLayer did, and when.
+struct ActivityEntry: Decodable, Equatable, Hashable {
+    var at: Date
+    /// sync, index, save, error, notice, user, recover or lock.
+    var kind: String
+    var text: String
+    var details: [String]?
+}
+
 struct TrashEntry: Decodable, Equatable, Identifiable, Hashable {
     var id: Int64
     var path: String

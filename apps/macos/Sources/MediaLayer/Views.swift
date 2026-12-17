@@ -895,7 +895,13 @@ struct StatusBar: View {
     var body: some View {
         let s = model.visibleSummary
         HStack(spacing: 10) {
-            jobText.foregroundStyle(.secondary).lineLimit(1)
+            // What MediaLayer is doing is in the Activity window; the bar
+            // shows only that it is busy, and what needs the user.
+            ActivityButton(now: jobLine, busy: core.status.isBusy || hashing || settling,
+                           problem: problem != nil)
+            if let p = problem {
+                Text(p.text).foregroundStyle(p.color).lineLimit(1).help(p.help)
+            }
             if let ts = core.status.throttled, !ts.isEmpty {
                 Label("\(ts.map(\.service).joined(separator: " and ")) \(ts.count == 1 ? "is" : "are") slowing us down", systemImage: "tortoise")
                     .foregroundStyle(.orange).lineLimit(1)
@@ -931,17 +937,19 @@ struct StatusBar: View {
         .background(.bar)
     }
 
+    private var hashing: Bool { !core.status.isBusy && core.status.audioHashes?.running == true }
+
+    private var settling: Bool {
+        !core.status.isBusy && (core.status.sources ?? []).contains { $0.state == "syncing" && $0.activity == "settling" }
+    }
+
     /// The background hash pass's progress: the file it is checking, as
     /// n of m, and how many it found damaged.
-    private func hashText(_ h: CoreStatus.AudioHashes) -> some View {
+    private func hashText(_ h: CoreStatus.AudioHashes) -> String {
         let n = min((h.position ?? h.hashed + h.damaged) + 1, h.total)
         let damaged = h.damaged > 0 ? ", \(h.damaged) damaged" : ""
         let file = h.current.map { ": " + ($0 as NSString).lastPathComponent } ?? ""
-        // The count first, so a narrow bar cuts the file name.
-        return Text("Checking audio \(n) of \(h.total)\(damaged)\(file)")
-            .lineLimit(1).truncationMode(.tail)
-            .help(h.current.map { "Checking the audio of \($0)" }
-                ?? "Checking each track's audio, to find damaged files")
+        return "Checking audio \(n) of \(h.total)\(damaged)\(file)"
     }
 
     /// The primary's cloud, as the status line names it.
@@ -950,44 +958,166 @@ struct StatusBar: View {
         return type == "local" ? "this Mac" : SourceIcon.label(type)
     }
 
-    @ViewBuilder private var jobText: some View {
+    /// Something the user should see without opening the Activity window.
+    private var problem: (text: String, help: String, color: Color)? {
         let j = core.status.job
         if let e = model.libraryError ?? core.status.error {
-            Text("Can't read the library: \(e)").foregroundStyle(.red).help(e)
-        } else {
-            switch j.phase {
-            case "opening": Text("Opening library from \(primaryCloud)…")
-            case "listing": Text("Listing \(core.status.folder)… \(j.done) files")
-            case "indexing": Text("Indexing \(j.done) of \(j.total)" + (j.failed > 0 ? ", \(j.failed) failed" : ""))
-            case "publishing": Text("Saving the library to \(primaryCloud)…")
-            case "promoting": Text("Switching the primary…")
-            case "moving": Text("Moving “\(j.current ?? "")”…")
-            case "splitting": Text("Splitting into tracks… \(j.done + 1) of \(j.total)").help(j.current ?? "")
-            case "waiting": Text("Syncing on \(j.holder ?? "another device"). This Mac will sync after it.")
-            case "mirroring":
-                let count = j.total > 0 ? " \(j.done) of \(j.total)" : ""
-                switch j.step {
-                case "checking": Text("Checking files…" + count).help(j.current ?? "")
-                case "importing" where j.total > 0:
-                    let more = (j.waiting ?? 0) > 0 ? ", \((j.waiting ?? 0).formatted()) more after these" : ""
-                    Text("Adding files to the library…" + count + more).help(j.current ?? "")
-                case "renaming" where j.total > 0: Text("Renaming files to match the library…" + count).help(j.current ?? "")
-                case "copying" where j.total > 0: Text("Copying files…" + count).help(j.current ?? "")
-                case "trashing" where j.total > 0: Text("Moving files to the Trash…" + count).help(j.current ?? "")
-                case "purging" where j.total > 0: Text("Deleting old files from the Trash…" + count).help(j.current ?? "")
-                case "saving": Text("Saving the library to each source…")
-                default: Text("Looking for changes…")
-                }
-            case "error": Text("Update failed: \(j.error ?? "")").foregroundStyle(.red).help(j.error ?? "")
-            case "done" where j.failed > 0:
-                Text("\(j.failed) files could not be read").help((j.failures ?? []).joined(separator: "\n"))
-            case _ where !core.status.isBusy && (core.status.sources ?? []).contains(where: { $0.state == "syncing" && $0.activity == "settling" }):
-                Text("Waiting for changed files to settle…").foregroundStyle(.secondary)
-                    .help("MediaLayer copies a file once it has stayed the same for a couple of minutes.")
-            case _ where !core.status.isBusy && core.status.audioHashes?.running == true:
-                hashText(core.status.audioHashes!)
-            default: EmptyView()
+            return ("Can't read the library: \(e)", e, .red)
+        }
+        switch j.phase {
+        case "error": return ("Update failed: \(j.error ?? "")", j.error ?? "", .red)
+        case "done" where j.failed > 0:
+            return ("\(j.failed) files could not be read", (j.failures ?? []).joined(separator: "\n"), .orange)
+        default: return nil
+        }
+    }
+
+    /// What MediaLayer is doing now, for the Activity button, or nil.
+    private var jobLine: String? {
+        let j = core.status.job
+        switch j.phase {
+        case "opening": return "Opening library from \(primaryCloud)…"
+        case "listing": return "Listing \(core.status.folder)… \(j.done) files"
+        case "indexing": return "Indexing \(j.done) of \(j.total)" + (j.failed > 0 ? ", \(j.failed) failed" : "")
+        case "publishing": return "Saving the library to \(primaryCloud)…"
+        case "promoting": return "Switching the primary…"
+        case "moving": return "Moving “\(j.current ?? "")”…"
+        case "splitting": return "Splitting into tracks… \(j.done + 1) of \(j.total)"
+        case "waiting": return "Syncing on \(j.holder ?? "another device"). This Mac will sync after it."
+        case "mirroring":
+            let count = j.total > 0 ? " \(j.done) of \(j.total)" : ""
+            switch j.step {
+            case "checking": return "Checking files…" + count
+            case "importing" where j.total > 0:
+                let more = (j.waiting ?? 0) > 0 ? ", \((j.waiting ?? 0).formatted()) more after these" : ""
+                return "Adding files to the library…" + count + more
+            case "renaming" where j.total > 0: return "Renaming files to match the library…" + count
+            case "copying" where j.total > 0: return "Copying files…" + count
+            case "trashing" where j.total > 0: return "Moving files to the Trash…" + count
+            case "purging" where j.total > 0: return "Deleting old files from the Trash…" + count
+            case "saving": return "Saving the library to each source…"
+            default: return "Looking for changes…"
             }
+        case _ where settling: return "Waiting for changed files to settle…"
+        case _ where hashing: return hashText(core.status.audioHashes!)
+        default: return nil
+        }
+    }
+}
+
+/// The bar's Activity button: a spinner while MediaLayer works, a dot
+/// for a problem, and a click opens the timestamped log of what it did.
+struct ActivityButton: View {
+    var now: String?
+    var busy: Bool
+    var problem: Bool
+    @State private var showing = false
+
+    var body: some View {
+        Button { showing.toggle() } label: {
+            ZStack(alignment: .topTrailing) {
+                if busy {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
+                }
+                if problem {
+                    Circle().fill(.red).frame(width: 6, height: 6).offset(x: 3, y: -2)
+                }
+            }
+            .frame(width: 16, height: 16)
+        }
+        .buttonStyle(.borderless)
+        .help(now ?? "Activity: what MediaLayer did, and when")
+        .accessibilityLabel("Activity")
+        .popover(isPresented: $showing, arrowEdge: .top) {
+            ActivityView(now: now)
+        }
+    }
+}
+
+/// The activity log, newest first, with what is going on now above it.
+struct ActivityView: View {
+    var now: String?
+    @State private var entries: [ActivityEntry] = []
+    private let refresh = Timer.publish(every: 3, on: .main, in: .common).autoconnect()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Activity").font(.headline)
+                Spacer()
+                if let now {
+                    ProgressView().controlSize(.mini)
+                    Text(now).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            .padding(12)
+            Divider()
+            if entries.isEmpty {
+                Text("Nothing yet. What MediaLayer does shows here.")
+                    .foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        ForEach(Array(entries.enumerated()), id: \.offset) { _, e in ActivityRow(entry: e) }
+                    }
+                    .padding(12)
+                }
+            }
+        }
+        .frame(width: 520, height: 440)
+        .onAppear { load() }
+        .onReceive(refresh) { _ in load() }
+    }
+
+    private func load() { entries = Core.activity() } // a small local file
+}
+
+struct ActivityRow: View {
+    var entry: ActivityEntry
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: icon).foregroundStyle(color).frame(width: 14)
+            VStack(alignment: .leading, spacing: 2) {
+                if let details = entry.details, !details.isEmpty {
+                    DisclosureGroup {
+                        VStack(alignment: .leading, spacing: 2) {
+                            ForEach(Array(details.enumerated()), id: \.offset) { _, d in
+                                Text(d).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                        }
+                    } label: {
+                        Text(entry.text).textSelection(.enabled)
+                    }
+                } else {
+                    Text(entry.text).textSelection(.enabled)
+                }
+                Text(entry.at.formatted(date: .abbreviated, time: .standard))
+                    .font(.caption2).foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private var icon: String {
+        switch entry.kind {
+        case "error": return "exclamationmark.triangle.fill"
+        case "notice": return "exclamationmark.circle"
+        case "user": return "person.crop.circle"
+        case "recover": return "arrow.uturn.backward.circle"
+        case "lock": return "lock"
+        case "save": return "icloud.and.arrow.up"
+        case "index": return "list.bullet"
+        default: return "arrow.triangle.2.circlepath"
+        }
+    }
+
+    private var color: Color {
+        switch entry.kind {
+        case "error": return .red
+        case "notice": return .orange
+        default: return .secondary
         }
     }
 }
