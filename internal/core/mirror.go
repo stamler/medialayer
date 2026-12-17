@@ -346,13 +346,14 @@ func (c *Core) RemoveSecondary(id string) error {
 	}
 	for i, s := range c.settings.Secondaries {
 		if s.ID == id {
-			c.logActivity(ActivityUser, "You removed "+c.sourceLabelLocked(id)+" as a source; its files stay where they are")
+			name := c.sourceLabelLocked(id)
 			old := c.settings.Secondaries
 			c.settings.Secondaries = append(append([]source(nil), old[:i]...), old[i+1:]...)
 			if err := c.saveSettings(); err != nil {
 				c.settings.Secondaries = old
 				return err
 			}
+			c.logActivity(ActivityUser, "You removed "+name+" as a source; its files stay where they are")
 			delete(c.mirrors, id)
 			return nil
 		}
@@ -451,13 +452,13 @@ func (c *Core) ApproveChangesExcept(id string, skip []string) error {
 			}
 		}
 	}
-	c.logActivity(ActivityUser, "You approved the changes to "+c.sourceLabelLocked(id))
 	if m.pauseKind == pauseImports || m.pauseKind == pauseReview {
 		if err := c.saveSettings(); err != nil {
 			c.mu.Unlock()
 			return err
 		}
 	}
+	c.logActivity(ActivityUser, "You approved the changes to "+c.sourceLabelLocked(id))
 	defer c.mu.Unlock()
 	switch {
 	case c.jobDone != nil:
@@ -492,6 +493,7 @@ func (c *Core) dropSecondaries() error {
 	}
 	fs.Logf(nil, "the primary has no repo.json any more; secondaries need adding again")
 	c.notice = "The primary folder had lost its .medialayer, so its secondaries were set aside. Add them again to keep copying to them."
+	c.logActivity(ActivityNotice, c.notice)
 	c.settings.Secondaries, c.mirrors = nil, nil
 	return c.saveSettings()
 }

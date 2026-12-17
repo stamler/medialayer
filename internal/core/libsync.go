@@ -1158,12 +1158,24 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	res, err := library.Apply(ctx, env, pl, primary.ID)
 	if res != nil {
 		c.logApplied(res.Done)
-		for id, ferr := range res.Failed {
-			c.mu.Lock()
-			name := c.sourceLabelLocked(id)
-			c.mu.Unlock()
-			c.logActivity(ActivityError, fmt.Sprintf("Couldn't finish syncing %s: %v", name, ferr))
+		c.mu.Lock()
+		if c.activityFailed == nil {
+			c.activityFailed = map[string]string{}
 		}
+		for id, ferr := range res.Failed {
+			// Once for a source that keeps failing the same way.
+			msg := fmt.Sprintf("Couldn't finish syncing %s: %v", c.sourceLabelLocked(id), ferr)
+			if c.activityFailed[id] != msg {
+				c.activityFailed[id] = msg
+				c.logActivity(ActivityError, msg)
+			}
+		}
+		for id := range c.activityFailed {
+			if res.Failed[id] == nil {
+				delete(c.activityFailed, id)
+			}
+		}
+		c.mu.Unlock()
 	}
 	if err != nil {
 		// A lost lock stops Apply: err wraps both ErrStopped and the
@@ -1682,7 +1694,7 @@ func (c *Core) DeleteTracks(ids []string) error {
 	if err := c.queueTrashOp(&pendingOp{kind: "delete", ids: ids}); err != nil {
 		return err
 	}
-	c.logActivity(ActivityUser, fmt.Sprintf("You deleted %d %s from the library", len(ids), plural(len(ids), "track", "tracks")))
+	c.logActivity(ActivityUser, fmt.Sprintf("You asked to delete %d %s from the library", len(ids), plural(len(ids), "track", "tracks")))
 	return nil
 }
 
@@ -1698,7 +1710,7 @@ func (c *Core) RestoreFromTrash(ids []int64) error {
 	if err := c.queueTrashOp(&pendingOp{kind: "restore", trash: keys}); err != nil {
 		return err
 	}
-	c.logActivity(ActivityUser, fmt.Sprintf("You restored %d %s from the Trash", len(keys), plural(len(keys), "track", "tracks")))
+	c.logActivity(ActivityUser, fmt.Sprintf("You asked to restore %d %s from the Trash", len(keys), plural(len(keys), "track", "tracks")))
 	return nil
 }
 
@@ -1715,7 +1727,7 @@ func (c *Core) EmptyTrash(ids []int64) error {
 	if err := c.queueTrashOp(&pendingOp{kind: "empty", trash: keys}); err != nil {
 		return err
 	}
-	c.logActivity(ActivityUser, fmt.Sprintf("You deleted %d %s from the Trash for good", len(keys), plural(len(keys), "track", "tracks")))
+	c.logActivity(ActivityUser, fmt.Sprintf("You asked to delete %d %s from the Trash for good", len(keys), plural(len(keys), "track", "tracks")))
 	return nil
 }
 

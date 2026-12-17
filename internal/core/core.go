@@ -128,6 +128,9 @@ type Core struct {
 	// activityLast is the last problem or notice logged at a job's end,
 	// so a retry that fails the same way isn't logged again.
 	activityLast string
+	// activityFailed is the last failure logged for each source that
+	// keeps failing.
+	activityFailed map[string]string
 	// Files that may have been moved on the Primary (moves.go): the
 	// pairs a Sync asks about, and the user's answers.
 	movesAsked        []movePair

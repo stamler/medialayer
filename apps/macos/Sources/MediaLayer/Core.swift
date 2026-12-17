@@ -485,7 +485,6 @@ enum Core {
     // A delete, a Restore and Empty Trash each wait for a sync, which the
     // core starts; the Trash view is as the last sync saw it.
 
-    /// The deleted tracks, by path.
     /// The newest entries of the activity log, newest first.
     static func activity(limit: Int = 500) -> [ActivityEntry] {
         let decoder = JSONDecoder()
@@ -497,6 +496,7 @@ enum Core {
         return entries
     }
 
+    /// The deleted tracks, by path.
     static func trash() -> [TrashEntry] {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -534,15 +534,19 @@ enum Core {
     }
 }
 
-/// A deleted track in the Trash view (core.TrashEntry).
 /// One entry of the activity log: what MediaLayer did, and when.
-struct ActivityEntry: Decodable, Equatable, Hashable {
+struct ActivityEntry: Decodable, Equatable, Hashable, Identifiable {
     var at: Date
     /// sync, index, save, error, notice, user, recover or lock.
     var kind: String
     var text: String
     var details: [String]?
+
+    /// Stays the same as newer entries arrive, so an opened row stays open.
+    var id: String { "\(at.timeIntervalSince1970)|\(kind)|\(text)" }
 }
+
+/// A deleted track in the Trash view (core.TrashEntry).
 
 struct TrashEntry: Decodable, Equatable, Identifiable, Hashable {
     var id: Int64

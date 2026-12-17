@@ -901,6 +901,9 @@ struct StatusBar: View {
                            problem: problem != nil)
             if let p = problem {
                 Text(p.text).foregroundStyle(p.color).lineLimit(1).help(p.help)
+            } else if core.status.job.phase == "waiting", let line = jobLine {
+                // Not busy, and not a problem, but not syncing either.
+                Text(line).foregroundStyle(.secondary).lineLimit(1)
             }
             if let ts = core.status.throttled, !ts.isEmpty {
                 Label("\(ts.map(\.service).joined(separator: " and ")) \(ts.count == 1 ? "is" : "are") slowing us down", systemImage: "tortoise")
@@ -1060,7 +1063,7 @@ struct ActivityView: View {
             } else {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
-                        ForEach(Array(entries.enumerated()), id: \.offset) { _, e in ActivityRow(entry: e) }
+                        ForEach(entries) { ActivityRow(entry: $0) }
                     }
                     .padding(12)
                 }
@@ -1071,7 +1074,12 @@ struct ActivityView: View {
         .onReceive(refresh) { _ in load() }
     }
 
-    private func load() { entries = Core.activity() } // a small local file
+    private func load() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let got = Core.activity()
+            DispatchQueue.main.async { entries = got }
+        }
+    }
 }
 
 struct ActivityRow: View {

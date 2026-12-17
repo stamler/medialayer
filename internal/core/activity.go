@@ -201,8 +201,8 @@ func (c *Core) logApplied(done []library.Action) {
 		op         library.Op
 		one, other string
 	}{
-		{library.OpImport, "file added", "files added"},
-		{library.OpCopy, "copied", "copied"},
+		{library.OpImport, "file added to the library", "files added to the library"},
+		{library.OpCopy, "copy made", "copies made"},
 		{library.OpMove, "renamed", "renamed"},
 		{library.OpRestore, "restored", "restored"},
 		{library.OpTrash, "moved to the Trash", "moved to the Trash"},
@@ -238,6 +238,8 @@ func (c *Core) logJobEndLocked(err error) {
 	switch {
 	case c.closed && err != nil:
 		return // MediaLayer quit: nothing failed
+	case errors.Is(err, errSwitchFinished):
+		kind, text = ActivityRecover, "Finished a switch of the primary that MediaLayer quitting had cut short"
 	case errors.As(err, &busy):
 		kind, text = ActivityLock, fmt.Sprintf("Waited: %s was syncing, so this Mac syncs after it", busy.name)
 	case err != nil:

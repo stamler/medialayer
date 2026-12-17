@@ -66,7 +66,7 @@ func TestSyncLogsActivity(t *testing.T) {
 			break
 		}
 	}
-	if synced == nil || !strings.Contains(synced.Text, "copied") || len(synced.Details) == 0 ||
+	if synced == nil || !strings.Contains(synced.Text, "copies made") || len(synced.Details) == 0 ||
 		!strings.HasPrefix(synced.Details[0], "Copied ") {
 		t.Fatalf("sync entry = %+v; all: %+v", synced, c.Activity(0))
 	}

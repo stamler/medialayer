@@ -230,6 +230,10 @@ func (c *Core) editPersonal(id string, edit func(name string, items []library.Re
 		}
 		c.mu.Lock()
 		c.notice = "Your playlists folder can't be written now; the change is kept on this Mac and saved there later. (" + err.Error() + ")"
+		if c.activityLast != ActivityNotice+c.notice {
+			c.activityLast = ActivityNotice + c.notice
+			c.logActivity(ActivityNotice, c.notice)
+		}
 		c.mu.Unlock()
 	}
 	return pl.ID, nil
