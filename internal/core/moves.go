@@ -2,6 +2,7 @@ package core
 
 import (
 	"errors"
+	"fmt"
 	"path"
 	"strconv"
 	"strings"
@@ -205,8 +206,14 @@ func (c *Core) AnswerMoves(yes bool) error {
 			c.movesNo[p.id()] = true
 		}
 	}
+	n := len(c.movesAsked)
 	c.movesAsked = nil
 	c.keepRequestsLocked()
+	if yes {
+		c.logActivity(ActivityUser, fmt.Sprintf("You said you moved %d %s on the library folder", n, plural(n, "file", "files")))
+	} else {
+		c.logActivity(ActivityUser, fmt.Sprintf("You said %d %s weren't moved, so they are read again", n, plural(n, "file", "files")))
+	}
 	if c.jobDone != nil {
 		c.movesAnswered = true // the running job starts one when it ends
 		c.mu.Unlock()

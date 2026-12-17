@@ -287,6 +287,7 @@ func (c *Core) moveHeld(ctx context.Context, f fs.Fs, id, to string) error {
 			return false, fmt.Errorf("save the settings: %w", err)
 		}
 		fs.Logf(nil, "moved %s to %s", from, to)
+		c.logActivity(ActivityUser, fmt.Sprintf("You moved %s to %s", from, to))
 		c.followFolder(s, primary, mv)
 		return true, nil
 	}
@@ -428,6 +429,7 @@ func (c *Core) finishFolderMove(ctx context.Context) error {
 			return err
 		}
 		fs.Logf(nil, "moved %s to %s, as a move cut short by a quit had done", mv.From, mv.To)
+		c.logActivity(ActivityRecover, fmt.Sprintf("Finished moving %s to %s, which MediaLayer quitting had cut short", mv.From, mv.To))
 		c.followFolder(s, primary, mv)
 	case fromThere && !toThere:
 		// It never moved.

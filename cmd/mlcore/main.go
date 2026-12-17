@@ -614,6 +614,18 @@ func MLSetPersonalFolder(dir *C.char) *C.char {
 	return errStr(c.SetPersonalFolder(C.GoString(dir)))
 }
 
+// MLActivity returns up to limit entries of the activity log, newest
+// first, as JSON (see core.ActivityEntry).
+//
+//export MLActivity
+func MLActivity(limit C.int) *C.char {
+	c, err := get()
+	if err != nil {
+		return jsonStr([]core.ActivityEntry{})
+	}
+	return jsonStr(c.Activity(int(limit)))
+}
+
 // MLQuit gets the core ready for the app to quit, waiting at most
 // timeoutMs: it stops the running job, which releases the sync lock so
 // that other devices can sync at once, and closes the index. What it

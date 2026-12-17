@@ -536,6 +536,10 @@ func (c *Core) publish(ctx context.Context, f fs.Fs) error {
 	if err := db.SetMetas(map[string]string{"primary_version": strconv.Itoa(version), "library_pending": "0"}); err != nil {
 		return err
 	}
+	c.mu.Lock()
+	where := c.sourceLabelLocked(c.primaryID())
+	c.mu.Unlock()
+	c.logActivity(ActivitySave, fmt.Sprintf("Saved the library to %s (version %d)", where, version))
 
 	// Keep the newest few snapshots.
 	type numbered struct {

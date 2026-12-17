@@ -735,6 +735,13 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		MusicDir: library.MusicDir, ImportBatch: batch}
 	syncer.Primary.Rank = 100 // copies come from a Secondary when one has the file
 	syncer.BeforeWrite = checkLease
+	syncer.Recovered = func(src string, n int) {
+		c.mu.Lock()
+		name := c.sourceLabelLocked(src)
+		c.mu.Unlock()
+		c.logActivity(ActivityRecover, fmt.Sprintf("Put back %d %s on %s that a sync cut short had left half moved",
+			n, plural(n, "file", "files"), name))
+	}
 	folders := map[string]string{primary.ID: fsKey(primary)}
 	skip := map[string][]string{} // kinds an added folder leaves out (adoptpart.go)
 	for _, t := range targets {
@@ -940,6 +947,9 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			prog = p
 			c.setJob(func(j *jobStatus) { p.show(j, step); j.Current, j.Waiting = "", 0 })
 			r, err := library.Apply(ctx, env, &library.Plan{Actions: extra, Catalog: cat}, primary.ID)
+			if r != nil {
+				c.logApplied(r.Done)
+			}
 			if err != nil {
 				c.mu.Lock()
 				c.notice = "What you asked in the Trash couldn't be finished, so the next sync puts back anything it moved. Try again then. (" + err.Error() + ")"
@@ -1146,6 +1156,15 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		c.mu.Unlock()
 	}
 	res, err := library.Apply(ctx, env, pl, primary.ID)
+	if res != nil {
+		c.logApplied(res.Done)
+		for id, ferr := range res.Failed {
+			c.mu.Lock()
+			name := c.sourceLabelLocked(id)
+			c.mu.Unlock()
+			c.logActivity(ActivityError, fmt.Sprintf("Couldn't finish syncing %s: %v", name, ferr))
+		}
+	}
 	if err != nil {
 		// A lost lock stops Apply: err wraps both ErrStopped and the
 		// lock's error, which the job's end looks for.
@@ -1660,7 +1679,11 @@ func (c *Core) DeleteTracks(ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	return c.queueTrashOp(&pendingOp{kind: "delete", ids: ids})
+	if err := c.queueTrashOp(&pendingOp{kind: "delete", ids: ids}); err != nil {
+		return err
+	}
+	c.logActivity(ActivityUser, fmt.Sprintf("You deleted %d %s from the library", len(ids), plural(len(ids), "track", "tracks")))
+	return nil
 }
 
 // RestoreFromTrash puts deleted tracks back (the Trash view's Restore).
@@ -1672,7 +1695,11 @@ func (c *Core) RestoreFromTrash(ids []int64) error {
 	if err != nil {
 		return err
 	}
-	return c.queueTrashOp(&pendingOp{kind: "restore", trash: keys})
+	if err := c.queueTrashOp(&pendingOp{kind: "restore", trash: keys}); err != nil {
+		return err
+	}
+	c.logActivity(ActivityUser, fmt.Sprintf("You restored %d %s from the Trash", len(keys), plural(len(keys), "track", "tracks")))
+	return nil
 }
 
 // EmptyTrash deletes the copies of these deleted tracks from every
@@ -1685,7 +1712,11 @@ func (c *Core) EmptyTrash(ids []int64) error {
 	if err != nil {
 		return err
 	}
-	return c.queueTrashOp(&pendingOp{kind: "empty", trash: keys})
+	if err := c.queueTrashOp(&pendingOp{kind: "empty", trash: keys}); err != nil {
+		return err
+	}
+	c.logActivity(ActivityUser, fmt.Sprintf("You deleted %d %s from the Trash for good", len(keys), plural(len(keys), "track", "tracks")))
+	return nil
 }
 
 // trashKeys names the Trash view's entries ids for a later Sync.

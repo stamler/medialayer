@@ -214,6 +214,7 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 			c.job.Finished.Sub(c.phaseStart).Round(100*time.Millisecond),
 			c.job.Finished.Sub(c.job.Started).Round(100*time.Millisecond), errOrOK(err))
 		c.phaseStart = time.Time{}
+		c.logJobEndLocked(err)
 		syncing := c.syncing // this job was a Sync: a failure is tried again
 		c.syncing = false
 		// A pause approved during this job: the yes is kept (ApproveChanges)

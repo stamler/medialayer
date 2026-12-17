@@ -171,7 +171,23 @@ func (c *Core) index(ctx context.Context, f fs.Fs) error {
 	if err := pack.close(); err != nil {
 		return fmt.Errorf("art pack: %w", err)
 	}
-	return ctx.Err()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var parts []string
+	if n := len(todo); n > 0 {
+		parts = append(parts, fmt.Sprintf("read %d new or changed %s", n, plural(n, "file", "files")))
+	}
+	if n := len(moved); n > 0 {
+		parts = append(parts, fmt.Sprintf("followed %d moved %s", n, plural(n, "file", "files")))
+	}
+	if n := len(gone); n > 0 {
+		parts = append(parts, fmt.Sprintf("%d %s no longer in the library folder", n, plural(n, "file is", "files are")))
+	}
+	if len(parts) > 0 {
+		c.logActivity(ActivityIndex, "Indexed the library: "+strings.Join(parts, ", "))
+	}
+	return nil
 }
 
 // sameTime reports whether an indexed file's time, stored, and the time

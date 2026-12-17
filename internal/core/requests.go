@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/rclone/rclone/fs"
@@ -86,6 +87,19 @@ func (c *Core) loadRequestsLocked() {
 		}
 	}
 	c.requestsKept = r
+	var what []string
+	if r.Op != nil {
+		what = append(what, "what you asked in the Trash")
+	}
+	if r.ApprovedPause != "" {
+		what = append(what, "your approval of a source's changes")
+	}
+	if len(r.MovesYes)+len(r.MovesNo) > 0 {
+		what = append(what, "your answer about moved files")
+	}
+	if len(what) > 0 {
+		c.logActivity(ActivityRecover, "Picked up "+strings.Join(what, ", ")+" from before MediaLayer quit; the next sync does it")
+	}
 }
 
 // keepRequestsLocked writes what is asked now: the Trash view action

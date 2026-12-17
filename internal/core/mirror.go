@@ -324,12 +324,14 @@ func (c *Core) AddSecondary(remote, folder string) error {
 			return fmt.Errorf("%s is already a secondary, or overlaps one", folder)
 		}
 	}
-	c.settings.Secondaries = append(c.settings.Secondaries, source{ID: index.NewID(), Remote: remote, Folder: folder, Adopt: adoptReview})
+	added := source{ID: index.NewID(), Remote: remote, Folder: folder, Adopt: adoptReview}
+	c.settings.Secondaries = append(c.settings.Secondaries, added)
 	if err := c.saveSettings(); err != nil {
 		c.settings.Secondaries = c.settings.Secondaries[:len(c.settings.Secondaries)-1]
 		c.mu.Unlock()
 		return err
 	}
+	c.logActivity(ActivityUser, "You added "+c.sourceLabelLocked(added.ID)+" as a source")
 	c.mu.Unlock()
 	return c.StartSync()
 }
@@ -344,6 +346,7 @@ func (c *Core) RemoveSecondary(id string) error {
 	}
 	for i, s := range c.settings.Secondaries {
 		if s.ID == id {
+			c.logActivity(ActivityUser, "You removed "+c.sourceLabelLocked(id)+" as a source; its files stay where they are")
 			old := c.settings.Secondaries
 			c.settings.Secondaries = append(append([]source(nil), old[:i]...), old[i+1:]...)
 			if err := c.saveSettings(); err != nil {
@@ -448,6 +451,7 @@ func (c *Core) ApproveChangesExcept(id string, skip []string) error {
 			}
 		}
 	}
+	c.logActivity(ActivityUser, "You approved the changes to "+c.sourceLabelLocked(id))
 	if m.pauseKind == pauseImports || m.pauseKind == pauseReview {
 		if err := c.saveSettings(); err != nil {
 			c.mu.Unlock()

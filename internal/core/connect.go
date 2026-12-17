@@ -255,6 +255,7 @@ func (c *Core) setFolder(remote, folder string, sameRemote bool) error {
 			c.mu.Unlock()
 			return err
 		}
+		c.logActivity(ActivityUser, "You chose "+c.sourceLabelLocked(c.primaryID())+" as the music folder")
 	}
 	c.mu.Unlock()
 	return c.StartSync()
