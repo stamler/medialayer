@@ -202,3 +202,17 @@ func TestSyncStoppedAtEachStep(t *testing.T) {
 		}
 	}
 }
+
+// Held files on a Source that isn't writable are left alone.
+func TestRecoverHeldSkipsAReadOnlySource(t *testing.T) {
+	w := newWorld(t, "server")
+	w.s.Secondaries[0].Writable = false
+	w.write("server", ".medialayer/hold/x-0.json", `{"moves":[{"hold":".medialayer/hold/x-1","from":"A.flac","to":"B.flac"}]}`)
+	w.write("server", ".medialayer/hold/x-1", "one")
+	if _, _, err := w.s.Plan(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if h := w.holdFiles("server"); len(h) != 2 {
+		t.Errorf("hold folder = %v, want both files left", h)
+	}
+}

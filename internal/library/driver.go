@@ -223,11 +223,14 @@ func (s *Syncer) Plan(ctx context.Context) (*Plan, Input, error) {
 }
 
 // recoverHeld puts back the held files of each Source that has some
-// (RecoverHeld), and lists it again.
+// (RecoverHeld), and lists it again. Only a writable Source of this
+// Library is written to; one where it fails is left out of this Sync,
+// as one whose listing failed.
 func (s *Syncer) recoverHeld(ctx context.Context, in *Input) error {
 	for i, src := range append([]*Source{in.Primary}, in.Secondaries...) {
 		sc := s.config(src.ID)
-		if len(src.Held) == 0 || sc == nil || sc.Fs == nil {
+		if len(src.Held) == 0 || sc == nil || sc.Fs == nil || !src.Writable ||
+			src.HasRepo && s.Catalog != nil && src.LibraryID != "" && src.LibraryID != s.Catalog.LibraryID {
 			continue
 		}
 		if s.BeforeWrite != nil {
@@ -237,7 +240,9 @@ func (s *Syncer) recoverHeld(ctx context.Context, in *Input) error {
 		}
 		n, err := RecoverHeld(ctx, sc.Fs, src.Held, in.Now)
 		if err != nil {
-			return fmt.Errorf("put back the files a move cut short left on %s: %w", src.ID, err)
+			src.ListErr = fmt.Errorf("put back the files a move cut short left: %w", err)
+			src.Complete = false
+			continue
 		}
 		if n > 0 && s.Recovered != nil {
 			s.Recovered(src.ID, n)
@@ -506,13 +511,13 @@ func (s *Syncer) list(ctx context.Context, sc SourceConfig, primary bool, now ti
 				}
 				f.Fresh = f.Hashes.Known()
 			}
-			if Held(p) {
+			if Held(p) && !PartialUpload(path.Base(p)) {
 				// What a group of moves cut short left: the caller puts
 				// it back (RecoverHeld) and lists again.
 				src.Held = append(src.Held, p)
 				continue
 			}
-			if strings.HasPrefix(p, tmpDir+"/") ||
+			if strings.HasPrefix(p, tmpDir+"/") || Held(p) ||
 				(!primary && sc.Fs.Features().PartialUploads && PartialUpload(path.Base(p))) {
 				// What a copy cut short left: the caller removes it.
 				src.Leftovers = append(src.Leftovers, p)

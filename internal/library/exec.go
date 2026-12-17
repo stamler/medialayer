@@ -397,6 +397,18 @@ func (x *executor) do(ctx context.Context, a Action) error {
 			if err := sameAs(ctx, src, a.Hashes); err != nil {
 				return err
 			}
+			if f.Features().Move == nil {
+				// No move on the server: a copy, through a temporary
+				// name, so a quit never leaves part of one at its path.
+				// The Trash keeps its file until it expires.
+				if err := x.place(ctx, f, a.To, a.Hashes, func(tmp string) error {
+					_, err := operations.Copy(ctx, f, nil, tmp, src)
+					return err
+				}); err != nil {
+					return err
+				}
+				break
+			}
 			if err := x.toTrash(ctx, f, a.To); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
 				return err
 			}
