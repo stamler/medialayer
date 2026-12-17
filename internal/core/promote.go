@@ -193,7 +193,6 @@ func (c *Core) adoptSwitch(next *repoRecord, oldID string, dst fs.Fs, holds bool
 		return err
 	}
 	if db := c.db; db != nil {
-		_ = db.SetMeta("generation", fmt.Sprint(next.Generation))
 		// The new primary holds this version already. After an
 		// interrupted switch it may not (the index can have changed
 		// since), so the next publish checks and uploads what it lacks.
@@ -201,7 +200,7 @@ func (c *Core) adoptSwitch(next *repoRecord, oldID string, dst fs.Fs, holds bool
 		if err != nil || !holds {
 			v = 0
 		}
-		_ = db.SetMeta("primary_version", fmt.Sprint(v))
+		_ = db.SetMetas(map[string]string{"generation": fmt.Sprint(next.Generation), "primary_version": fmt.Sprint(v)})
 	}
 	return nil
 }

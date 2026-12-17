@@ -396,9 +396,24 @@ func (d *DB) Meta(key string) (string, error) {
 
 // SetMeta sets a meta value.
 func (d *DB) SetMeta(key, value string) error {
-	_, err := d.db.Exec(`INSERT INTO meta (key, value) VALUES (?, ?)
-		ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
-	return err
+	return d.SetMetas(map[string]string{key: value})
+}
+
+// SetMetas sets meta values in one transaction: a quit leaves all of
+// them set or none.
+func (d *DB) SetMetas(kv map[string]string) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	for k, v := range kv {
+		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?)
+			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, k, v); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Known is what the index holds about a file, for deciding whether it
@@ -699,14 +714,33 @@ func (d *DB) SetFileSHA(path string, size, mtime int64, sha []byte) (bool, error
 	if len(sha) != 32 {
 		return false, errors.New("no file hash")
 	}
-	res, err := d.db.Exec(`UPDATE file SET sha256 = ? WHERE sha256 IS NULL AND path = ? AND size = ? AND
+	return d.updateMarked(`UPDATE file SET sha256 = ? WHERE sha256 IS NULL AND path = ? AND size = ? AND
 		(mtime = ? OR ((mtime % 1000 = 0 OR ? % 1000 = 0) AND abs(mtime - ?) < 1000))`,
 		sha, path, size, mtime, mtime, mtime)
+}
+
+// updateMarked runs an update and, if it changed a row, marks the index
+// changed (meta "dirty"), in one transaction: a quit never leaves a
+// change in the index that the next version leaves out.
+func (d *DB) updateMarked(query string, args ...any) (bool, error) {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.Exec(query, args...)
 	if err != nil {
 		return false, err
 	}
 	n, err := res.RowsAffected()
-	return n > 0, err
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES ('dirty', '1')
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`); err != nil {
+		return false, err
+	}
+	return true, tx.Commit()
 }
 
 // SetAudioError marks the file at path damaged, as SetAudioSHA records a
@@ -721,15 +755,10 @@ func (d *DB) SetAudioError(path string, size, mtime int64, reason string) (bool,
 }
 
 func (d *DB) setAudio(path string, size, mtime int64, sha, reason any) (bool, error) {
-	res, err := d.db.Exec(`UPDATE file SET audio_sha256 = ?, audio_error = ?, audio_checked = ?
+	return d.updateMarked(`UPDATE file SET audio_sha256 = ?, audio_error = ?, audio_checked = ?
 		WHERE path = ? AND size = ? AND
 		(mtime = ? OR ((mtime % 1000 = 0 OR ? % 1000 = 0) AND abs(mtime - ?) < 1000))`,
 		sha, reason, time.Now().UnixMilli(), path, size, mtime, mtime, mtime)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
 }
 
 // TrackCount is the number of tracks of the files that are not missing:
@@ -742,12 +771,35 @@ func (d *DB) TrackCount() (int64, error) {
 }
 
 // Snapshot writes a compacted copy of the index to dst, which must not
-// exist.
+// exist. It is written under another name first, so a quit never leaves
+// part of one at dst.
 func (d *DB) Snapshot(dst string) error {
 	if _, err := os.Stat(dst); err == nil {
 		return fmt.Errorf("snapshot %s already exists", dst)
 	}
-	_, err := d.db.Exec(`VACUUM INTO ?`, dst)
+	tmp := dst + ".tmp"
+	_ = os.Remove(tmp)
+	if _, err := d.db.Exec(`VACUUM INTO ?`, tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := syncFile(tmp); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+// syncFile flushes the file at p to disk.
+func syncFile(p string) error {
+	f, err := os.Open(p)
+	if err != nil {
+		return err
+	}
+	err = f.Sync()
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
 	return err
 }
 

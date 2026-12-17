@@ -249,10 +249,7 @@ func (c *Core) restore(ctx context.Context, f fs.Fs) error {
 	}
 	// The restored index is that version, and the primary holds it; keep
 	// it as the local snapshot that secondaries receive.
-	err = sdb.SetMeta("version", strconv.Itoa(snapN))
-	if err == nil {
-		err = sdb.SetMeta("primary_version", strconv.Itoa(snapN))
-	}
+	err = sdb.SetMetas(map[string]string{"version": strconv.Itoa(snapN), "primary_version": strconv.Itoa(snapN)})
 	if err != nil {
 		_ = sdb.Close()
 		return err
@@ -308,9 +305,7 @@ func snapshotName(version int) string { return fmt.Sprintf("%06d.sqlite", versio
 // that was made but not saved: so the next sync makes one again, and the
 // app treats its files as unsaved.
 func markAllDirty(db *index.DB) {
-	for _, k := range []string{"dirty", "files_dirty"} {
-		_ = db.SetMeta(k, "1")
-	}
+	_ = db.MarkFilesChanged()
 }
 
 // metaInt reads a numeric meta value; missing is 0.
@@ -344,14 +339,12 @@ func (c *Core) currentVersion(db *index.DB, newest int, generation int64) (int, 
 		return version, local, nil
 	}
 	version = max(version, newest) + 1
-	for k, v := range map[string]string{
+	if err := db.SetMetas(map[string]string{
 		"version": strconv.Itoa(version), "generation": strconv.FormatInt(generation, 10),
 		"version_id": index.NewID(), "version_parent": id,
 		"dirty": "0", "files_dirty": "0",
-	} {
-		if err := db.SetMeta(k, v); err != nil {
-			return 0, "", err
-		}
+	}); err != nil {
+		return 0, "", err
 	}
 	local = c.localSnapshot(version)
 	if err := os.MkdirAll(filepath.Dir(local), 0o700); err != nil {
@@ -448,9 +441,17 @@ func (c *Core) publish(ctx context.Context, f fs.Fs) error {
 		libraryID = repo.LibraryID // a repository with no snapshot yet
 	}
 	newRepo := repo == nil
+	// A library this device began but whose first publish a quit cut
+	// short: it is made again, under the same id.
+	pending, err := db.Meta("library_pending")
+	if err != nil {
+		return err
+	}
 	if newRepo {
 		if libraryID == "" {
 			libraryID = index.NewID()
+		} else if pending == "1" {
+			fs.Logf(f, "making library %s again, as its first save was cut short", libraryID)
 		} else if err := c.dropSecondaries(); err != nil {
 			// The folder lost its repository, or is another account's
 			// folder at the same path: either way it may not hold what the
@@ -471,7 +472,15 @@ func (c *Core) publish(ctx context.Context, f fs.Fs) error {
 	if err != nil {
 		return err
 	}
-	if err := db.SetMeta("library_id", libraryID); err != nil {
+	// A new library's id is pending until repo.json is on the primary,
+	// set with it in one transaction.
+	// Only a library new to this device is pending: one whose folder lost
+	// its repository drops the secondaries again after a quit.
+	idMeta := map[string]string{"library_id": libraryID}
+	if newRepo && (prevID == "" || pending == "1") {
+		idMeta["library_pending"] = "1"
+	}
+	if err := db.SetMetas(idMeta); err != nil {
 		return err
 	}
 	published := false
@@ -481,8 +490,9 @@ func (c *Core) publish(ctx context.Context, f fs.Fs) error {
 		// a primary that lost its .medialayer.
 		defer func() {
 			if !published {
-				_ = db.SetMeta("library_id", prevID)
-				markAllDirty(db) // nothing of this version is saved anywhere
+				// Nothing of this version is saved anywhere.
+				_ = db.SetMetas(map[string]string{"library_id": prevID, "library_pending": pending,
+					"dirty": "1", "files_dirty": "1"})
 			}
 		}()
 	}
@@ -523,7 +533,7 @@ func (c *Core) publish(ctx context.Context, f fs.Fs) error {
 		}
 	}
 	published = true
-	if err := db.SetMeta("primary_version", strconv.Itoa(version)); err != nil {
+	if err := db.SetMetas(map[string]string{"primary_version": strconv.Itoa(version), "library_pending": "0"}); err != nil {
 		return err
 	}
 

@@ -101,12 +101,9 @@ func (c *Core) storeChecked(db *index.DB) error {
 			}
 			stored = stored || ok
 		}
-		if stored && !marked {
-			if err := db.SetMeta("dirty", "1"); err != nil { // out with the next index version
-				return err
-			}
-			marked = true
-		}
+		// Each one stored marks the index changed with it, so it goes
+		// out with the next index version.
+		marked = marked || stored
 		has := stored
 		if !has {
 			var err error

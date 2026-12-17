@@ -179,7 +179,6 @@ func (c *Core) hashPass(ctx context.Context, db *index.DB) error {
 			fs.Errorf(nil, "save %s: %v", audioHashFile, err)
 		}
 	}()
-	marked := false
 	for i, t := range todo {
 		if c.hashFileHook != nil {
 			c.hashFileHook()
@@ -204,13 +203,11 @@ func (c *Core) hashPass(ctx context.Context, db *index.DB) error {
 		record := func(set func() (bool, error), counted func(h *hashState)) error {
 			stored := false
 			if _, err := c.hashWriteOK(ctx, func() error {
+				// Each one stored marks the index changed with it, so the
+				// hashes go out with the next index version.
 				var err error
-				if stored, err = set(); err != nil || !stored || marked {
-					return err
-				}
-				// The hashes go out with the next index version.
-				marked = true
-				return db.SetMeta("dirty", "1")
+				stored, err = set()
+				return err
 			}); err != nil {
 				return err
 			}

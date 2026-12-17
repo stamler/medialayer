@@ -331,11 +331,8 @@ func storeProbed(db *index.DB, fl library.File) bool {
 	if sha, err := hex.DecodeString(fl.Hashes.SHA256); err == nil && len(sha) == sha256.Size {
 		set(db.SetFileSHA(fl.Path, fl.Size, mtime, sha))
 	}
-	if stored {
-		if err := db.SetMeta("dirty", "1"); err != nil { // out with the next index version
-			fs.Errorf(nil, "index: %v", err)
-		}
-	}
+	// Each one stored marks the index changed with it, so it goes out
+	// with the next index version.
 	return stored
 }
 
