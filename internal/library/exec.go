@@ -341,9 +341,9 @@ func (x *executor) fsOf(id string) (fs.Fs, error) {
 	return f, nil
 }
 
-// testHookMove runs before each move of a group: a test that stops the
-// group there, as a quit would, returns an error.
-var testHookMove = func() error { return nil }
+// testHookStep runs before each step that changes a file: a test that
+// stops there, as a quit would, returns an error.
+var testHookStep = func() error { return nil }
 
 // holdName is a new name in the hold folder.
 func (x *executor) holdName() string {
@@ -361,6 +361,11 @@ func (x *executor) tmpName() string {
 }
 
 func (x *executor) do(ctx context.Context, a Action) error {
+	if changesFiles(a.Op) {
+		if err := testHookStep(); err != nil {
+			return err
+		}
+	}
 	switch a.Op {
 	case OpTrash:
 		f, err := x.fsOf(a.Source)
@@ -492,7 +497,13 @@ func (x *executor) place(ctx context.Context, f fs.Fs, p string, want Hashes, wr
 		_ = o.Remove(ctx) // never left at a Library Path
 		return err
 	}
+	if err := testHookStep(); err != nil {
+		return err
+	}
 	if err := x.toTrash(ctx, f, p); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
+		return err
+	}
+	if err := testHookStep(); err != nil {
 		return err
 	}
 	_, err = operations.Move(ctx, f, nil, p, o)
@@ -597,7 +608,7 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 			return err
 		}
 		if i, ok := held[a.Path]; ok {
-			if err := testHookMove(); err != nil {
+			if err := testHookStep(); err != nil {
 				return err
 			}
 			if _, err := operations.Move(ctx, f, nil, later[i].hold, o); err != nil {
@@ -609,7 +620,7 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 		if err := x.toTrash(ctx, f, a.To); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
 			return err
 		}
-		if err := testHookMove(); err != nil {
+		if err := testHookStep(); err != nil {
 			return err
 		}
 		to, err := operations.Move(ctx, f, nil, a.To, o)
@@ -629,7 +640,7 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 		if err := x.toTrash(ctx, f, pm.a.To); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
 			return err
 		}
-		if err := testHookMove(); err != nil {
+		if err := testHookStep(); err != nil {
 			return err
 		}
 		to, err := operations.Move(ctx, f, nil, pm.a.To, o)

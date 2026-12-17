@@ -35,7 +35,7 @@ func TestSwapStoppedAtEachMove(t *testing.T) {
 		w.write("server", "B.flac", a)
 		n := 0
 		stopped := errors.New("quit")
-		testHookMove = func() error {
+		testHookStep = func() error {
 			if n++; n == stopAt {
 				return stopped
 			}
@@ -55,7 +55,7 @@ func TestSwapStoppedAtEachMove(t *testing.T) {
 			}
 			w.now = w.now.Add(3 * time.Minute)
 		}
-		testHookMove = func() error { return nil }
+		testHookStep = func() error { return nil }
 		w.sync()
 		want := map[string]string{"A.flac": a, "B.flac": b}
 		expectFiles(t, w.files("proton"), want)
@@ -106,5 +106,99 @@ func TestRecoverHeld(t *testing.T) {
 	expectFiles(t, w.trash("server"), map[string]string{"E.flac": "three"})
 	if h := w.holdFiles("server"); len(h) != 1 || filepath.Base(h[0]) != "y-9" {
 		t.Errorf("hold folder = %v, want only the stray file", h)
+	}
+}
+
+// contents are every file's contents on a Source, in its Library and
+// its Trash.
+func (w *world) contents(src string) map[string]bool {
+	out := map[string]bool{}
+	for _, m := range []map[string]string{w.files(src), w.trash(src)} {
+		for _, v := range m {
+			out[v] = true
+		}
+	}
+	return out
+}
+
+// A Sync stopped before each step that changes a file, as by a quit,
+// loses nothing: the next Syncs end where an uncut one does, and every
+// file's contents are still in a Library or a Trash.
+func TestSyncStoppedAtEachStep(t *testing.T) {
+	retries := TransferRetries
+	TransferRetries = nil // a quit is not tried again
+	t.Cleanup(func() { TransferRetries = retries })
+	a, b, c, d, d2, e := song("a", "A"), song("b", "B"), song("c", "C"), song("d", "D"),
+		song("d", "D retagged"), song("e", "E")
+	scenario := func() *world {
+		w := newWorld(t, "server")
+		w.write("proton", "A.flac", a)
+		w.write("proton", "B.flac", b)
+		w.write("proton", "C.flac", c)
+		w.write("proton", "D.flac", d)
+		w.sync()
+		w.write("server", "A.flac", b) // swapped on the copy
+		w.write("server", "B.flac", a)
+		w.remove("proton", "C.flac")    // deleted
+		w.write("proton", "D.flac", d2) // retagged
+		w.write("proton", "E.flac", e)  // new
+		return w
+	}
+	whole := scenario()
+	whole.sync()
+	wantFiles := map[string]map[string]string{"proton": whole.files("proton"), "server": whole.files("server")}
+	all := map[string]bool{}
+	for _, src := range []string{"proton", "server"} {
+		for v := range whole.contents(src) {
+			all[v] = true
+		}
+	}
+	for stopAt := 1; ; stopAt++ {
+		w := scenario()
+		n := 0
+		testHookStep = func() error {
+			if n++; n == stopAt {
+				return errors.New("quit")
+			}
+			return nil
+		}
+		cut := false
+		for round := 0; round < 4 && !cut; round++ {
+			pl, res, err := w.s.Sync(context.Background())
+			if pl != nil && pl.Stopped {
+				t.Fatalf("stop %d: the sync stopped: %s", stopAt, pl.Reason)
+			}
+			cut = err != nil || (res != nil && len(res.Failed) > 0)
+			if !cut {
+				w.s.Catalog = pl.Catalog
+			}
+			w.now = w.now.Add(3 * time.Minute)
+		}
+		testHookStep = func() error { return nil }
+		w.sync()
+		for src, want := range wantFiles {
+			expectFiles(t, w.files(src), want)
+		}
+		got := map[string]bool{}
+		for _, src := range []string{"proton", "server"} {
+			for v := range w.contents(src) {
+				got[v] = true
+			}
+		}
+		for v := range all {
+			if !got[v] {
+				t.Errorf("stop %d: %q is in no Library or Trash", stopAt, v)
+			}
+		}
+		if h := w.holdFiles("server"); len(h) > 0 {
+			t.Errorf("stop %d: left in the hold folder: %v", stopAt, h)
+		}
+		if !cut {
+			if stopAt < 6 {
+				t.Errorf("the sync ran to its end at stop %d", stopAt)
+			}
+			t.Logf("stopped before each of %d steps", stopAt-1)
+			break
+		}
 	}
 }
