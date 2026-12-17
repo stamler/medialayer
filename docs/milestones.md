@@ -280,7 +280,58 @@ and work on it continues after the AppKit table.
      an old format folder such as `flac/` can be emptied after its import.
 
    Gate: to be decided.
-10. **Tempo, pitch and beat matching.** Three playback controls on the
+10. **Instant start from a local start cache.** Every track in the
+    library starts playing at once, before the cloud answers, because
+    each device keeps the first few seconds of every track locally. The
+    cache is one large file per device in the app's data folder, with
+    an index (a small SQLite table, or a table of offsets at the front)
+    from each track to its bytes, so a lookup is one read. It holds the
+    track's own first bytes up to a set length, 6 seconds by default,
+    lossless as the file is: for FLAC that is the header, seek table and
+    the first frames, ending on a frame boundary, and other formats
+    keep their own first bytes too rather than being re-encoded (lossy
+    audio gains nothing as FLAC and would no longer join the stream
+    byte for byte). It is milestone 1's header packs carried further,
+    and the spike's overlay already answers reads inside stored bytes
+    locally and goes to the cloud only past them.
+    - **Kept up to date the way the library is.** An entry is used only
+      while it still describes the file: same size, same modification
+      time, and same quick content hash where the cloud lists one,
+      exactly as the header store checks (see [spike.md](spike.md)).
+      Opening or syncing the library compares the index's file rows with
+      the cache, drops entries for changed or deleted files, and fills
+      new and changed ones in the background, slowly, never while a
+      stream is playing, and resumably. An entry that fails the check
+      at play time is skipped and the track streams as today.
+    - **Seamless hand-off.** Playback starts from the cached bytes and
+      the stream is opened at the same moment, as a ranged read from
+      the byte where the cache ends, so the player sees one continuous
+      file and there is no gap, click or re-buffer at the join. With
+      today's `AVPlayer` the core's localhost stream serves the cached
+      bytes first and then the cloud's; milestone 11's engine, which
+      reads the stream itself, does the same.
+    - **Knowing when to start.** The core measures each source's recent
+      throughput and time to first byte. If, at that speed, the rest of
+      the track will arrive before playback catches up with it, play
+      starts at once; if not, it waits just long enough that the cached
+      seconds plus the download keep ahead, and on a very slow link
+      falls back to buffering as today. The same estimate can lengthen
+      or shorten how much each new entry keeps.
+    - **Size.** Six seconds of CD-quality FLAC is about 0.5 to 0.8 MB,
+      so Dean's library of about 19,000 tracks needs roughly 10 to 15 GB.
+      On the Mac it counts against milestone 5's cache cap, with the
+      length per track a setting; on iOS it is shorter, or kept only for
+      some of the library (recently played, playlists, what is in view),
+      with the rest starting as today. The cache is local to each device
+      and never uploaded; it can be rebuilt from the clouds at any time.
+
+    Gate: with the test library on Google Drive and Proton Drive, any
+    cached track starts within about 0.2 seconds of a press, plays
+    through the hand-off with no audible join (the decoded audio matches
+    the file's sample for sample), a retagged or replaced file is never
+    played from a stale entry, filling the cache never stalls playback,
+    and the Feel targets above still hold.
+11. **Tempo, pitch and beat matching.** Three playback controls on the
     Mac and iOS players. Time stretching changes speed without changing
     pitch; pitch shifting changes key without changing speed, in
     semitones; beat matching brings the next track to the current track's
@@ -309,7 +360,7 @@ and work on it continues after the AppKit table.
     keeps its speed, two tracks from the test library mix with beats that
     stay aligned through the crossfade, a track still starts within about
     2 seconds, and the Feel targets above still hold.
-11. **Smart playlists.** A playlist defined by rules instead of a list of
+12. **Smart playlists.** A playlist defined by rules instead of a list of
     tracks. Rules such as "genre is Jazz", "year before 1980", "added in
     the last 30 days" or "played more than 10 times" combine with all or
     any, with an optional limit
@@ -333,7 +384,7 @@ and work on it continues after the AppKit table.
     catalog version opens and drops a track that no longer matches after
     a retag; a shared play-count playlist shows each installation's own
     results; and the Feel targets above still hold.
-12. **Prefetching the next track.** While a track plays, the core
+13. **Prefetching the next track.** While a track plays, the core
     downloads the track that would play next into a local cache, keyed
     by the file's size and modification time so a retagged file isn't
     served stale. Today the player already asks the core to `prepare`
@@ -343,7 +394,7 @@ and work on it continues after the AppKit table.
     while that stream is reading, so it never stalls what is playing.
     Playing another track or skipping past the next one cancels it. The
     player also prepares the next item ahead (an `AVQueuePlayer`, or the
-    engine of milestone 10 if that comes first), so the hand-off isn't
+    engine of milestone 11 if that comes first), so the hand-off isn't
     left waiting on a new stream. On the Mac prefetched files count
     against milestone 5's cache cap; on iOS only the next track is kept.
     It follows shuffle and repeat once the player has them. Gate: with
@@ -351,12 +402,12 @@ and work on it continues after the AppKit table.
     half a second of the last one ending or of a skip to it, the current
     track never pauses for the prefetch, and the Feel targets above
     still hold.
-13. **Crossfades and automatic DJ sets.** Builds on milestone 10's
+14. **Crossfades and automatic DJ sets.** Builds on milestone 11's
     engine and analysis. Three steps, each usable alone:
     - **Crossfades.** A setting (off, or 1 to 12 seconds) that fades each
       track into the next, in any queue, playlist or shuffle. Gapless
       albums (tracks that run into each other, such as a live album) are
-      left gapless rather than faded. Needs milestone 12's prefetch so the
+      left gapless rather than faded. Needs milestone 13's prefetch so the
       next track is ready before the fade starts.
     - **Beat-matched transitions.** With beat matching on, the fade
       starts on a bar line near the end of a section of the outgoing
@@ -370,7 +421,7 @@ and work on it continues after the AppKit table.
       an optional energy shape (steady, build, or build and cool down),
       then plays them with beat-matched transitions. The tempo and energy
       also become a BPM column and sort, and rules for smart playlists
-      (milestone 11), such as "BPM between 120 and 128". Only analysed
+      (milestone 12), such as "BPM between 120 and 128". Only analysed
       tracks can be placed, so the Mac analyses a set's tracks ahead
       (cached tracks first); on iOS a set draws from tracks already
       analysed, plus the next few, fetched ahead. Key detection, for
