@@ -43,7 +43,11 @@ type Source struct {
 	// of rclone (name.<8 hex>.partial). No rule looks at them; the
 	// caller removes them.
 	Leftovers []string
-	Trash     []TrashFile
+	// Held are the files in the hold folder (HoldDir) and their
+	// journals: moves cut short, which the caller puts back
+	// (RecoverHeld) before it plans.
+	Held  []string
+	Trash []TrashFile
 	// Absent are paths of the Catalog that the listings have not shown
 	// to be gone for 2 minutes yet (rule 3 for a file that is gone).
 	Absent map[string]bool

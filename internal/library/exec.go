@@ -67,7 +67,8 @@ type Result struct {
 // tmpDir is where a file is written before it gets its name, on the
 // Source it is written to: a top-level .medialayer folder, which every
 // listing ignores, so a copy that stops halfway is never a file at a
-// New Path (Part 3, "Copy").
+// New Path (Part 3, "Copy"). Only new copies go there: what is left in
+// it is a copy cut short, and removed.
 const tmpDir = ".medialayer/tmp"
 
 // Apply does the actions of a plan, in order. An action on the Primary
@@ -340,6 +341,18 @@ func (x *executor) fsOf(id string) (fs.Fs, error) {
 	return f, nil
 }
 
+// testHookMove runs before each move of a group: a test that stops the
+// group there, as a quit would, returns an error.
+var testHookMove = func() error { return nil }
+
+// holdName is a new name in the hold folder.
+func (x *executor) holdName() string {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.n++
+	return fmt.Sprintf("%s/%s-%d", HoldDir, x.stamp, x.n)
+}
+
 func (x *executor) tmpName() string {
 	x.mu.Lock()
 	defer x.mu.Unlock()
@@ -372,14 +385,17 @@ func (x *executor) do(ctx context.Context, a Action) error {
 		}
 		if a.Op == OpRestore && a.From.Source == a.Source && strings.HasPrefix(a.From.Path, ".medialayer/trash/") {
 			// From the Primary's own Trash: a move. The hash is checked
-			// before the move, so a wrong file stays in the Trash.
+			// before the move, so a wrong file stays in the Trash. It
+			// moves straight to its path, never through a temporary
+			// name: a quit between two moves would leave it at neither
+			// place, and what is in the temporary folder is removed.
 			if err := sameAs(ctx, src, a.Hashes); err != nil {
 				return err
 			}
-			if err := x.place(ctx, f, a.To, Hashes{}, func(tmp string) error {
-				_, err := operations.Move(ctx, f, nil, tmp, src)
+			if err := x.toTrash(ctx, f, a.To); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
 				return err
-			}); err != nil {
+			}
+			if _, err := operations.Move(ctx, f, nil, a.To, src); err != nil {
 				return err
 			}
 			break
@@ -529,8 +545,13 @@ func (x *executor) moved(ctx context.Context, f fs.Fs, o, to fs.Object, dst stri
 
 // moves does the moves of one Source. A move whose destination is the
 // source of another move in the group (two files that swap paths, or a
-// rename that only changes case) goes through a temporary name; any
-// other file at a destination goes to the Trash first.
+// rename that only changes case) goes through a name in the hold folder;
+// any other file at a destination goes to the Trash first.
+//
+// A file in the hold folder is at neither its old path nor its new one,
+// so the group's journal (holdJournal) is written there first: if
+// MediaLayer stops before the group is done, the next Sync finds the
+// held files and puts each where it was going (RecoverHeld).
 func (x *executor) moves(ctx context.Context, g []Action) error {
 	f, err := x.fsOf(g[0].Source)
 	if err != nil {
@@ -542,25 +563,53 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 		from[rules.Key(a.Path)] = true
 	}
 	type pending struct {
-		tmp  string
+		hold string
 		a    Action
-		orig fs.Object // the file before its move to tmp
+		orig fs.Object // the file before its move to the hold folder
 	}
 	var later []pending
+	var journal []HeldMove
+	for _, a := range g {
+		if from[rules.Key(a.To)] {
+			h := x.holdName()
+			later = append(later, pending{hold: h, a: a})
+			journal = append(journal, HeldMove{Hold: h, From: a.Path, To: a.To})
+		}
+	}
+	var journalPath string
+	if len(journal) > 0 {
+		journalPath = x.holdName() + holdJournalExt
+		b, err := json.Marshal(holdJournal{Moves: journal})
+		if err != nil {
+			return err
+		}
+		if _, err := operations.Rcat(ctx, f, journalPath, io.NopCloser(bytes.NewReader(b)), x.env.Now(), nil); err != nil {
+			return fmt.Errorf("write %s: %w", journalPath, err)
+		}
+	}
+	held := map[string]int{} // the move's index in later, by its From
+	for i, pm := range later {
+		held[pm.a.Path] = i
+	}
 	for _, a := range g {
 		o, err := f.NewObject(ctx, a.Path)
 		if err != nil {
 			return err
 		}
-		if from[rules.Key(a.To)] {
-			tmp := x.tmpName()
-			if _, err := operations.Move(ctx, f, nil, tmp, o); err != nil {
+		if i, ok := held[a.Path]; ok {
+			if err := testHookMove(); err != nil {
 				return err
 			}
-			later = append(later, pending{tmp, a, o})
+			if _, err := operations.Move(ctx, f, nil, later[i].hold, o); err != nil {
+				return err
+			}
+			later[i].orig = o
 			continue
 		}
 		if err := x.toTrash(ctx, f, a.To); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
+			return err
+		}
+		if err := testHookMove(); err != nil {
 			return err
 		}
 		to, err := operations.Move(ctx, f, nil, a.To, o)
@@ -572,12 +621,15 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 		x.progress(a)
 	}
 	for _, pm := range later {
-		o, err := f.NewObject(ctx, pm.tmp)
+		o, err := f.NewObject(ctx, pm.hold)
 		if err != nil {
 			return err
 		}
 		// What is at the destination now was not moved away: trash it.
 		if err := x.toTrash(ctx, f, pm.a.To); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
+			return err
+		}
+		if err := testHookMove(); err != nil {
 			return err
 		}
 		to, err := operations.Move(ctx, f, nil, pm.a.To, o)
@@ -587,6 +639,15 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 		x.moved(ctx, f, pm.orig, to, pm.a.To)
 		x.res.Done = append(x.res.Done, pm.a)
 		x.progress(pm.a)
+	}
+	if journalPath != "" {
+		// Every held file is in place: the journal goes. One left behind
+		// names no held file, and the next Sync removes it.
+		if o, err := f.NewObject(ctx, journalPath); err == nil {
+			if err := o.Remove(ctx); err != nil {
+				fs.Errorf(o, "remove the moves' journal: %v", err)
+			}
+		}
 	}
 	return nil
 }

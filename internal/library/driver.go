@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"path"
 	"strings"
@@ -162,6 +163,12 @@ type Syncer struct {
 	// Probed, if set, is told each file read, so the caller can keep its
 	// facts (an Inventory of its own) for later Syncs.
 	Probed func(src string, f File)
+	// BeforeWrite, if set, runs before a listing's leftovers are put
+	// back (RecoverHeld); an error stops the Sync (the lock was lost).
+	BeforeWrite func(ctx context.Context) error
+	// Recovered, if set, is told how many held files went back on a
+	// Source.
+	Recovered func(src string, n int)
 	// BeforeReads, if set, is asked once in each Decide, before any file
 	// is read for its facts, with the files the plan needs facts of. It
 	// may give facts for some of them, which are then not read (a file
@@ -205,7 +212,47 @@ func (s *Syncer) Plan(ctx context.Context) (*Plan, Input, error) {
 	for _, sc := range s.Secondaries {
 		in.Secondaries = append(in.Secondaries, s.list(ctx, sc, false, in.Now))
 	}
+	if s.Writer {
+		// Moves cut short (by a quit) left files in the hold folder: they
+		// go where they were going, and that Source is listed again.
+		if err := s.recoverHeld(ctx, &in); err != nil {
+			return nil, in, err
+		}
+	}
 	return s.Decide(ctx, in)
+}
+
+// recoverHeld puts back the held files of each Source that has some
+// (RecoverHeld), and lists it again.
+func (s *Syncer) recoverHeld(ctx context.Context, in *Input) error {
+	for i, src := range append([]*Source{in.Primary}, in.Secondaries...) {
+		sc := s.config(src.ID)
+		if len(src.Held) == 0 || sc == nil || sc.Fs == nil {
+			continue
+		}
+		if s.BeforeWrite != nil {
+			if err := s.BeforeWrite(ctx); err != nil {
+				return fmt.Errorf("%w: %w", ErrStopped, err)
+			}
+		}
+		n, err := RecoverHeld(ctx, sc.Fs, src.Held, in.Now)
+		if err != nil {
+			return fmt.Errorf("put back the files a move cut short left on %s: %w", src.ID, err)
+		}
+		if n > 0 && s.Recovered != nil {
+			s.Recovered(src.ID, n)
+		}
+		again := s.list(ctx, *sc, i == 0, in.Now)
+		if i == 0 {
+			if again.Online && again.Complete {
+				again.Absent = s.Settle.absent(sc.ID, s.Catalog, again.Files, in.Now)
+			}
+			in.Primary = again
+		} else {
+			in.Secondaries[i-1] = again
+		}
+	}
+	return nil
 }
 
 // Decide plans from listings that Plan made, reading the files that the
@@ -281,6 +328,14 @@ func (s *Syncer) Sync(ctx context.Context) (*Plan, *Result, error) {
 	}
 	res, err := Apply(ctx, env, pl, s.Primary.ID)
 	return pl, res, err
+}
+
+// FsOf is the file system of the Source with this id, or nil.
+func (s *Syncer) FsOf(id string) fs.Fs {
+	if sc := s.config(id); sc != nil {
+		return sc.Fs
+	}
+	return nil
 }
 
 func (s *Syncer) config(id string) *SourceConfig {
@@ -450,6 +505,12 @@ func (s *Syncer) list(ctx context.Context, sc SourceConfig, primary bool, now ti
 					f.Hashes.SHA256, _ = o.Hash(ctx, hash.SHA256)
 				}
 				f.Fresh = f.Hashes.Known()
+			}
+			if Held(p) {
+				// What a group of moves cut short left: the caller puts
+				// it back (RecoverHeld) and lists again.
+				src.Held = append(src.Held, p)
+				continue
 			}
 			if strings.HasPrefix(p, tmpDir+"/") ||
 				(!primary && sc.Fs.Features().PartialUploads && PartialUpload(path.Base(p))) {

@@ -725,6 +725,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		Settle: settle, Device: device, Writer: true, OutsideChanges: outside, ProbeBudget: probeBudget,
 		MusicDir: library.MusicDir, ImportBatch: batch}
 	syncer.Primary.Rank = 100 // copies come from a Secondary when one has the file
+	syncer.BeforeWrite = checkLease
 	folders := map[string]string{primary.ID: fsKey(primary)}
 	skip := map[string][]string{} // kinds an added folder leaves out (adoptpart.go)
 	for _, t := range targets {
