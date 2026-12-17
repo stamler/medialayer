@@ -187,3 +187,51 @@ func TestSyncRefusesAGoneFolder(t *testing.T) {
 		t.Errorf("%d sources, want the secondary kept", n)
 	}
 }
+
+// A move cut short by a quit after the folder moved, but before the
+// settings followed, is finished by the next sync; one cut short before
+// the folder moved changes nothing.
+func TestFolderMoveCutShortByAQuit(t *testing.T) {
+	ctx := context.Background()
+	c, lib, sec := newMirrorCore(t)
+	for range 2 {
+		if err := c.sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads := readsUnder(c, "")
+
+	// The secondary's folder moved; the quit came before the settings.
+	sec2 := filepath.Join(t.TempDir(), "Moved copy")
+	if err := os.Rename(sec, sec2); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.settings.Moving = &folderMove{ID: "sec1", From: sec, To: sec2}
+	_ = c.saveSettings()
+	c.mu.Unlock()
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if s := mirrorOf(t, c, "sec1"); s.State != MirrorSynced || s.Folder != sec2 || s.Copies != 0 {
+		t.Errorf("secondary = %+v, want synced in %s with nothing copied", s, sec2)
+	}
+	if r := reads(); len(r) != 0 {
+		t.Errorf("read %v again", r)
+	}
+
+	// The primary's move kept, then the quit before it began.
+	c.mu.Lock()
+	c.settings.Moving = &folderMove{ID: c.primaryID(), From: lib, To: filepath.Join(t.TempDir(), "never")}
+	_ = c.saveSettings()
+	c.mu.Unlock()
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	folder, moving := c.settings.Folder, c.settings.Moving
+	c.mu.Unlock()
+	if folder != lib || moving != nil {
+		t.Errorf("folder %s, moving %+v; want %s and nothing", folder, moving, lib)
+	}
+}

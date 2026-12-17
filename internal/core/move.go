@@ -245,61 +245,49 @@ func (c *Core) moveHeld(ctx context.Context, f fs.Fs, id, to string) error {
 		return err
 	}
 	from := s.Folder
-	oldKey := fsKey(s)
-	moved := s
-	moved.Folder = to
 	var oldConfig string
 	if primary {
 		oldConfig = fs.ConfigString(f)
 	}
-	// setFolder records the new place, or puts the old one back.
-	setFolder := func(folder string) error {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		if primary {
-			c.settings.Folder = folder
-			c.fsys = nil
-		} else {
-			for i := range c.settings.Secondaries {
-				if c.settings.Secondaries[i].ID == id {
-					c.settings.Secondaries[i].Folder = folder
-				}
-			}
-		}
-		return c.saveSettings()
-	}
+	mv := &folderMove{ID: id, From: from, To: to, OldConfig: oldConfig}
 	// move moves the folder and records it. done reports a folder that
-	// moved and stays moved.
+	// moved and stays moved. The move is kept in the settings while it
+	// is done, so a quit at any point is finished at the next start
+	// (finishFolderMove).
 	move := func() (done bool, err error) {
+		c.mu.Lock()
+		c.settings.Moving = mv
+		err = c.saveSettings()
+		if err != nil {
+			c.settings.Moving = nil
+		}
+		c.mu.Unlock()
+		if err != nil {
+			return false, fmt.Errorf("save the settings: %w", err)
+		}
+		defer func() {
+			c.mu.Lock()
+			c.settings.Moving = nil
+			if err := c.saveSettings(); err != nil {
+				fs.Errorf(nil, "settings: %v", err)
+			}
+			c.mu.Unlock()
+		}()
 		if err := c.moveFolder(ctx, s, from, to); err != nil {
 			return false, err
 		}
-		if err := setFolder(to); err != nil {
+		if err := c.recordFolder(id, primary, to); err != nil {
 			// Back where the settings say it is; if it can't go back,
 			// this session at least goes on knowing where it is.
 			if berr := c.moveFolder(ctx, s, to, from); berr != nil {
 				fs.Errorf(nil, "move %s back to %s: %v", to, from, berr)
 				return true, fmt.Errorf("the folder moved, but the settings couldn't be saved (%v); it stays at %s until MediaLayer quits", err, to)
 			}
-			_ = setFolder(from)
+			_ = c.recordFolder(id, primary, from)
 			return false, fmt.Errorf("save the settings: %w", err)
 		}
 		fs.Logf(nil, "moved %s to %s", from, to)
-		// What this device keeps by folder follows it, so nothing is
-		// read again.
-		if err := rekeyFacts(c.dataDir, oldKey, fsKey(moved)); err != nil {
-			fs.Errorf(nil, "%s: %v", factsFile, err)
-		}
-		if primary {
-			if newConfig, ok := strings.CutSuffix(oldConfig, from); ok {
-				c.rekeyAudioHashes(oldConfig, newConfig+to)
-			} else {
-				fs.Logf(nil, "%s: %q doesn't end in %q; its audio hashes are made again", audioHashFile, oldConfig, from)
-			}
-			c.mu.Lock()
-			c.healPrimary = true // repo.json names the new place at the next write
-			c.mu.Unlock()
-		}
+		c.followFolder(s, primary, mv)
 		return true, nil
 	}
 	var err error
@@ -336,6 +324,128 @@ func (c *Core) moveHeld(ctx context.Context, f fs.Fs, id, to string) error {
 	// The sync names the new place in every member's repo.json
 	// (updateMembers).
 	return c.syncHeld(ctx)
+}
+
+// folderMove is a move of a source's folder, kept in the settings while
+// it is done.
+type folderMove struct {
+	ID   string `json:"id"`
+	From string `json:"from"`
+	To   string `json:"to"`
+	// OldConfig is the primary's rclone config string before the move,
+	// which its audio hashes are kept by; "" for a secondary.
+	OldConfig string `json:"old_config,omitempty"`
+}
+
+// recordFolder records the source's new place in the settings.
+func (c *Core) recordFolder(id string, primary bool, folder string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if primary {
+		c.settings.Folder = folder
+		c.fsys = nil
+	} else {
+		for i := range c.settings.Secondaries {
+			if c.settings.Secondaries[i].ID == id {
+				c.settings.Secondaries[i].Folder = folder
+			}
+		}
+	}
+	return c.saveSettings()
+}
+
+// followFolder keeps what this device keeps by folder for the folder's
+// new place, so nothing is read again: the facts read of its files and
+// the primary's audio hashes. s is the source as it was.
+func (c *Core) followFolder(s source, primary bool, mv *folderMove) {
+	moved := s
+	moved.Folder = mv.To
+	if err := rekeyFacts(c.dataDir, fsKey(s), fsKey(moved)); err != nil {
+		fs.Errorf(nil, "%s: %v", factsFile, err)
+	}
+	if !primary {
+		return
+	}
+	if newConfig, ok := strings.CutSuffix(mv.OldConfig, mv.From); ok && mv.OldConfig != "" {
+		c.rekeyAudioHashes(mv.OldConfig, newConfig+mv.To)
+	} else {
+		fs.Logf(nil, "%s: %q doesn't end in %q; its audio hashes are made again", audioHashFile, mv.OldConfig, mv.From)
+	}
+	c.mu.Lock()
+	c.healPrimary = true // repo.json names the new place at the next write
+	c.mu.Unlock()
+}
+
+// finishFolderMove finishes a move of a source's folder that a quit cut
+// short: where the folder moved, the settings follow it; where it
+// didn't, nothing changes. Either way the move is no longer kept.
+func (c *Core) finishFolderMove(ctx context.Context) error {
+	c.mu.Lock()
+	mv := c.settings.Moving
+	var s source
+	var primary, ok bool
+	if mv != nil {
+		s, primary, ok = c.sourceLocked(mv.ID)
+	}
+	c.mu.Unlock()
+	if mv == nil {
+		return nil
+	}
+	done := func() error {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.settings.Moving = nil
+		return c.saveSettings()
+	}
+	if !ok {
+		return done() // the source was removed since
+	}
+	if s.Folder == mv.To {
+		// The settings followed; what is kept by folder may not have.
+		was := s
+		was.Folder = mv.From
+		c.followFolder(was, primary, mv)
+		return done()
+	}
+	if s.Folder != mv.From {
+		return done() // picked again since
+	}
+	fromThere, err := c.folderThere(ctx, s, mv.From)
+	if err != nil {
+		return err
+	}
+	toThere, err := c.folderThere(ctx, s, mv.To)
+	if err != nil {
+		return err
+	}
+	if toThere && !fromThere {
+		if err := c.recordFolder(mv.ID, primary, mv.To); err != nil {
+			return err
+		}
+		fs.Logf(nil, "moved %s to %s, as a move cut short by a quit had done", mv.From, mv.To)
+		c.followFolder(s, primary, mv)
+	}
+	return done()
+}
+
+// folderThere reports whether the folder p is on s's account.
+func (c *Core) folderThere(ctx context.Context, s source, p string) (bool, error) {
+	if s.Remote == "" {
+		_, err := os.Stat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return err == nil, err
+	}
+	root, err := c.openJobSource(ctx, source{Remote: s.Remote})
+	if err != nil {
+		return false, err
+	}
+	_, err = root.List(ctx, p)
+	if errors.Is(err, fs.ErrorDirNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // rekeyFacts keeps the facts read of a folder's files for its new place.

@@ -169,6 +169,9 @@ type settings struct {
 	// removal or replacement, as anything it would change there was
 	// changed on it after the last check.
 	ReviewFirst string `json:"review_first,omitempty"`
+	// Moving is a move of a source's folder while it is done; one left
+	// here was cut short by a quit (finishFolderMove).
+	Moving *folderMove `json:"moving,omitempty"`
 	// Picked is set from picking the folder until the first sync reads
 	// its repository.
 	Picked bool `json:"picked,omitempty"`

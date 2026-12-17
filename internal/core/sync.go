@@ -324,6 +324,9 @@ func (c *Core) sync(ctx context.Context) error {
 	c.mu.Lock()
 	c.syncing = true
 	c.mu.Unlock()
+	if err := c.finishFolderMove(ctx); err != nil {
+		return fmt.Errorf("finish moving a folder: %w", err)
+	}
 	f, err := c.libraryFs(ctx)
 	if err != nil {
 		return err
