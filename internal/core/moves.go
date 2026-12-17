@@ -206,6 +206,7 @@ func (c *Core) AnswerMoves(yes bool) error {
 		}
 	}
 	c.movesAsked = nil
+	c.keepRequestsLocked()
 	if c.jobDone != nil {
 		c.movesAnswered = true // the running job starts one when it ends
 		c.mu.Unlock()

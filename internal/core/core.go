@@ -119,6 +119,12 @@ type Core struct {
 
 	// The Sync by the library rules (libsync.go).
 	pendingOp *pendingOp // a Trash view action for the next Sync
+	// What the running Sync took of the user's requests: kept in
+	// requests.json until it ends (requests.go).
+	opInFlight    *pendingOp
+	pauseInFlight string
+	movesKept     map[string]bool // answers a Sync that ended well used
+	requestsKept  savedRequests   // what requests.json holds
 	// Files that may have been moved on the Primary (moves.go): the
 	// pairs a Sync asks about, and the user's answers.
 	movesAsked        []movePair
@@ -210,6 +216,7 @@ func Open(dataDir, configKey string) (*Core, error) {
 		return nil, err
 	}
 	setupLogging(dataDir, !c.settings.DebugOff)
+	c.loadRequestsLocked()
 	watchThrottles()
 	if c.settings.DeviceID == "" {
 		c.settings.DeviceID = index.NewID()

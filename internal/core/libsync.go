@@ -660,6 +660,9 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	c.pendingOp = nil
 	approved := c.approvedPause
 	c.approvedPause = ""
+	// Kept in requests.json until this Sync is over, so a quit during it
+	// forgets neither.
+	c.opInFlight, c.pauseInFlight = op, approved
 	outside := 0
 	recent, _ := recentSince(c.settings.OutsideRecent, time.Now().Add(-massWindow))
 	for _, r := range recent {
@@ -673,14 +676,14 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	// it is begun.
 	opBegun := false
 	defer func() {
-		if op != nil && !opBegun {
-			c.mu.Lock()
-			if c.pendingOp == nil {
-				c.pendingOp = op
-				c.notice = "What you asked in the Trash waits for the next sync, as this one didn't get to it."
-			}
-			c.mu.Unlock()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if op != nil && !opBegun && c.pendingOp == nil {
+			c.pendingOp = op
+			c.notice = "What you asked in the Trash waits for the next sync, as this one didn't get to it."
 		}
+		c.opInFlight, c.pauseInFlight = nil, ""
+		c.keepRequestsLocked()
 	}()
 	cat, err := c.loadCatalog(ctx, f, repo.LibraryID)
 	if err != nil {
@@ -1708,6 +1711,7 @@ func (c *Core) queueTrashOp(op *pendingOp) error {
 		return errors.New("another Trash action is waiting for the sync; try again when it is done")
 	}
 	c.pendingOp = op
+	c.keepRequestsLocked()
 	running := c.jobDone != nil
 	c.mu.Unlock()
 	if running {

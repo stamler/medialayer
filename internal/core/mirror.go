@@ -432,6 +432,7 @@ func (c *Core) ApproveChangesExcept(id string, skip []string) error {
 	switch m.pauseKind {
 	case pauseLibrary:
 		c.approvedPause = m.pending // that pause only, once
+		c.keepRequestsLocked()
 	case pauseImports:
 		if c.settings.ImportsYes == nil {
 			c.settings.ImportsYes = map[string]time.Time{}
@@ -973,11 +974,14 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 	}
 	c.setJob(func(j *jobStatus) { j.Phase, j.Step, j.Done, j.Total, j.Current = PhaseMirroring, "", 0, 0, "" })
 	wrote, err := c.engineSync(ctx, f, repo, live)
+	c.mu.Lock()
 	if wrote {
-		c.mu.Lock()
 		c.primaryWrote = true // the index lists the Primary again
-		c.mu.Unlock()
 	}
+	if err == nil {
+		c.movesDoneLocked() // their facts are kept: no need to keep the answers
+	}
+	c.mu.Unlock()
 	if errors.Is(err, errSyncStopped) {
 		// Rule 1: nothing changed. Each member.json says what it said
 		// before, and the Secondaries wait for the user (reportPlan).
