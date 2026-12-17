@@ -978,9 +978,6 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 	if wrote {
 		c.primaryWrote = true // the index lists the Primary again
 	}
-	if err == nil {
-		c.movesDoneLocked() // their facts are kept: no need to keep the answers
-	}
 	c.mu.Unlock()
 	if errors.Is(err, errSyncStopped) {
 		// Rule 1: nothing changed. Each member.json says what it said

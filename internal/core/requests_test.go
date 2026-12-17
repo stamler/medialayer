@@ -50,7 +50,8 @@ func TestRequestsSurviveAQuit(t *testing.T) {
 	}
 	c2.mu.Lock()
 	c2.opInFlight, c2.pauseInFlight = nil, ""
-	c2.movesDoneLocked()
+	c2.movesKeptLocked(c2.answeredLocked())
+	c2.keepRequestsLocked()
 	c2.mu.Unlock()
 	if _, err := os.Stat(filepath.Join(dir, requestsFile)); !os.IsNotExist(err) {
 		t.Errorf("requests kept after the Sync: %v", err)

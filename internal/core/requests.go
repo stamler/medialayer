@@ -134,18 +134,28 @@ func (c *Core) keepRequestsLocked() {
 	c.requestsKept = r
 }
 
-// movesDoneLocked marks the moves answered so far as done: a Sync that
-// used the answers ended well, and kept the facts they gave. The caller
-// holds c.mu.
-func (c *Core) movesDoneLocked() {
+// answeredLocked are the ids of the moves answered so far, which a Sync
+// starting now uses. The caller holds c.mu.
+func (c *Core) answeredLocked() []string {
+	var ids []string
+	for id := range c.movesYes {
+		ids = append(ids, id)
+	}
+	for id := range c.movesNo {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// movesKeptLocked marks these answers as done: a Sync that used them
+// ended well, and kept the facts they gave, so requests.json need not
+// keep them. Answers given since stay kept. The caller holds c.mu and
+// writes requests.json.
+func (c *Core) movesKeptLocked(ids []string) {
 	if c.movesKept == nil {
 		c.movesKept = map[string]bool{}
 	}
-	for id := range c.movesYes {
+	for _, id := range ids {
 		c.movesKept[id] = true
 	}
-	for id := range c.movesNo {
-		c.movesKept[id] = true
-	}
-	c.keepRequestsLocked()
 }

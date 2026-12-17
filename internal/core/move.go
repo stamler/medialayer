@@ -378,7 +378,9 @@ func (c *Core) followFolder(s source, primary bool, mv *folderMove) {
 
 // finishFolderMove finishes a move of a source's folder that a quit cut
 // short: where the folder moved, the settings follow it; where it
-// didn't, nothing changes. Either way the move is no longer kept.
+// didn't, nothing changes. Either way the move is no longer kept. While
+// it can't be told (the source is offline, or the folder is at both
+// places or neither), the move stays kept and the sync goes on.
 func (c *Core) finishFolderMove(ctx context.Context) error {
 	c.mu.Lock()
 	mv := c.settings.Moving
@@ -412,18 +414,26 @@ func (c *Core) finishFolderMove(ctx context.Context) error {
 	}
 	fromThere, err := c.folderThere(ctx, s, mv.From)
 	if err != nil {
-		return err
+		fs.Errorf(nil, "a move of %s to %s was cut short; it can't be told now where the folder is: %v", mv.From, mv.To, err)
+		return nil
 	}
 	toThere, err := c.folderThere(ctx, s, mv.To)
 	if err != nil {
-		return err
+		fs.Errorf(nil, "a move of %s to %s was cut short; it can't be told now where the folder is: %v", mv.From, mv.To, err)
+		return nil
 	}
-	if toThere && !fromThere {
+	switch {
+	case toThere && !fromThere:
 		if err := c.recordFolder(mv.ID, primary, mv.To); err != nil {
 			return err
 		}
 		fs.Logf(nil, "moved %s to %s, as a move cut short by a quit had done", mv.From, mv.To)
 		c.followFolder(s, primary, mv)
+	case fromThere && !toThere:
+		// It never moved.
+	default:
+		fs.Logf(nil, "a move of %s to %s was cut short, and the folder is at both places or neither; looking again at the next sync", mv.From, mv.To)
+		return nil
 	}
 	return done()
 }

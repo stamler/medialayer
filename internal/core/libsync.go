@@ -649,7 +649,7 @@ var errNoHash = errors.New("MediaLayer hasn't read this file yet; try again afte
 
 // engineSync is one Sync of the Library by the rules: the Primary f and
 // the checked Secondaries. It returns whether it wrote to the Primary.
-func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, targets []target) (bool, error) {
+func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, targets []target) (_ bool, syncErr error) {
 	c.mu.Lock()
 	primary := source{ID: c.primaryID(), Remote: c.primaryRemote(), Folder: c.settings.Folder}
 	device := c.settings.DeviceID
@@ -660,6 +660,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	// Kept in requests.json until this Sync is over, so a quit during it
 	// forgets neither.
 	c.opInFlight, c.pauseInFlight = op, approved
+	answered := c.answeredLocked() // the move answers this Sync uses
 	outside := 0
 	recent, _ := recentSince(c.settings.OutsideRecent, time.Now().Add(-massWindow))
 	for _, r := range recent {
@@ -670,14 +671,22 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		primary.Remote = ""
 	}
 	// A Trash view action waits for the next Sync if this one ends before
-	// it is begun.
-	opBegun := false
+	// it is begun, or is stopped (a quit) before its Catalog is saved.
+	// So does the yes to a pause, when the Sync is stopped.
+	opBegun, opDone := false, false
 	defer func() {
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		if op != nil && !opBegun && c.pendingOp == nil {
+		stopped := ctx.Err() != nil
+		if op != nil && c.pendingOp == nil && (!opBegun || stopped && !opDone) {
 			c.pendingOp = op
 			c.notice = "What you asked in the Trash waits for the next sync, as this one didn't get to it."
+		}
+		if stopped && approved != "" && c.approvedPause == "" {
+			c.approvedPause = approved
+		}
+		if syncErr == nil {
+			c.movesKeptLocked(answered) // their facts are kept: no need to keep the answers
 		}
 		c.opInFlight, c.pauseInFlight = nil, ""
 		c.keepRequestsLocked()
@@ -943,6 +952,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			if err := c.saveCatalog(ctx, f, cat); err != nil {
 				return wrote, fmt.Errorf("save the Catalog: %w", err)
 			}
+			opDone = true
 			syncer.Catalog = cat
 			if pl, in, err = plan(); err != nil {
 				return wrote, err
