@@ -409,10 +409,12 @@ func Open(folder, work, id, device string, now func() time.Time) (*Installation,
 	if !validID(id) {
 		id = in.newID()
 	}
+	firstID := id
 	local, err := Read(work)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, "", err
 	}
+	loaded := local != nil
 	theirs, err := Read(filepath.Join(folder, FileName(id)))
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		// The file is there but can't be read now (not downloaded,
@@ -443,7 +445,30 @@ func Open(folder, work, id, device string, now func() time.Time) (*Installation,
 	}
 	local.Device = device
 	in.DB = local
+	// What a write cut short by a quit left of this Installation's file.
+	for _, x := range []string{firstID, id} {
+		removeTemps(folder, FileName(x))
+		removeTemps(filepath.Dir(work), filepath.Base(work))
+	}
+	// A quit between the working copy and the file in the folder left
+	// the folder behind: it gets the changes now, not with the next one.
+	if loaded && (theirs == nil || id != firstID || local.WrittenAt.After(theirs.WrittenAt)) {
+		if err := local.Write(filepath.Join(folder, FileName(id))); err != nil {
+			in.Pending = true
+		}
+	}
 	return in, id, nil
+}
+
+// removeTemps removes the temporary files that Write leaves when it is
+// cut short, for the file named name in dir.
+func removeTemps(dir, name string) {
+	for _, pat := range []string{"." + name + ".*.tmp", "." + name + ".*.tmp-*"} {
+		old, _ := filepath.Glob(filepath.Join(dir, pat))
+		for _, p := range old {
+			_ = os.Remove(p)
+		}
+	}
 }
 
 // Save writes the working copy, then the file in the Personal Folder.

@@ -88,7 +88,11 @@ func jsonStr(v any) any {
 // SaveCatalog writes c as a new Snapshot at p.
 func SaveCatalog(p string, c *Catalog) error {
 	tmp := filepath.Join(filepath.Dir(p), "."+filepath.Base(p)+".tmp")
-	_ = os.Remove(tmp)
+	// A write cut short by a quit can leave its journal beside the
+	// temporary file: SQLite would take it as this new file's own.
+	for _, x := range []string{tmp, tmp + "-journal", tmp + "-wal", tmp + "-shm"} {
+		_ = os.Remove(x)
+	}
 	db, err := sql.Open("sqlite", tmp)
 	if err != nil {
 		return err

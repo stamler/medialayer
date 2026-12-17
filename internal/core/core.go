@@ -233,6 +233,7 @@ func Open(dataDir, configKey string) (*Core, error) {
 	}
 	c.stream = srv
 	removeStaleDBs(dataDir, filepath.Base(c.dbPath()))
+	removeTemps(dataDir)
 	if c.settings.Folder != "" {
 		if err := c.openDB(); err != nil {
 			return nil, err
@@ -475,6 +476,18 @@ func removeStaleDBs(dataDir, current string) {
 	}
 }
 
+// removeTemps removes what writes cut short by a quit left in the data
+// folder: snapshots and restores being written. It runs at start-up,
+// before any job.
+func removeTemps(dataDir string) {
+	for _, pat := range []string{"snapshots/*.tmp", "snapshots/*.restore", "*.download", "art/*.download", "*.tmp", "*.tmp-journal"} {
+		old, _ := filepath.Glob(filepath.Join(dataDir, filepath.FromSlash(pat)))
+		for _, p := range old {
+			_ = os.Remove(p)
+		}
+	}
+}
+
 // Close stops a running job, waits for it, stops the streaming endpoint
 // and closes the index.
 func (c *Core) Close() error {
@@ -504,8 +517,35 @@ func (c *Core) Close() error {
 
 func writeFileAtomic(path string, b []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, err = f.Write(b)
+	// On disk before the rename, so a power cut never leaves an empty
+	// file under the name.
+	if serr := f.Sync(); err == nil {
+		err = serr
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return err
+	}
+	syncDir(filepath.Dir(path))
+	return nil
+}
+
+// syncDir flushes a folder's entries to disk, so a rename in it lasts a
+// power cut. It is best effort: not every file system allows it.
+func syncDir(dir string) {
+	if d, err := os.Open(dir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
 }

@@ -322,3 +322,51 @@ func TestCopyFromOldFolder(t *testing.T) {
 		t.Errorf("copied %+v", y.DB)
 	}
 }
+
+// A quit between the working copy and the file in the folder: the next
+// Open writes the folder's file, and removes the temporary files a cut
+// write left.
+func TestOpenFinishesASaveCutShort(t *testing.T) {
+	folder := t.TempDir()
+	now := t0
+	c := cat()
+	a := c.RefOf(c.Tracks["A"])
+	work := filepath.Join(t.TempDir(), "work.sqlite")
+	mac, _, err := Open(folder, work, "MAC1", "Mac 1", clock(&now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac.CountPlay(a)
+	if err := mac.Save(); err != nil {
+		t.Fatal(err)
+	}
+	// The next change reached the working copy only.
+	now = t0.Add(time.Hour)
+	mac.CountPlay(a)
+	mac.DB.WrittenAt = now
+	if err := mac.DB.Write(work); err != nil {
+		t.Fatal(err)
+	}
+	stray := filepath.Join(folder, ".MAC1.sqlite.01ABC.tmp")
+	if err := os.WriteFile(stray, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(folder, ".OTHER.sqlite.01ABC.tmp") // another Installation's
+	if err := os.WriteFile(other, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now = t0.Add(2 * time.Hour)
+	if _, id, err := Open(folder, work, "MAC1", "Mac 1", clock(&now)); err != nil || id != "MAC1" {
+		t.Fatal(id, err)
+	}
+	got, err := Read(filepath.Join(folder, "MAC1.sqlite"))
+	if err != nil || len(got.Plays) != 2 {
+		t.Fatalf("the folder's file has %v (%v), want both plays", got, err)
+	}
+	if _, err := os.Stat(stray); !os.IsNotExist(err) {
+		t.Errorf("a cut write's temporary file is still there (%v)", err)
+	}
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("removed another Installation's file: %v", err)
+	}
+}
