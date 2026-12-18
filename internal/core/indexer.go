@@ -33,31 +33,11 @@ const (
 	replica = "gdrive"
 	// repoDir is the repository folder inside the library folder.
 	repoDir = ".medialayer"
-	// maxHeader bounds the FLAC header read, against files with huge
-	// embedded pictures. A cut header still gives tags and STREAMINFO.
-	maxHeader = 16 << 20
 	// indexWorkers is how many files are read at once.
 	indexWorkers = 8
 	// maxFailures is how many failed paths Status keeps.
 	maxFailures = 20
 )
-
-// mediaFormat returns the format the index stores for a path, or "".
-func mediaFormat(p string) string {
-	switch strings.ToLower(path.Ext(p)) {
-	case ".flac":
-		return "flac"
-	case ".mp3":
-		return "mp3"
-	case ".m4a", ".mp4", ".m4b":
-		return "m4a" // ALAC or AAC in MP4
-	case ".caf":
-		return "caf" // ALAC in Apple's Core Audio Format
-	case ".oga", ".ogg":
-		return "oga" // FLAC in Ogg; Vorbis and Opus are skipped
-	}
-	return ""
-}
 
 // index lists the library folder and indexes every new or changed file
 // in its music folder (library.MusicDir).
@@ -88,7 +68,7 @@ func (c *Core) index(ctx context.Context, f fs.Fs) error {
 				cues[o.Remote()] = o
 				continue
 			}
-			if mediaFormat(o.Remote()) == "" {
+			if media.FormatOf(o.Remote()) == "" {
 				continue
 			}
 			objs = append(objs, o)
@@ -603,24 +583,7 @@ func indexFile(ctx context.Context, db *index.DB, pack *artPack, o fs.Object, in
 // helper reads with it too, so its rows are what indexing here would
 // make; a change to what it returns bumps media.ParserVersion.
 func readInfo(ctx context.Context, o fs.Object) (*media.Info, error) {
-	fetch := objectFetch(ctx, o)
-	switch mediaFormat(o.Remote()) {
-	case "flac":
-		header, _, err := media.FLACHeader(fetch, o.Size(), maxHeader)
-		if err != nil {
-			return nil, err
-		}
-		return media.ParseFLAC(header)
-	case "mp3":
-		return media.ParseMP3(fetch, o.Size())
-	case "m4a":
-		return media.ParseMP4(fetch, o.Size())
-	case "caf":
-		return media.ParseCAF(fetch, o.Size())
-	case "oga":
-		return media.ParseOggFLAC(fetch, o.Size(), maxHeader)
-	}
-	return nil, fmt.Errorf("%s: %w", path.Base(o.Remote()), media.ErrUnsupported)
+	return media.ReadInfo(objectFetch(ctx, o), o.Remote(), o.Size())
 }
 
 // readSpan reads r until n bytes or its end, in one buffer of n bytes.

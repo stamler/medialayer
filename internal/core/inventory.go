@@ -29,7 +29,7 @@ type InventoryEntry struct {
 func InventoryFile(ctx context.Context, o fs.Object) InventoryEntry {
 	var e InventoryEntry
 	var errs []string
-	e.Format = mediaFormat(o.Remote())
+	e.Format = media.FormatOf(o.Remote())
 	if e.Format == "" {
 		e.Format = strings.ToLower(strings.TrimPrefix(path.Ext(o.Remote()), "."))
 	} else {
@@ -44,7 +44,9 @@ func InventoryFile(ctx context.Context, o fs.Object) InventoryEntry {
 			errs = append(errs, "audio hash: "+err.Error())
 		}
 		e.AudioSHA256, e.FileSHA256 = audio, file
-		e.Codec = codecOf(e.Format, e.Info)
+		if e.Info != nil {
+			e.Codec = libraryFormat(e.Format, e.Info.BitDepth)
+		}
 	}
 	if e.FileSHA256 == nil && ctx.Err() == nil {
 		sum, err := hashFile(ctx, o)
@@ -55,26 +57,4 @@ func InventoryFile(ctx context.Context, o fs.Object) InventoryEntry {
 	}
 	e.Err = strings.Join(errs, "; ")
 	return e
-}
-
-// codecOf names a track's codec from its format, telling ALAC from AAC
-// in MP4 by bit depth (which AAC has none of).
-func codecOf(format string, info *media.Info) string {
-	if info == nil {
-		return "" // an .ogg of Vorbis, say, or a damaged file
-	}
-	switch format {
-	case "flac", "oga":
-		return "flac"
-	case "mp3":
-		return "mp3"
-	case "caf":
-		return "alac"
-	case "m4a":
-		if info.BitDepth > 0 {
-			return "alac"
-		}
-		return "aac"
-	}
-	return ""
 }

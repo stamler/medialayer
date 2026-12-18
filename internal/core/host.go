@@ -263,7 +263,7 @@ func (h *hostIndex) info(ctx context.Context, db *index.DB, pack *artPack, o fs.
 // it is the image its name says.
 func (h *hostIndex) storeArt(ctx context.Context, pack *artPack, a hostArt, sha []byte) error {
 	img, ok := h.images[a.SHA256]
-	if !ok || img.Size <= 0 || img.Size > maxHeader {
+	if !ok || img.Size <= 0 || img.Size > media.MaxHeader {
 		return fmt.Errorf("not in the inventory's images")
 	}
 	o, err := h.f.NewObject(ctx, hostArtPath(a.SHA256))

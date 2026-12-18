@@ -352,7 +352,7 @@ func (h *hostScanner) scan(ctx context.Context) error {
 			}
 			changes[r.Path], r.Change = r.Change, ""
 			files = append(files, r)
-			if mediaFormat(r.Path) != "" {
+			if media.FormatOf(r.Path) != "" {
 				read = append(read, o)
 			} else {
 				r := &files[len(files)-1]

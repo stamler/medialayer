@@ -26,7 +26,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -112,7 +111,7 @@ func main() {
 	var tracks []fs.Object
 	var trackBytes int64
 	for _, o := range files {
-		if format(o.Remote()) != "" {
+		if media.FormatOf(o.Remote()) != "" {
 			tracks = append(tracks, o)
 			trackBytes += o.Size()
 		}
@@ -281,26 +280,8 @@ func password(host, user string, keychain bool) (string, error) {
 	return p, nil
 }
 
-// format is the indexer's media format for a path (core's mediaFormat).
-func format(p string) string {
-	switch strings.ToLower(path.Ext(p)) {
-	case ".flac":
-		return "flac"
-	case ".mp3":
-		return "mp3"
-	case ".m4a", ".mp4", ".m4b":
-		return "m4a"
-	case ".caf":
-		return "caf"
-	case ".oga", ".ogg":
-		return "oga"
-	}
-	return ""
-}
-
 // parse reads o's header as the indexer does, counting the reads.
 func parse(ctx context.Context, o fs.Object) (reads int, read int64, err error) {
-	const maxHeader = 16 << 20 // as the indexer
 	fetch := func(offset, length int64) ([]byte, error) {
 		if length <= 0 {
 			return nil, nil
@@ -310,21 +291,7 @@ func parse(ctx context.Context, o fs.Object) (reads int, read int64, err error) 
 		read += int64(len(b))
 		return b, err
 	}
-	switch format(o.Remote()) {
-	case "flac":
-		var h []byte
-		if h, _, err = media.FLACHeader(fetch, o.Size(), maxHeader); err == nil {
-			_, err = media.ParseFLAC(h)
-		}
-	case "mp3":
-		_, err = media.ParseMP3(fetch, o.Size())
-	case "m4a":
-		_, err = media.ParseMP4(fetch, o.Size())
-	case "caf":
-		_, err = media.ParseCAF(fetch, o.Size())
-	case "oga":
-		_, err = media.ParseOggFLAC(fetch, o.Size(), maxHeader)
-	}
+	_, err = media.ReadInfo(fetch, o.Remote(), o.Size())
 	return reads, read, err
 }
 

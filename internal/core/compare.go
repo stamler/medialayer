@@ -289,7 +289,7 @@ func musicDir(ctx context.Context, f fs.Fs) (string, error) {
 // compareList lists a folder's media files under dir, its other files,
 // and its media files outside dir apart, leaving out its .medialayer and
 // system files.
-func compareList(ctx context.Context, f fs.Fs, dir string) (media []*cmpFile, rest []fs.Object, outside []*cmpFile, err error) {
+func compareList(ctx context.Context, f fs.Fs, dir string) (tracks []*cmpFile, rest []fs.Object, outside []*cmpFile, err error) {
 	err = walk.ListR(ctx, f, "", true, -1, walk.ListObjects, func(entries fs.DirEntries) error {
 		for _, e := range entries {
 			o, ok := e.(fs.Object)
@@ -297,17 +297,17 @@ func compareList(ctx context.Context, f fs.Fs, dir string) (media []*cmpFile, re
 				continue
 			}
 			switch {
-			case mediaFormat(o.Remote()) != "" && dir != "" && !strings.HasPrefix(o.Remote(), dir+"/"):
+			case media.FormatOf(o.Remote()) != "" && dir != "" && !strings.HasPrefix(o.Remote(), dir+"/"):
 				outside = append(outside, &cmpFile{o: o})
-			case mediaFormat(o.Remote()) != "":
-				media = append(media, &cmpFile{o: o})
+			case media.FormatOf(o.Remote()) != "":
+				tracks = append(tracks, &cmpFile{o: o})
 			default:
 				rest = append(rest, o)
 			}
 		}
 		return nil
 	})
-	return media, rest, outside, err
+	return tracks, rest, outside, err
 }
 
 // systemFile reports files an operating system leaves in folders.

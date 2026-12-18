@@ -188,10 +188,8 @@ func hashAudio(ctx context.Context, o fs.Object) ([]byte, error) {
 // native or in Ogg; the rest after the audio is read too), and nil
 // otherwise or if that rest couldn't be read.
 func hashAudioSum(ctx context.Context, o fs.Object, wantFile bool) (audio, file []byte, err error) {
-	format := mediaFormat(o.Remote())
-	switch format {
-	case "flac", "mp3", "m4a", "caf", "oga":
-	default:
+	format := media.FormatOf(o.Remote())
+	if format == "" {
 		return nil, nil, fmt.Errorf("%s is not an audio file MediaLayer reads", path.Base(o.Remote()))
 	}
 	w := &readWatch{}

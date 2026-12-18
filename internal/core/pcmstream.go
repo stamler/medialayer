@@ -97,7 +97,7 @@ func (s *streamServer) pcmSourceFor(ctx context.Context, id string, o fs.Object,
 	if p != nil && p.version == v {
 		return p.src, nil
 	}
-	src, err := media.OpenFLACSource(objectFetch(ctx, o), o.Size(), maxHeader, format == "oga")
+	src, err := media.OpenFLACSource(objectFetch(ctx, o), o.Size(), media.MaxHeader, format == "oga")
 	if err != nil {
 		return nil, err
 	}

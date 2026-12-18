@@ -10,6 +10,7 @@ import (
 	"github.com/rclone/rclone/fs"
 	"github.com/stamler/medialayer/internal/index"
 	"github.com/stamler/medialayer/internal/library"
+	"github.com/stamler/medialayer/internal/media"
 )
 
 // checkedHash is what the Check after an upload read of a file on the
@@ -27,7 +28,7 @@ const maxCheckedHashes = 50_000
 // rememberChecked keeps the hashes a Check read of fl, a file on the
 // Primary.
 func (c *Core) rememberChecked(fl library.File) {
-	if !library.InMusic(fl.Path) || isImage(fl.Path) || mediaFormat(fl.Path) == "" {
+	if !library.InMusic(fl.Path) || isImage(fl.Path) || media.FormatOf(fl.Path) == "" {
 		return // a file the index has no row for: a cover, a log
 	}
 	h := checkedHash{size: fl.Size, mtime: fl.ModTime.UnixMilli()}

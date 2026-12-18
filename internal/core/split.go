@@ -136,7 +136,7 @@ func (c *Core) splitFile(ctx context.Context, f fs.Fs, db *index.DB, id string) 
 	if err != nil {
 		return fmt.Errorf("%s: %w", loc.Path, err)
 	}
-	src, err := media.OpenFLACSource(objectFetch(ctx, o), o.Size(), maxHeader, loc.Format == "oga")
+	src, err := media.OpenFLACSource(objectFetch(ctx, o), o.Size(), media.MaxHeader, loc.Format == "oga")
 	if err != nil {
 		return fmt.Errorf("%s: %w", loc.Path, err)
 	}
