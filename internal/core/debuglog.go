@@ -128,13 +128,17 @@ func (c *Core) SetTransfers(n int) error {
 // quietHandler logs Proton Drive's "already exists" answer as info, for
 // debug logging only. rclone's Proton backend writes each file by first
 // asking to create it, and on a file that exists that answer comes before
-// it adds a new version; it logged as two errors on every sync.
+// it adds a new version. Its HTTP client logs every failed request twice,
+// once per attempt ("..., Attempt 1") and once when it gives up (the same
+// text alone), so each rewrite of a file, such as the sync lock renewed
+// every two minutes, logged an error.
 type quietHandler struct{ slog.Handler }
 
-// protonExists is how the backend logs that answer to its request, and
-// only that: a returned error with the same code (a folder that exists, a
-// copy that failed) stays an error.
-var protonExists = regexp.MustCompile(`\b422 POST \S+/files: A file or folder with that name already exists \(Code=2500, Status=422\), Attempt \d+`)
+// protonExists is how the HTTP client logs that answer to its request, and
+// only that: a folder that exists (posted to /folders, not /files) and
+// any error the backend returns with the same code (worded otherwise, as
+// a copy that failed) stay errors.
+var protonExists = regexp.MustCompile(`^422 POST \S+/files: A file or folder with that name already exists \(Code=2500, Status=422\)(, Attempt \d+)?$`)
 
 func (h quietHandler) Handle(ctx context.Context, r slog.Record) error {
 	if r.Level > slog.LevelInfo && protonExists.MatchString(r.Message) {
