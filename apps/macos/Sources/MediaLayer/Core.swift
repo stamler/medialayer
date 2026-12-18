@@ -50,6 +50,8 @@ struct CoreStatus: Decodable, Equatable {
         var version: Int? // the index version a synced secondary matches
         /// Sync matches this secondary's paths ignoring case.
         var caseBlind: Bool?
+        /// Files among the last few streamed that were read from it.
+        var playing: [String]?
 
         var name: String { (folder as NSString).lastPathComponent }
     }

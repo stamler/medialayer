@@ -143,6 +143,7 @@ func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id strin
 				http.Error(w, lerr.Error(), http.StatusBadGateway)
 				return
 			}
+			s.noteServed(id, o)
 			if err = s.writePCM(w, r, o, src, l); err == nil {
 				return
 			}

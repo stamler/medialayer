@@ -65,6 +65,10 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	if b := get(id1); !bytes.Equal(b, s1) {
 		t.Errorf("cloud primary: read %d bytes not from the secondary", len(b))
 	}
+	// The status says where the track streams from, for the app's icon.
+	if p := mirrorOf(t, c, "sec1").Playing; len(p) != 1 || p[0] != id1 {
+		t.Errorf("secondary playing = %v, want [%s]", p, id1)
+	}
 	// A copy of another size than the index's is passed over.
 	write(t, filepath.Join(sec, two), p2[:len(p2)-1])
 	if b := get(id2); !bytes.Equal(b, p2) {
@@ -91,6 +95,9 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	}
 	if b := get(id1); !bytes.Equal(b, p1) {
 		t.Errorf("secondary gone: read %d bytes not from the primary", len(b))
+	}
+	if st := c.Status().Sources; len(st[0].Playing) != 2 || st[0].Playing[1] != id1 || len(st[1].Playing) != 0 {
+		t.Errorf("after the fallback: primary playing %v, secondary %v", st[0].Playing, st[1].Playing)
 	}
 	// A secondary that isn't synced on this launch is never read.
 	write(t, filepath.Join(sec, one), s1)

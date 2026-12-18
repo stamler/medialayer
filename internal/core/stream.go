@@ -41,6 +41,7 @@ type streamServer struct {
 	srcFs  map[string]fs.Fs       // secondaries opened for reading, by fsKey
 	down   map[string]time.Time   // secondaries that failed a read, by fsKey (readsource.go)
 	gen    int                    // raised by forgetAll, so a client opened before it isn't kept
+	served []servedFile           // the last files streamed, newest last (readsource.go)
 	heads  map[string]*headStream // parked streams by file id
 	pcm    map[string]*pcmSource  // FLAC headers for decoded streams, by file id
 	closed bool
@@ -198,6 +199,7 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// request replays the probed bytes and carries on with the same cloud
 	// request: one round trip instead of two before the first audio.
 	if head := s.peekHead(id, o, start, end); head != nil {
+		s.noteServed(id, o)
 		w.WriteHeader(status) // a repeated probe: leave the stream parked
 		_, _ = w.Write(head)
 		return
@@ -206,6 +208,7 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer p.close()
 		stop := context.AfterFunc(r.Context(), p.cancel) // the player gave up
 		defer stop()
+		s.noteServed(id, o)
 		w.WriteHeader(status)
 		s.copyFromHead(w, o, p, start, end)
 		return
@@ -223,6 +226,7 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
+		s.noteServed(id, o)
 		w.WriteHeader(status)
 		_, _ = w.Write(p.head)
 		s.parkHead(id, p)
@@ -242,6 +246,7 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = rc.Close() }()
+	s.noteServed(id, o)
 	w.WriteHeader(status)
 	if _, err := io.CopyN(w, rc, end-start+1); err != nil && !errors.Is(err, context.Canceled) {
 		fs.Debugf(o, "stream ended early: %v", err) // usually the player seeking or stopping
@@ -417,6 +422,11 @@ func (s *streamServer) object(ctx context.Context, id string) (fs.Object, string
 		}
 		e.o = o
 	}
+	where := "the primary"
+	if e.src != nil {
+		where = e.src.Folder
+	}
+	fs.Debugf(e.o, "stream: reads from %s", where)
 	s.mu.Lock()
 	if len(s.objs) >= maxCachedObjects {
 		clear(s.objs)

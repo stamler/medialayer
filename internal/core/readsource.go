@@ -171,3 +171,50 @@ func openNext[T any](s *streamServer, ctx context.Context, id string, o fs.Objec
 		o = next
 	}
 }
+
+// servedFile is a file a stream served, and the source it read from
+// ("" for the primary).
+type servedFile struct{ id, source string }
+
+// maxServed bounds streamServer.served: the playing track and the one
+// the player may be loading next, with room to spare.
+const maxServed = 4
+
+// noteServed records that id is being streamed from o, if o is still
+// the cached object that says which source it is on.
+func (s *streamServer) noteServed(id string, o fs.Object) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, ok := s.objs[id]
+	if !ok || e.o != o {
+		return // forgotten meanwhile: where o is from isn't known
+	}
+	src := ""
+	if e.src != nil {
+		src = e.src.ID
+	}
+	for i, f := range s.served {
+		if f.id == id {
+			s.served = append(s.served[:i], s.served[i+1:]...)
+			break
+		}
+	}
+	s.served = append(s.served, servedFile{id, src})
+	if len(s.served) > maxServed {
+		s.served = s.served[1:]
+	}
+}
+
+// playing returns the files last streamed from a source ("" for the
+// primary).
+func (s *streamServer) playing(source string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []string
+	for _, f := range s.served {
+		if f.source == source {
+			out = append(out, f.id)
+		}
+	}
+	return out
+}

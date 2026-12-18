@@ -1163,6 +1163,7 @@ func formatLong(_ ms: Int64) -> String {
 struct SourcesList: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var core: StatusModel
+    @EnvironmentObject var player: Player
     @State private var approving: CoreStatus.Source?
     @State private var choosing: CoreStatus.Source? // an added folder's card, applied by kind
     @State private var promoting: CoreStatus.Source?
@@ -1241,12 +1242,22 @@ struct SourcesList: View {
         } message: { Text(error ?? "") }
     }
 
+    /// Whether the playing track streams from this source.
+    private func playingFrom(_ source: CoreStatus.Source) -> Bool {
+        guard let id = player.current?.fileID else { return false }
+        return source.playing?.contains(id) == true
+    }
+
     private func row(_ source: CoreStatus.Source) -> some View {
         HStack(spacing: 6) {
             SourceIcon(type: source.type).frame(width: 16)
             Text(source.name).fontWeight(source.primary ? .semibold : .regular)
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
+            if playingFrom(source) {
+                Image(systemName: "play.circle.fill").foregroundStyle(.green)
+                    .help("The playing track streams from here")
+            }
             if !source.primary || source.state == "paused" { badge(source) }
         }
         .padding(.horizontal, 7)

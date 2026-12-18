@@ -199,6 +199,10 @@ type SourceStatus struct {
 	// CaseBlind is set for a secondary whose paths sync matches ignoring
 	// case, so paths that differ only by case are not kept there.
 	CaseBlind bool `json:"case_blind,omitempty"`
+	// Playing are the files among the last few streamed that were read
+	// from this source, so the app can mark the one the playing track
+	// comes from.
+	Playing []string `json:"playing,omitempty"`
 	// Choose is set while the card is an added folder's review: its
 	// changes can be applied in part, by kind (ApproveChangesExcept).
 	Choose bool `json:"choose,omitempty"`
@@ -217,13 +221,18 @@ func (c *Core) sourcesLocked() []SourceStatus {
 	out := []SourceStatus{{
 		ID: c.primaryID(), Type: source{Remote: pr}.sourceType(), Remote: pr, Folder: c.settings.Folder, Primary: true,
 	}}
+	playing := func(string) []string { return nil }
+	if c.stream != nil {
+		playing = c.stream.playing
+	}
+	out[0].Playing = playing("")
 	if m := c.mirrors[c.primaryID()]; m != nil && (m.state == MirrorPaused || m.state == MirrorError) {
 		// A pause or stop of the whole Library (libsync.go, reportPlan).
 		out[0].State, out[0].Error = m.state, m.err
 	}
 	for _, s := range c.settings.Secondaries {
 		st := SourceStatus{ID: s.ID, Type: s.sourceType(), Remote: s.Remote, Folder: s.Folder,
-			CaseBlind: s.caseBlind()}
+			CaseBlind: s.caseBlind(), Playing: playing(s.ID)}
 		if m := c.mirrors[s.ID]; m != nil {
 			st.State, st.Error, st.Synced = m.state, m.err, m.synced
 			if m.state == MirrorSyncing {
