@@ -19,6 +19,9 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	if st := mirrorOf(t, c, "sec1"); st.State != MirrorSynced {
 		t.Fatalf("secondary %+v, want synced", st)
 	}
+	if v, _ := c.currentDB().Meta("version_id"); c.settings.Secondaries[0].SyncedVersionID != v {
+		t.Fatalf("synced version id %q, want %q", c.settings.Secondaries[0].SyncedVersionID, v)
+	}
 	idOf := func(p string) string {
 		var id string
 		if err := c.currentDB().SQL().QueryRow(`SELECT id FROM file WHERE path = ?`, p).Scan(&id); err != nil {
@@ -99,7 +102,8 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	if st := c.Status().Sources; len(st[0].Playing) != 2 || st[0].Playing[1] != id1 || len(st[1].Playing) != 0 {
 		t.Errorf("after the fallback: primary playing %v, secondary %v", st[0].Playing, st[1].Playing)
 	}
-	// A secondary that isn't synced on this launch is never read.
+	// After a relaunch (no sync yet on this one) the last sync is
+	// trusted, but not once a sync on this launch failed.
 	write(t, filepath.Join(sec, one), s1)
 	c.stream.forgetAll()
 	c.stream.mu.Lock()
@@ -108,8 +112,20 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	c.mu.Lock()
 	delete(c.mirrors, "sec1")
 	c.mu.Unlock()
+	if b := get(id1); !bytes.Equal(b, s1) {
+		t.Errorf("relaunched: read %d bytes not from the secondary", len(b))
+	}
+	c.setMirror("sec1", func(m *mirrorState) { m.state = MirrorError })
 	if b := get(id1); !bytes.Equal(b, p1) {
-		t.Errorf("not synced this launch: read %d bytes not from the primary", len(b))
+		t.Errorf("sync failed: read %d bytes not from the primary", len(b))
+	}
+	// A secondary last synced to another version is never read.
+	c.setMirror("sec1", func(m *mirrorState) { m.state = MirrorSynced })
+	c.mu.Lock()
+	c.settings.Secondaries[0].SyncedVersionID = "older"
+	c.mu.Unlock()
+	if b := get(id1); !bytes.Equal(b, p1) {
+		t.Errorf("older version: read %d bytes not from the primary", len(b))
 	}
 }
 

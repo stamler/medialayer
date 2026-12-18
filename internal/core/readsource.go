@@ -14,11 +14,13 @@ import (
 // secondary is a faster kind of source and holds a current copy. Writes
 // still go only to the primary.
 //
-// A secondary holds a current copy when a sync on this launch left it
-// matching the index as it is now: its last good sync copied the index's
-// current version, and no file row changed since. Its copy must also be
-// there at the index's size; anything else reads from the next source,
-// and the primary is always last.
+// A secondary holds a current copy when its last good sync, on this
+// launch or an earlier one, copied the index's current version and no
+// file row changed since; a secondary whose sync on this launch paused or
+// failed doesn't. So after a launch the disk plays at once, trusted until
+// the first sync checks it. Its copy must also be there at the index's
+// size; anything else reads from the next source, and the primary is
+// always last.
 
 // readRank orders kinds of source, fastest first, before anything is
 // measured: a local disk or folder, then an SMB server, then a cloud.
@@ -44,8 +46,8 @@ func (c *Core) readSources() []source {
 	if db == nil {
 		return nil
 	}
-	version, err := metaInt(db, "version")
-	if err != nil || version == 0 {
+	versionID, err := db.Meta("version_id")
+	if err != nil || versionID == "" {
 		return nil
 	}
 	if d, err := db.Meta("files_dirty"); err != nil || d == "1" {
@@ -56,8 +58,12 @@ func (c *Core) readSources() []source {
 	primary := readRank(source{Remote: c.primaryRemote()})
 	var out []source
 	for _, s := range c.settings.Secondaries {
-		m := c.mirrors[s.ID]
-		if m == nil || m.version != version || m.state != MirrorSynced {
+		if s.SyncedVersionID != versionID {
+			continue
+		}
+		// A sync under way still counts: it publishes a new version, so
+		// a new version id, before it copies anything.
+		if m := c.mirrors[s.ID]; m != nil && (m.state == MirrorPaused || m.state == MirrorError) {
 			continue
 		}
 		if s.Adopt != "" || readRank(s) >= primary {

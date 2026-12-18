@@ -896,9 +896,8 @@ struct StatusBar: View {
         let s = model.visibleSummary
         HStack(spacing: 10) {
             // What MediaLayer is doing is in the Activity window; the bar
-            // shows only that it is busy, and what needs the user.
-            ActivityButton(now: jobLine, busy: core.status.isBusy || hashing || settling,
-                           problem: problem != nil)
+            // shows only what needs the user.
+            ActivityButton(now: jobLine, problem: problem != nil)
             if let p = problem {
                 Text(p.text).foregroundStyle(p.color).lineLimit(1).help(p.help)
             } else if core.status.job.phase == "waiting", let line = jobLine {
@@ -1008,22 +1007,19 @@ struct StatusBar: View {
     }
 }
 
-/// The bar's Activity button: a spinner while MediaLayer works, a dot
-/// for a problem, and a click opens the timestamped log of what it did.
+/// The bar's Activity button: a still log icon, a dot for a problem, and
+/// a click opens the timestamped log of what it did.
 struct ActivityButton: View {
     var now: String?
-    var busy: Bool
     var problem: Bool
     @State private var showing = false
 
     var body: some View {
         Button { showing.toggle() } label: {
             ZStack(alignment: .topTrailing) {
-                if busy {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: "clock.arrow.circlepath").foregroundStyle(.secondary)
-                }
+                // Always still, even while MediaLayer works: a spinner
+                // reads as something to wait for.
+                Image(systemName: "list.bullet.rectangle").foregroundStyle(.secondary)
                 if problem {
                     Circle().fill(.red).frame(width: 6, height: 6).offset(x: 3, y: -2)
                 }

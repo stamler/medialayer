@@ -294,10 +294,13 @@ and work on it continues after the AppKit table.
     cache needs.
     - **Choosing a source.** For each read the core picks the fastest
       available source that holds a current copy of the file. A
-      secondary counts as current only for files that a sync completed
-      on this launch found matching the primary's (the same size and
-      content check sync already makes); anything else, or a secondary
-      not yet synced this launch, reads from the primary.
+      secondary counts as current while the index is still the version
+      its last good sync copied to it, on this launch or an earlier one,
+      and no file changed since; one whose sync on this launch paused or
+      failed doesn't. So the disk plays at once after a launch, trusted
+      until the first sync checks it (Dean's choice, 2026-12-18: changes
+      still start from the primary and settle). Its copy must also be
+      there at the index's size. Anything else reads from the primary.
     - **Fastest, before anything is measured.** A fixed order by kind of
       source: a local disk or folder, then a server on the local network
       (SMB), then a cloud. A source that fails to open is passed over
