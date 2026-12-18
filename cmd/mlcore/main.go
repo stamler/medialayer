@@ -53,6 +53,20 @@ func errStr(err error) *C.char {
 	return cstr(err.Error())
 }
 
+// withJSON reads arg as JSON into a T and calls do with it, returning
+// the error as errStr does.
+func withJSON[T any](arg *C.char, do func(*core.Core, T) error) *C.char {
+	c, err := get()
+	if err != nil {
+		return errStr(err)
+	}
+	var v T
+	if err := json.Unmarshal([]byte(C.GoString(arg)), &v); err != nil {
+		return errStr(err)
+	}
+	return errStr(do(c, v))
+}
+
 func jsonStr(v any) *C.char {
 	b, err := json.Marshal(v)
 	if err != nil {
@@ -288,15 +302,7 @@ func MLApproveChanges(id *C.char) *C.char {
 //
 //export MLApproveChangesExcept
 func MLApproveChangesExcept(id, skipJSON *C.char) *C.char {
-	c, err := get()
-	if err != nil {
-		return errStr(err)
-	}
-	var skip []string
-	if err := json.Unmarshal([]byte(C.GoString(skipJSON)), &skip); err != nil {
-		return errStr(err)
-	}
-	return errStr(c.ApproveChangesExcept(C.GoString(id), skip))
+	return withJSON(skipJSON, func(c *core.Core, v []string) error { return c.ApproveChangesExcept(C.GoString(id), v) })
 }
 
 // MLPendingChanges is the last sync's plan for a source, file by file:
@@ -439,15 +445,7 @@ func MLDeletePlaylist(id *C.char) *C.char {
 //
 //export MLAddToPlaylist
 func MLAddToPlaylist(id, fileIDsJSON *C.char, before C.int) *C.char {
-	c, err := get()
-	if err != nil {
-		return errStr(err)
-	}
-	var ids []string
-	if err := json.Unmarshal([]byte(C.GoString(fileIDsJSON)), &ids); err != nil {
-		return errStr(err)
-	}
-	return errStr(c.AddToPlaylist(C.GoString(id), ids, int(before)))
+	return withJSON(fileIDsJSON, func(c *core.Core, v []string) error { return c.AddToPlaylist(C.GoString(id), v, int(before)) })
 }
 
 // MLRemoveFromPlaylist removes the items at the positions given as a
@@ -455,15 +453,7 @@ func MLAddToPlaylist(id, fileIDsJSON *C.char, before C.int) *C.char {
 //
 //export MLRemoveFromPlaylist
 func MLRemoveFromPlaylist(id, positionsJSON *C.char) *C.char {
-	c, err := get()
-	if err != nil {
-		return errStr(err)
-	}
-	var positions []int
-	if err := json.Unmarshal([]byte(C.GoString(positionsJSON)), &positions); err != nil {
-		return errStr(err)
-	}
-	return errStr(c.RemoveFromPlaylist(C.GoString(id), positions))
+	return withJSON(positionsJSON, func(c *core.Core, v []int) error { return c.RemoveFromPlaylist(C.GoString(id), v) })
 }
 
 // MLMovePlaylistItems moves the items at the positions given as a JSON
@@ -472,15 +462,7 @@ func MLRemoveFromPlaylist(id, positionsJSON *C.char) *C.char {
 //
 //export MLMovePlaylistItems
 func MLMovePlaylistItems(id, positionsJSON *C.char, before C.int) *C.char {
-	c, err := get()
-	if err != nil {
-		return errStr(err)
-	}
-	var positions []int
-	if err := json.Unmarshal([]byte(C.GoString(positionsJSON)), &positions); err != nil {
-		return errStr(err)
-	}
-	return errStr(c.MovePlaylistItems(C.GoString(id), positions, int(before)))
+	return withJSON(positionsJSON, func(c *core.Core, v []int) error { return c.MovePlaylistItems(C.GoString(id), v, int(before)) })
 }
 
 // MLRemoveMissingFromPlaylist removes the items whose file is missing
@@ -513,15 +495,7 @@ func MLTrash() *C.char {
 //
 //export MLDeleteTracks
 func MLDeleteTracks(fileIDsJSON *C.char) *C.char {
-	c, err := get()
-	if err != nil {
-		return errStr(err)
-	}
-	var ids []string
-	if err := json.Unmarshal([]byte(C.GoString(fileIDsJSON)), &ids); err != nil {
-		return errStr(err)
-	}
-	return errStr(c.DeleteTracks(ids))
+	return withJSON(fileIDsJSON, (*core.Core).DeleteTracks)
 }
 
 // MLSplitTracks splits the files of the tracks given as a JSON array of
@@ -531,15 +505,7 @@ func MLDeleteTracks(fileIDsJSON *C.char) *C.char {
 //
 //export MLSplitTracks
 func MLSplitTracks(idsJSON *C.char) *C.char {
-	c, err := get()
-	if err != nil {
-		return errStr(err)
-	}
-	var ids []string
-	if err := json.Unmarshal([]byte(C.GoString(idsJSON)), &ids); err != nil {
-		return errStr(err)
-	}
-	return errStr(c.SplitTracks(ids))
+	return withJSON(idsJSON, (*core.Core).SplitTracks)
 }
 
 // MLRestoreFromTrash puts back the Trash view's entries given as a JSON
@@ -547,15 +513,7 @@ func MLSplitTracks(idsJSON *C.char) *C.char {
 //
 //export MLRestoreFromTrash
 func MLRestoreFromTrash(idsJSON *C.char) *C.char {
-	c, err := get()
-	if err != nil {
-		return errStr(err)
-	}
-	var ids []int64
-	if err := json.Unmarshal([]byte(C.GoString(idsJSON)), &ids); err != nil {
-		return errStr(err)
-	}
-	return errStr(c.RestoreFromTrash(ids))
+	return withJSON(idsJSON, (*core.Core).RestoreFromTrash)
 }
 
 // MLEmptyTrash deletes the Trash view's entries given as a JSON array of
@@ -563,15 +521,7 @@ func MLRestoreFromTrash(idsJSON *C.char) *C.char {
 //
 //export MLEmptyTrash
 func MLEmptyTrash(idsJSON *C.char) *C.char {
-	c, err := get()
-	if err != nil {
-		return errStr(err)
-	}
-	var ids []int64
-	if err := json.Unmarshal([]byte(C.GoString(idsJSON)), &ids); err != nil {
-		return errStr(err)
-	}
-	return errStr(c.EmptyTrash(ids))
+	return withJSON(idsJSON, (*core.Core).EmptyTrash)
 }
 
 // MLPlaylists returns the playlists of the Personal Folder as JSON:
