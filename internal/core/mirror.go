@@ -75,11 +75,6 @@ type source struct {
 	// out when applying an added folder's changes (ApproveChangesExcept):
 	// the next sync does the rest, then the folder is reviewed again.
 	AdoptSkip []string `json:"adopt_skip,omitempty"`
-	// SyncedVersionID is the index version (its "version_id") that the
-	// last sync to end with the secondary synced copied to it, on this
-	// launch or an earlier one. While the index is still that version,
-	// streams may read from it (readsource.go).
-	SyncedVersionID string `json:"synced_version_id,omitempty"`
 }
 
 // States of a source's Adopt.
@@ -866,7 +861,6 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 			return
 		}
 		c.setMirror(s.ID, func(m *mirrorState) { m.state, m.err, m.approved = MirrorError, err.Error(), "" })
-		c.markSynced(s.ID, "")
 	}
 	var targets []target
 	for _, s := range secs {
@@ -965,7 +959,9 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 			return err
 		}
 		b, _ := json.Marshal(m)
-		if err := putBytes(ctx, t.dst, repoDir+"/member.json", b); err != nil {
+		err := putBytes(ctx, t.dst, repoDir+"/member.json", b)
+		c.stream.memberChanged(t.s) // "copying" while it copies: not read from meanwhile
+		if err != nil {
 			return fmt.Errorf("write member.json: %w", err)
 		}
 		return nil
@@ -1025,7 +1021,6 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 		}
 		c.mu.Unlock()
 		if state == MirrorError {
-			c.markSynced(t.s.ID, "")
 			continue
 		}
 		if err := c.mirrorRepo(ctx, t.dst, repo, version, t.theirs); err != nil {
@@ -1040,10 +1035,8 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 		case MirrorSynced:
 			m.State, m.Snapshot, m.Version, m.VersionID, m.SyncedAt = "synced", snapName, version, t.versionID, time.Now().UTC()
 			c.setMirror(t.s.ID, func(ms *mirrorState) { ms.version = version })
-			c.markSynced(t.s.ID, t.versionID)
 		case MirrorPaused:
 			m.State = "paused"
-			c.markSynced(t.s.ID, "") // it differs: not trusted after a relaunch either
 		}
 		if err := writeMember(t, m); err != nil {
 			if errors.Is(err, errLeaseLost) {
@@ -1172,20 +1165,6 @@ func (c *Core) markWritten(id string) {
 	for i := range c.settings.Secondaries {
 		if c.settings.Secondaries[i].ID == id && !c.settings.Secondaries[i].Written {
 			c.settings.Secondaries[i].Written = true
-			if err := c.saveSettings(); err != nil {
-				fs.Errorf(nil, "save settings: %v", err)
-			}
-		}
-	}
-}
-
-// markSynced records the index version a secondary was left matching.
-func (c *Core) markSynced(id, versionID string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for i := range c.settings.Secondaries {
-		if s := &c.settings.Secondaries[i]; s.ID == id && s.SyncedVersionID != versionID {
-			s.SyncedVersionID = versionID
 			if err := c.saveSettings(); err != nil {
 				fs.Errorf(nil, "save settings: %v", err)
 			}

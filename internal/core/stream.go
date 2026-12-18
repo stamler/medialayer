@@ -37,13 +37,14 @@ type streamServer struct {
 	host  string // "127.0.0.1:<port>"
 
 	mu     sync.Mutex
-	objs   map[string]objEntry    // by file id: avoids a lookup per request
-	srcFs  map[string]fs.Fs       // secondaries opened for reading, by fsKey
-	down   map[string]time.Time   // secondaries that failed a read, by fsKey (readsource.go)
-	gen    int                    // raised by forgetAll, so a client opened before it isn't kept
-	served []servedFile           // the last files streamed, newest last (readsource.go)
-	heads  map[string]*headStream // parked streams by file id
-	pcm    map[string]*pcmSource  // FLAC headers for decoded streams, by file id
+	objs   map[string]objEntry     // by file id: avoids a lookup per request
+	srcFs  map[string]fs.Fs        // secondaries opened for reading, by fsKey
+	down   map[string]time.Time    // secondaries that failed a read, by fsKey (readsource.go)
+	gen    int                     // raised by forgetAll, so a client opened before it isn't kept
+	served []servedFile            // the last files streamed, newest last (readsource.go)
+	member map[string]memberRecord // secondaries' member.json, read once, by fsKey
+	heads  map[string]*headStream  // parked streams by file id
+	pcm    map[string]*pcmSource   // FLAC headers for decoded streams, by file id
 	closed bool
 
 	// prepares bounds background lookups; preparing holds the ids in flight.
@@ -72,6 +73,7 @@ func startStreamServer(c *Core) (*streamServer, error) {
 		objs:      map[string]objEntry{},
 		srcFs:     map[string]fs.Fs{},
 		down:      map[string]time.Time{},
+		member:    map[string]memberRecord{},
 		heads:     map[string]*headStream{},
 		pcm:       map[string]*pcmSource{},
 		prepares:  make(chan struct{}, 2),
@@ -407,7 +409,7 @@ func (s *streamServer) object(ctx context.Context, id string) (fs.Object, string
 	e = objEntry{from: from}
 	for i := range srcs {
 		if o := s.secondaryObject(ctx, srcs[i], loc.Path, loc.Size); o != nil {
-			e.o, e.src = o, &srcs[i]
+			e.o, e.src = o, &srcs[i].source
 			break
 		}
 	}
@@ -439,13 +441,15 @@ func (s *streamServer) object(ctx context.Context, id string) (fs.Object, string
 // sourcesKey names the sources a lookup could choose from: srcs that
 // aren't passed over, in order. A cached object serves while it is
 // unchanged.
-func (s *streamServer) sourcesKey(srcs []source) string {
+func (s *streamServer) sourcesKey(srcs []readSource) string {
 	var b strings.Builder
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range srcs {
-		if k := fsKey(r); time.Since(s.down[k]) >= passOverFor {
+		if k := fsKey(r.source); time.Since(s.down[k]) >= passOverFor {
 			b.WriteString(k)
+			b.WriteByte(0)
+			b.WriteString(r.confirm)
 			b.WriteByte('\n')
 		}
 	}
@@ -458,6 +462,7 @@ func (s *streamServer) forgetAll() {
 	s.mu.Lock()
 	clear(s.objs)
 	clear(s.srcFs)
+	clear(s.member)
 	s.gen++
 	s.mu.Unlock()
 }

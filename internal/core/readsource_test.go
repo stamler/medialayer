@@ -19,9 +19,6 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	if st := mirrorOf(t, c, "sec1"); st.State != MirrorSynced {
 		t.Fatalf("secondary %+v, want synced", st)
 	}
-	if v, _ := c.currentDB().Meta("version_id"); c.settings.Secondaries[0].SyncedVersionID != v {
-		t.Fatalf("synced version id %q, want %q", c.settings.Secondaries[0].SyncedVersionID, v)
-	}
 	idOf := func(p string) string {
 		var id string
 		if err := c.currentDB().SQL().QueryRow(`SELECT id FROM file WHERE path = ?`, p).Scan(&id); err != nil {
@@ -93,6 +90,10 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	}
 	// The disk goes away with the secondary's object cached: the open
 	// fails, and the same request reads the primary.
+	member, err := os.ReadFile(filepath.Join(sec, ".medialayer/member.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := os.RemoveAll(sec); err != nil {
 		t.Fatal(err)
 	}
@@ -105,6 +106,7 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	// After a relaunch (no sync yet on this one) the last sync is
 	// trusted, but not once a sync on this launch failed.
 	write(t, filepath.Join(sec, one), s1)
+	write(t, filepath.Join(sec, ".medialayer/member.json"), member)
 	c.stream.forgetAll()
 	c.stream.mu.Lock()
 	clear(c.stream.down)
@@ -119,13 +121,16 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	if b := get(id1); !bytes.Equal(b, p1) {
 		t.Errorf("sync failed: read %d bytes not from the primary", len(b))
 	}
-	// A secondary last synced to another version is never read.
+	// After a relaunch, a secondary whose member.json names another
+	// version is never read.
 	c.setMirror("sec1", func(m *mirrorState) { m.state = MirrorSynced })
 	c.mu.Lock()
-	c.settings.Secondaries[0].SyncedVersionID = "older"
+	delete(c.mirrors, "sec1")
 	c.mu.Unlock()
+	c.stream.forgetAll()
+	write(t, filepath.Join(sec, ".medialayer/member.json"), bytes.Replace(member, []byte(`"version_id":"`), []byte(`"version_id":"x`), 1))
 	if b := get(id1); !bytes.Equal(b, p1) {
-		t.Errorf("older version: read %d bytes not from the primary", len(b))
+		t.Errorf("member.json at another version: read %d bytes not from the primary", len(b))
 	}
 }
 
