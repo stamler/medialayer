@@ -191,8 +191,9 @@ func (c *Core) SetSMBPassword(remote, password string) {
 	// Folders on this server opened with the old password open again.
 	if c.primaryRemote() == remote {
 		c.fsys = nil
-		c.stream.forgetAll()
 	}
+	c.stream.forgetAll() // and the secondaries it reads from
+
 	if c.jobFs != nil {
 		for k := range c.jobFs {
 			if strings.HasPrefix(k, remote+"\x00") {

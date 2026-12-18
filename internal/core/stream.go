@@ -37,7 +37,10 @@ type streamServer struct {
 	host  string // "127.0.0.1:<port>"
 
 	mu     sync.Mutex
-	objs   map[string]fs.Object   // by file id: avoids a lookup per request
+	objs   map[string]objEntry    // by file id: avoids a lookup per request
+	srcFs  map[string]fs.Fs       // secondaries opened for reading, by fsKey
+	down   map[string]time.Time   // secondaries that failed a read, by fsKey (readsource.go)
+	gen    int                    // raised by forgetAll, so a client opened before it isn't kept
 	heads  map[string]*headStream // parked streams by file id
 	pcm    map[string]*pcmSource  // FLAC headers for decoded streams, by file id
 	closed bool
@@ -65,7 +68,9 @@ func startStreamServer(c *Core) (*streamServer, error) {
 		ln:        ln,
 		token:     hex.EncodeToString(tok),
 		host:      ln.Addr().String(),
-		objs:      map[string]fs.Object{},
+		objs:      map[string]objEntry{},
+		srcFs:     map[string]fs.Fs{},
+		down:      map[string]time.Time{},
 		heads:     map[string]*headStream{},
 		pcm:       map[string]*pcmSource{},
 		prepares:  make(chan struct{}, 2),
@@ -100,7 +105,7 @@ func (s *streamServer) close() {
 // through the list) the request is dropped.
 func (s *streamServer) prepare(id string) {
 	s.mu.Lock()
-	if s.closed || s.objs[id] != nil || s.preparing[id] {
+	if _, ok := s.objs[id]; s.closed || ok || s.preparing[id] {
 		s.mu.Unlock()
 		return
 	}
@@ -206,13 +211,15 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if start == 0 && end < headProbeMax && end < size-1 {
-		p, err := openHead(r.Context(), o, end+1)
+		p, o, err := openNext(s, r.Context(), id, o, func(o fs.Object) (*headStream, error) {
+			return openHead(r.Context(), o, end+1)
+		})
+		h.Set("Last-Modified", o.ModTime(r.Context()).UTC().Format(http.TimeFormat))
 		if err != nil && r.Context().Err() != nil {
 			return // the player cancelled the probe; nothing went wrong
 		}
 		if err != nil {
-			s.forget(id) // the file may have changed or moved
-			fs.Errorf(o, "stream: %v", err)
+			fs.Errorf(o, "stream: %v", err) // openNext forgot the object
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
@@ -222,13 +229,15 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rc, err := o.Open(r.Context(), &fs.RangeOption{Start: start, End: end})
+	rc, o, err := openNext(s, r.Context(), id, o, func(o fs.Object) (io.ReadCloser, error) {
+		return o.Open(r.Context(), &fs.RangeOption{Start: start, End: end})
+	})
+	h.Set("Last-Modified", o.ModTime(r.Context()).UTC().Format(http.TimeFormat))
 	if err != nil && r.Context().Err() != nil {
 		return // the player cancelled the request
 	}
 	if err != nil {
-		s.forget(id) // the file may have changed or moved
-		fs.Errorf(o, "stream: %v", err)
+		fs.Errorf(o, "stream: %v", err) // openNext forgot the object
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -362,7 +371,17 @@ func (s *streamServer) copyFromHead(w io.Writer, o fs.Object, p *headStream, sta
 	}
 }
 
-// object finds the cloud object for a file id.
+// objEntry is a file's object, the secondary it is on (nil for the
+// primary), and the sources it was chosen from (sourcesKey).
+type objEntry struct {
+	o    fs.Object
+	src  *source
+	from string
+}
+
+// object finds the object to read a file id from: on the fastest
+// secondary that holds a current copy (readsource.go), or else on the
+// primary.
 func (s *streamServer) object(ctx context.Context, id string) (fs.Object, string, error) {
 	db := s.c.currentDB()
 	if db == nil {
@@ -372,33 +391,64 @@ func (s *streamServer) object(ctx context.Context, id string) (fs.Object, string
 	if err != nil {
 		return nil, "", fmt.Errorf("file %s not in the index: %w", id, err)
 	}
+	srcs := s.c.readSources()
+	from := s.sourcesKey(srcs)
 	s.mu.Lock()
-	o := s.objs[id]
+	e, ok := s.objs[id]
 	s.mu.Unlock()
-	if o != nil && o.Size() == loc.Size && o.Remote() == loc.Path {
-		return o, loc.Format, nil
+	if ok && e.o.Size() == loc.Size && e.o.Remote() == loc.Path && e.from == from {
+		return e.o, loc.Format, nil
 	}
-	f, err := s.c.libraryFs(ctx)
-	if err != nil {
-		return nil, "", err
+	e = objEntry{from: from}
+	for i := range srcs {
+		if o := s.secondaryObject(ctx, srcs[i], loc.Path, loc.Size); o != nil {
+			e.o, e.src = o, &srcs[i]
+			break
+		}
 	}
-	o, err = f.NewObject(ctx, loc.Path)
-	if err != nil {
-		return nil, "", err
+	if e.o == nil {
+		f, err := s.c.libraryFs(ctx)
+		if err != nil {
+			return nil, "", err
+		}
+		o, err := f.NewObject(ctx, loc.Path)
+		if err != nil {
+			return nil, "", err
+		}
+		e.o = o
 	}
 	s.mu.Lock()
 	if len(s.objs) >= maxCachedObjects {
 		clear(s.objs)
 	}
-	s.objs[id] = o
+	s.objs[id] = e
 	s.mu.Unlock()
-	return o, loc.Format, nil
+	return e.o, loc.Format, nil
 }
 
-// forgetAll drops the cached objects, as when the primary changes.
+// sourcesKey names the sources a lookup could choose from: srcs that
+// aren't passed over, in order. A cached object serves while it is
+// unchanged.
+func (s *streamServer) sourcesKey(srcs []source) string {
+	var b strings.Builder
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range srcs {
+		if k := fsKey(r); time.Since(s.down[k]) >= passOverFor {
+			b.WriteString(k)
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+// forgetAll drops the cached objects and secondaries' clients, as when
+// the primary changes or a password does.
 func (s *streamServer) forgetAll() {
 	s.mu.Lock()
 	clear(s.objs)
+	clear(s.srcFs)
+	s.gen++
 	s.mu.Unlock()
 }
 

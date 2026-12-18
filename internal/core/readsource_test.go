@@ -1,0 +1,113 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestStreamReadsFromFasterSecondary(t *testing.T) {
+	ctx := context.Background()
+	c, lib, sec := newMirrorCore(t)
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if st := mirrorOf(t, c, "sec1"); st.State != MirrorSynced {
+		t.Fatalf("secondary %+v, want synced", st)
+	}
+	idOf := func(p string) string {
+		var id string
+		if err := c.currentDB().SQL().QueryRow(`SELECT id FROM file WHERE path = ?`, p).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	get := func(id string) []byte {
+		t.Helper()
+		resp, err := http.Get(c.Status().StreamBase + id + ".flac")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		b, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 {
+			t.Fatalf("status %d: %s", resp.StatusCode, b)
+		}
+		return b
+	}
+	// The secondary's copy is marked, keeping its size, to tell which
+	// source a stream read.
+	mark := func(rel string) (primary, marked []byte) {
+		t.Helper()
+		primary, _ = os.ReadFile(filepath.Join(lib, rel))
+		marked = bytes.Repeat([]byte{'s'}, len(primary))
+		write(t, filepath.Join(sec, rel), marked)
+		return primary, marked
+	}
+	one, two := "audio/music/A/Album/01.flac", "audio/music/A/Album/02.flac"
+	p1, s1 := mark(one)
+	p2, _ := mark(two)
+	id1, id2 := idOf(one), idOf(two)
+
+	// A local primary is as fast as a local secondary: it is read.
+	if b := get(id1); !bytes.Equal(b, p1) {
+		t.Errorf("local primary: read %d bytes not from the primary", len(b))
+	}
+	// A cloud primary: the local secondary is read instead.
+	c.mu.Lock()
+	c.settings.PrimaryRemote = "gdrive"
+	c.mu.Unlock()
+	c.stream.forgetAll()
+	if b := get(id1); !bytes.Equal(b, s1) {
+		t.Errorf("cloud primary: read %d bytes not from the secondary", len(b))
+	}
+	// A copy of another size than the index's is passed over.
+	write(t, filepath.Join(sec, two), p2[:len(p2)-1])
+	if b := get(id2); !bytes.Equal(b, p2) {
+		t.Errorf("short copy: read %d bytes not from the primary", len(b))
+	}
+	// Once file rows change, the secondary isn't current until it syncs.
+	db := c.currentDB()
+	if err := db.SetMeta("files_dirty", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if b := get(id1); !bytes.Equal(b, p1) {
+		t.Errorf("index changed: read %d bytes not from the primary", len(b))
+	}
+	if err := db.SetMeta("files_dirty", "0"); err != nil {
+		t.Fatal(err)
+	}
+	if b := get(id1); !bytes.Equal(b, s1) {
+		t.Errorf("index as synced: read %d bytes not from the secondary", len(b))
+	}
+	// The disk goes away with the secondary's object cached: the open
+	// fails, and the same request reads the primary.
+	if err := os.RemoveAll(sec); err != nil {
+		t.Fatal(err)
+	}
+	if b := get(id1); !bytes.Equal(b, p1) {
+		t.Errorf("secondary gone: read %d bytes not from the primary", len(b))
+	}
+	// A secondary that isn't synced on this launch is never read.
+	write(t, filepath.Join(sec, one), s1)
+	c.stream.forgetAll()
+	c.stream.mu.Lock()
+	clear(c.stream.down)
+	c.stream.mu.Unlock()
+	c.mu.Lock()
+	delete(c.mirrors, "sec1")
+	c.mu.Unlock()
+	if b := get(id1); !bytes.Equal(b, p1) {
+		t.Errorf("not synced this launch: read %d bytes not from the primary", len(b))
+	}
+}
+
+func TestReadRank(t *testing.T) {
+	if readRank(source{}) != 0 || readRank(source{Remote: localPrimary}) != 0 || readRank(source{Remote: "gdrive"}) != 2 {
+		t.Error("wrong ranks")
+	}
+}

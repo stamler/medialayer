@@ -132,33 +132,46 @@ func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id strin
 			return
 		}
 	}
-	src, err := s.pcmSourceFor(ctx, id, o, format)
-	if err == nil {
-		first, last := partSamples(src.Info.SampleRate, startFrame, endFrame, src.Total)
-		var l wavLayout
-		if l, err = newWAVLayout(src, first, last); err == nil {
-			s.writePCM(w, r, o, src, l)
+	for {
+		src, err := s.pcmSourceFor(ctx, id, o, format)
+		if err == nil {
+			first, last := partSamples(src.Info.SampleRate, startFrame, endFrame, src.Total)
+			var l wavLayout
+			l, lerr := newWAVLayout(src, first, last)
+			if lerr != nil { // the file's own fault, wherever it is read from
+				fs.Errorf(o, "stream decoded: %v", lerr)
+				http.Error(w, lerr.Error(), http.StatusBadGateway)
+				return
+			}
+			if err = s.writePCM(w, r, o, src, l); err == nil {
+				return
+			}
+		}
+		if ctx.Err() != nil {
 			return
 		}
-	}
-	if ctx.Err() != nil {
+		s.mu.Lock()
+		delete(s.pcm, id)
+		s.mu.Unlock()
+		if next := s.failed(ctx, id, o); next != nil {
+			o = next // a secondary failed: read the next source
+			continue
+		}
+		fs.Errorf(o, "stream decoded: %v", err)
+		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	s.forget(id)
-	s.mu.Lock()
-	delete(s.pcm, id)
-	s.mu.Unlock()
-	fs.Errorf(o, "stream decoded: %v", err)
-	http.Error(w, err.Error(), http.StatusBadGateway)
 }
 
-func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Object, src *media.FLACSource, l wavLayout) {
+// writePCM answers the request from src. It returns an error, having
+// written nothing, if the audio can't be read from o.
+func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Object, src *media.FLACSource, l wavLayout) error {
 	ctx := r.Context()
 	start, end, partial, err := parseRange(r.Header.Get("Range"), l.size)
 	if err != nil {
 		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", l.size))
 		http.Error(w, err.Error(), http.StatusRequestedRangeNotSatisfiable)
-		return
+		return nil
 	}
 	h := w.Header()
 	h.Set("Accept-Ranges", "bytes")
@@ -172,7 +185,7 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 	}
 	if r.Method == http.MethodHead {
 		w.WriteHeader(status)
-		return
+		return nil
 	}
 
 	// Find the first frame before answering, so a failure is an error.
@@ -196,21 +209,17 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 	}()
 	if end >= wavHeaderLen {
 		if frames, err = src.Seek(open, sample); err != nil {
-			if ctx.Err() == nil {
-				fs.Errorf(o, "stream decoded: seek to sample %d: %v", sample, err)
-				http.Error(w, err.Error(), http.StatusBadGateway)
-			}
-			return
+			return fmt.Errorf("seek to sample %d: %w", sample, err)
 		}
 	}
 	w.WriteHeader(status)
 	if start < wavHeaderLen {
 		if _, err := w.Write(l.header[start:min(end+1, wavHeaderLen)]); err != nil {
-			return
+			return nil
 		}
 	}
 	if frames == nil {
-		return
+		return nil
 	}
 	left := end + 1 - max(start, wavHeaderLen) // bytes still to send
 	skip := from % l.frameBytes                // of the first sample
@@ -249,7 +258,7 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 		if first > sample { // samples lost to a damaged frame
 			gap := min(int64(first-sample)*l.frameBytes-skip, left)
 			if !silence(gap) {
-				return
+				return nil
 			}
 			left -= gap
 			sample, skip = first, 0
@@ -259,7 +268,7 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 		skip = 0
 		out = out[:min(int64(len(out)), left)]
 		if _, err := w.Write(out); err != nil {
-			return // the player stopped or seeked
+			return nil // the player stopped or seeked
 		}
 		left -= int64(len(out))
 		sample = first + uint64(n)
@@ -267,6 +276,7 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 	// A stream that ends early (a damaged file) ends in silence, so the
 	// length matches what the header said; so does the pad byte.
 	silence(left)
+	return nil
 }
 
 // partSamples converts a track's place in CD frames (1/75 s; end -1 for
