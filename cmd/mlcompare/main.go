@@ -6,7 +6,7 @@
 //
 // Each folder is a path on this computer, or an SMB share's folder as
 // smb://user@host[:port]/share/folder. The password comes from
-// SMB_PASSWORD, the macOS keychain (-keychain, Finder's saved one), or
+// SMB_PASSWORD, the macOS keychain (-keychain: the app's saved one, or Finder's), or
 // the terminal. A folder on this computer is read in full for audio
 // hashes and tags; an SMB folder only through its host helper's
 // inventory, if mlhost runs there, and otherwise by path and size.
@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"sort"
@@ -33,10 +32,10 @@ import (
 	_ "github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/backend/smb"
 	"github.com/rclone/rclone/fs"
-	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/config/obscure"
 
+	"github.com/stamler/medialayer/internal/cli"
 	"github.com/stamler/medialayer/internal/core"
 	"github.com/stamler/medialayer/internal/readonly"
 )
@@ -45,7 +44,7 @@ func main() {
 	primary := flag.String("primary", "", "the library's primary folder: a path, or smb://user@host/share/folder")
 	other := flag.String("other", "", "the folder to compare with it")
 	out := flag.String("out", "", "write every file's group to this file (.tsv, or .json for JSON)")
-	keychain := flag.Bool("keychain", false, "read SMB passwords from the macOS keychain (Finder's saved ones)")
+	keychain := flag.Bool("keychain", false, "read SMB passwords from the macOS keychain (the app's saved ones, or Finder's)")
 	readPrimary := flag.Bool("read-primary", false, "read the primary's files for audio hashes even over SMB (slow)")
 	readOther := flag.Bool("read-other", false, "read the other folder's files even over SMB (slow)")
 	flag.Parse()
@@ -141,7 +140,7 @@ func open(ctx context.Context, what, where string, keychain bool) (fs.Fs, bool, 
 	pass, ok := u.User.Password()
 	if !ok {
 		var err error
-		if pass, err = password(host, user, keychain); err != nil {
+		if pass, err = cli.SMBPassword(host, port, user, keychain); err != nil {
 			return nil, false, err
 		}
 	}
@@ -174,25 +173,6 @@ func open(ctx context.Context, what, where string, keychain bool) (fs.Fs, bool, 
 		return nil, false, fmt.Errorf("%s: connect: %w", what, err)
 	}
 	return readonly.Wrap(f), false, nil
-}
-
-// password gets an SMB password: from SMB_PASSWORD, the keychain or the
-// terminal.
-func password(host, user string, keychain bool) (string, error) {
-	if p := os.Getenv("SMB_PASSWORD"); p != "" {
-		return p, nil
-	}
-	if keychain {
-		out, err := exec.Command("security", "find-internet-password", "-s", host, "-a", user, "-w").Output()
-		if err != nil {
-			return "", fmt.Errorf("no password for %s on %s in the keychain (or access was denied): %w", user, host, err)
-		}
-		return strings.TrimRight(string(out), "\n"), nil
-	}
-	fmt.Fprintf(os.Stderr, "Password for %s on %s: ", user, host)
-	p := config.ReadPassword()
-	fmt.Fprintln(os.Stderr)
-	return p, nil
 }
 
 type album struct {

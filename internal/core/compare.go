@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -287,13 +286,13 @@ func musicDir(ctx context.Context, f fs.Fs) (string, error) {
 }
 
 // compareList lists a folder's media files under dir, its other files,
-// and its media files outside dir apart, leaving out its .medialayer and
-// system files.
+// and its media files outside dir apart, leaving out what every Source
+// ignores (library.Ignored).
 func compareList(ctx context.Context, f fs.Fs, dir string) (tracks []*cmpFile, rest []fs.Object, outside []*cmpFile, err error) {
 	err = walk.ListR(ctx, f, "", true, -1, walk.ListObjects, func(entries fs.DirEntries) error {
 		for _, e := range entries {
 			o, ok := e.(fs.Object)
-			if !ok || strings.HasPrefix(o.Remote(), repoDir+"/") || systemFile(o.Remote()) {
+			if !ok || library.Ignored(o.Remote()) {
 				continue
 			}
 			switch {
@@ -308,12 +307,6 @@ func compareList(ctx context.Context, f fs.Fs, dir string) (tracks []*cmpFile, r
 		return nil
 	})
 	return tracks, rest, outside, err
-}
-
-// systemFile reports files an operating system leaves in folders.
-func systemFile(p string) bool {
-	base := path.Base(p)
-	return base == ".DS_Store" || base == "Thumbs.db" || base == "desktop.ini" || strings.HasPrefix(base, "._")
 }
 
 // compareRead reads tags and audio hashes from a fast folder's files,

@@ -615,7 +615,7 @@ func (l *listing) add(o fs.Object) {
 			}
 			return
 		}
-		if systemName(part) {
+		if library.SystemName(part) {
 			return
 		}
 	}
@@ -633,17 +633,6 @@ func (l *listing) add(o fs.Object) {
 		return
 	}
 	l.files[r] = o
-}
-
-// systemName reports names that the operating system keeps in folders,
-// which are never copied or trashed.
-func systemName(base string) bool {
-	switch base {
-	case ".DS_Store", ".Spotlight-V100", ".fseventsd", ".Trashes", ".TemporaryItems",
-		".DocumentRevisions-V100", ".localized", "Icon\r", "desktop.ini", "Thumbs.db":
-		return true
-	}
-	return strings.HasPrefix(base, "._")
 }
 
 // listLibrary lists a library folder. A missing folder is empty when

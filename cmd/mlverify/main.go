@@ -28,6 +28,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 
+	"github.com/stamler/medialayer/internal/cli"
 	"github.com/stamler/medialayer/internal/core"
 )
 
@@ -67,8 +68,10 @@ func main() {
 
 	rs, err := core.Verify(ctx, *dataDir, key, core.VerifyOptions{
 		Secondary: *secondary, Sample: *sample, ReadLimit: int64(limit),
-		SMBPassword: smbPassword,
-		Progress:    func(s string) { fmt.Fprintf(os.Stderr, "  %s\n", s) },
+		SMBPassword: func(host, port, user string) (string, error) {
+			return cli.SMBPassword(host, port, user, true)
+		},
+		Progress: func(s string) { fmt.Fprintf(os.Stderr, "  %s\n", s) },
 	})
 	// What was checked before an error is reported first.
 	allPassed := err == nil
@@ -171,29 +174,6 @@ func write(path string, rs []*core.VerifyResult) error {
 		return err
 	}
 	return f.Close()
-}
-
-// smbPassword reads the password the app saved for an SMB server, from
-// the login keychain (MediaLayer's item, under the path /MediaLayer, or
-// else Finder's), or SMB_PASSWORD.
-func smbPassword(host, port, user string) (string, error) {
-	if p := os.Getenv("SMB_PASSWORD"); p != "" {
-		return p, nil
-	}
-	b, err := exec.Command("security", "find-internet-password", "-s", host, "-a", user, "-P", port,
-		"-p", "/MediaLayer", "-r", "smb ", "-w").Output()
-	if err != nil {
-		// As the app does: Finder's own item, which names no port for 445.
-		args := []string{"find-internet-password", "-s", host, "-a", user, "-r", "smb ", "-w"}
-		if port != "445" {
-			args = append(args, "-P", port)
-		}
-		b, err = exec.Command("security", args...).Output()
-	}
-	if err != nil {
-		return "", fmt.Errorf("no saved password for %s on %s in the keychain (set SMB_PASSWORD): %w", user, host, err)
-	}
-	return strings.TrimRight(string(b), "\n"), nil
 }
 
 func fail(err error) {

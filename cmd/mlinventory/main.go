@@ -16,7 +16,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -30,6 +29,7 @@ import (
 
 	"github.com/stamler/medialayer/internal/core"
 	"github.com/stamler/medialayer/internal/index"
+	"github.com/stamler/medialayer/internal/library"
 	"github.com/stamler/medialayer/internal/readonly"
 )
 
@@ -60,7 +60,7 @@ func main() {
 	var objs []fs.Object
 	fail(walk.ListR(ctx, f, "", true, -1, walk.ListObjects, func(entries fs.DirEntries) error {
 		for _, e := range entries {
-			if o, ok := e.(fs.Object); ok && !systemFile(o.Remote()) {
+			if o, ok := e.(fs.Object); ok && !library.Ignored(o.Remote()) {
 				objs = append(objs, o)
 			}
 		}
@@ -190,12 +190,6 @@ func clean(s string) string {
 		}
 		return r
 	}, s)
-}
-
-// systemFile reports files an operating system leaves in folders.
-func systemFile(p string) bool {
-	base := path.Base(p)
-	return base == ".DS_Store" || base == "Thumbs.db" || base == "desktop.ini" || strings.HasPrefix(base, "._")
 }
 
 // outside refuses an output file inside the folder read, whatever the

@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,10 +33,10 @@ import (
 
 	"github.com/rclone/rclone/backend/smb"
 	"github.com/rclone/rclone/fs"
-	"github.com/rclone/rclone/fs/config"
 	"github.com/rclone/rclone/fs/config/configmap"
 	"github.com/rclone/rclone/fs/config/obscure"
 
+	"github.com/stamler/medialayer/internal/cli"
 	"github.com/stamler/medialayer/internal/media"
 	"github.com/stamler/medialayer/internal/readonly"
 )
@@ -48,7 +47,7 @@ func main() {
 	port := flag.Int("port", 445, "the SMB port")
 	domain := flag.String("domain", "", "the Windows domain, if any")
 	dir := flag.String("path", "", "the share and folder, such as Music/Library")
-	keychain := flag.Bool("keychain", false, "read the password from the macOS keychain (Finder's saved password for the server)")
+	keychain := flag.Bool("keychain", false, "read the password from the macOS keychain (the app's saved one, or Finder's)")
 	sample := flag.Int("sample", 200, "how many tracks to read the headers of")
 	starts := flag.Int("starts", 10, "how many track starts to time")
 	workers := flag.Int("workers", 8, "files read at once, as the indexer does")
@@ -58,7 +57,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	pass, err := password(*host, *user, *keychain)
+	pass, err := cli.SMBPassword(*host, strconv.Itoa(*port), *user, *keychain)
 	if err != nil {
 		fail(err)
 	}
@@ -259,25 +258,6 @@ func list(ctx context.Context, f fs.Fs, checkers int) (files []fs.Object, dirs i
 	visit("")
 	wg.Wait()
 	return files, dirs, unreadable
-}
-
-// password gets the SMB password: from SMB_PASSWORD, the keychain or the
-// terminal.
-func password(host, user string, keychain bool) (string, error) {
-	if p := os.Getenv("SMB_PASSWORD"); p != "" {
-		return p, nil
-	}
-	if keychain {
-		out, err := exec.Command("security", "find-internet-password", "-s", host, "-a", user, "-w").Output()
-		if err != nil {
-			return "", fmt.Errorf("no password for %s on %s in the keychain (or access was denied): %w", user, host, err)
-		}
-		return strings.TrimRight(string(out), "\n"), nil
-	}
-	fmt.Fprintf(os.Stderr, "Password for %s on %s: ", user, host)
-	p := config.ReadPassword()
-	fmt.Fprintln(os.Stderr)
-	return p, nil
 }
 
 // parse reads o's header as the indexer does, counting the reads.
