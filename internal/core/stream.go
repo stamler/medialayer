@@ -462,12 +462,6 @@ func (s *streamServer) forgetAll() {
 	s.mu.Unlock()
 }
 
-func (s *streamServer) forget(id string) {
-	s.mu.Lock()
-	delete(s.objs, id)
-	s.mu.Unlock()
-}
-
 // parseRange parses a single-range Range header against a file of size
 // bytes. With no header it returns the whole file and partial = false.
 // Multiple ranges are answered with the whole file, which RFC 9110
