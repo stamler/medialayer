@@ -308,9 +308,6 @@ func SystemName(base string) bool {
 	return strings.HasPrefix(base, "._")
 }
 
-// samePathExact reports whether a and b are the same bytes.
-func samePathExact(a, b string) bool { return a == b }
-
 // sameButCase reports whether a and b are the same name in NFC except
 // for the case of letters.
 func sameButCase(a, b string) bool {

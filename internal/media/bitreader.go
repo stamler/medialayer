@@ -112,9 +112,6 @@ func (b *bitReader) align() {
 	b.n -= drop
 }
 
-// aligned reports whether the next bit starts a byte.
-func (b *bitReader) aligned() bool { return b.n%8 == 0 }
-
 // errCorrupt is a stream that breaks its format's rules.
 var errCorrupt = errors.New("corrupt audio stream")
 

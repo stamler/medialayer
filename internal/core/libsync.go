@@ -142,7 +142,8 @@ func (st *factStore) replay() {
 	}
 }
 
-// record is put, written to the journal at once as well.
+// record keeps what was read of a file, and writes it to the journal at
+// once.
 func (st *factStore) record(folder string, f library.File) {
 	if f.Hashes.SHA256 == "" {
 		return
@@ -184,19 +185,6 @@ func (st *factStore) closeJournalLocked() {
 		_ = st.journal.Close()
 		st.journal = nil
 	}
-}
-
-func (st *factStore) put(folder string, f library.File) {
-	if f.Hashes.SHA256 == "" {
-		return
-	}
-	st.mu.Lock()
-	defer st.mu.Unlock()
-	k := factKey(folder, f.Path, f.Size, f.ModTime)
-	st.m[k] = factEntry{SHA256: f.Hashes.SHA256, SHA1: f.Hashes.SHA1, MD5: f.Hashes.MD5, Audio: f.AudioHash,
-		Decodes: f.Decodes, Format: f.Format, Tags: f.Tags}
-	st.seen[k] = true
-	st.dirty = true
 }
 
 // moved keeps what was read of a file for its new path, if its size
@@ -608,16 +596,16 @@ func sourceRank(t string) int {
 // pendingOp is a Trash view action that the next Sync does, under the
 // sync lock and with fresh listings.
 type pendingOp struct {
-	kind  string // "delete", "restore", "empty" or "split"
-	ids   []string
-	trash []trashKey
+	Kind  string     `json:"kind"` // "delete", "restore", "empty" or "split"
+	IDs   []string   `json:"ids,omitempty"`
+	Trash []trashKey `json:"trash,omitempty"`
 }
 
 // trashKey names a deleted track by what does not change between
 // Catalogs: an entry's id counts in the Catalog it came from only.
 type trashKey struct {
-	fileID    string
-	deletedAt time.Time
+	FileID    string    `json:"file_id"`
+	DeletedAt time.Time `json:"deleted_at"`
 }
 
 // trashIDs are the entries of cat that keys name. An entry that is not
@@ -627,7 +615,7 @@ func trashIDs(cat *library.Catalog, keys []trashKey) ([]int64, error) {
 	for _, k := range keys {
 		found := false
 		for _, d := range cat.Deletions {
-			if d.FileID == k.fileID && d.DeletedAt.Equal(k.deletedAt) && d.EmptiedAt.IsZero() {
+			if d.FileID == k.FileID && d.DeletedAt.Equal(k.DeletedAt) && d.EmptiedAt.IsZero() {
 				out = append(out, d.ID)
 				found = true
 				break
@@ -897,12 +885,12 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	// plans from what it did.
 	if op != nil {
 		opBegun = true
-		if op.kind == "split" {
+		if op.Kind == "split" {
 			// The tracks are written first; each file whose tracks all
 			// are is then deleted, as Delete from Library does.
 			// Only files that can be deleted after: their hashes known.
 			var ids []string
-			for _, id := range op.ids {
+			for _, id := range op.IDs {
 				if t := c.catalogTrack(cat, id); t == nil || !t.Hashes.Known() {
 					c.mu.Lock()
 					c.notice = "Split into Tracks waits for a file MediaLayer hasn't read yet; try again after the next sync."
@@ -927,7 +915,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 				c.notice = "Split into Tracks stopped: " + err.Error()
 				c.mu.Unlock()
 			}
-			op = &pendingOp{kind: "delete", ids: done}
+			op = &pendingOp{Kind: "delete", IDs: done}
 		}
 		extra, err := c.trashOp(cat, in, op, device)
 		// Only a stop while its actions are done or saved keeps it for
@@ -1592,10 +1580,10 @@ type lastSync struct {
 // actions it needs.
 func (c *Core) trashOp(cat *library.Catalog, in library.Input, op *pendingOp, device string) ([]library.Action, error) {
 	now := time.Now()
-	switch op.kind {
+	switch op.Kind {
 	case "delete":
 		var ids []string
-		for _, id := range op.ids {
+		for _, id := range op.IDs {
 			t := c.catalogTrack(cat, id)
 			if t == nil {
 				return nil, fmt.Errorf("delete: no track %s in the Library", id)
@@ -1607,11 +1595,11 @@ func (c *Core) trashOp(cat *library.Catalog, in library.Input, op *pendingOp, de
 		}
 		return library.Delete(cat, in.Primary.ID, ids, now, device)
 	case "restore", "empty":
-		ids, err := trashIDs(cat, op.trash)
+		ids, err := trashIDs(cat, op.Trash)
 		if err != nil {
 			return nil, err
 		}
-		if op.kind == "restore" {
+		if op.Kind == "restore" {
 			return library.RestoreFromTrash(cat, in.Primary, in.Secondaries, ids, now)
 		}
 		in.Catalog = cat
@@ -1619,7 +1607,7 @@ func (c *Core) trashOp(cat *library.Catalog, in library.Input, op *pendingOp, de
 		_, acts, err := library.EmptyTrash(in, ids, true)
 		return acts, err
 	}
-	return nil, fmt.Errorf("unknown action %q", op.kind)
+	return nil, fmt.Errorf("unknown action %q", op.Kind)
 }
 
 // catalogTrack finds a track by the id the app knows: the index's file
@@ -1691,7 +1679,7 @@ func (c *Core) DeleteTracks(ids []string) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	if err := c.queueTrashOp(&pendingOp{kind: "delete", ids: ids}); err != nil {
+	if err := c.queueTrashOp(&pendingOp{Kind: "delete", IDs: ids}); err != nil {
 		return err
 	}
 	c.logActivity(ActivityUser, fmt.Sprintf("You asked to delete %d %s from the library", len(ids), plural(len(ids), "track", "tracks")))
@@ -1707,7 +1695,7 @@ func (c *Core) RestoreFromTrash(ids []int64) error {
 	if err != nil {
 		return err
 	}
-	if err := c.queueTrashOp(&pendingOp{kind: "restore", trash: keys}); err != nil {
+	if err := c.queueTrashOp(&pendingOp{Kind: "restore", Trash: keys}); err != nil {
 		return err
 	}
 	c.logActivity(ActivityUser, fmt.Sprintf("You asked to restore %d %s from the Trash", len(keys), plural(len(keys), "track", "tracks")))
@@ -1724,7 +1712,7 @@ func (c *Core) EmptyTrash(ids []int64) error {
 	if err != nil {
 		return err
 	}
-	if err := c.queueTrashOp(&pendingOp{kind: "empty", trash: keys}); err != nil {
+	if err := c.queueTrashOp(&pendingOp{Kind: "empty", Trash: keys}); err != nil {
 		return err
 	}
 	c.logActivity(ActivityUser, fmt.Sprintf("You asked to delete %d %s from the Trash for good", len(keys), plural(len(keys), "track", "tracks")))

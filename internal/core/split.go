@@ -69,7 +69,7 @@ func (c *Core) SplitTracks(fileIDs []string) error {
 		}
 		ids = append(ids, id)
 	}
-	if err := c.queueTrashOp(&pendingOp{kind: "split", ids: ids}); err != nil {
+	if err := c.queueTrashOp(&pendingOp{Kind: "split", IDs: ids}); err != nil {
 		return err
 	}
 	c.logActivity(ActivityUser, fmt.Sprintf("You asked to split %d %s into tracks", len(ids), plural(len(ids), "file", "files")))

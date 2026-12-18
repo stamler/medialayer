@@ -16,7 +16,7 @@ func TestRequestsSurviveAQuit(t *testing.T) {
 	}
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	c.mu.Lock()
-	c.pendingOp = &pendingOp{kind: "restore", trash: []trashKey{{"F1", at}}}
+	c.pendingOp = &pendingOp{Kind: "restore", Trash: []trashKey{{"F1", at}}}
 	c.approvedPause = "pause-key"
 	c.movesYes, c.movesNo = map[string]bool{"y": true}, map[string]bool{"n": true}
 	c.keepRequestsLocked()
@@ -31,7 +31,7 @@ func TestRequestsSurviveAQuit(t *testing.T) {
 	c2.mu.Lock()
 	op, pause, yes, no := c2.pendingOp, c2.approvedPause, c2.movesYes["y"], c2.movesNo["n"]
 	c2.mu.Unlock()
-	if op == nil || op.kind != "restore" || len(op.trash) != 1 || op.trash[0] != (trashKey{"F1", at}) {
+	if op == nil || op.Kind != "restore" || len(op.Trash) != 1 || op.Trash[0] != (trashKey{"F1", at}) {
 		t.Errorf("op = %+v", op)
 	}
 	if pause != "pause-key" || !yes || !no {

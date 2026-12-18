@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/rclone/rclone/fs"
 )
@@ -23,44 +22,10 @@ const requestsFile = "requests.json"
 
 // savedRequests is requests.json.
 type savedRequests struct {
-	Op            *savedOp `json:"op,omitempty"`
-	ApprovedPause string   `json:"approved_pause,omitempty"`
-	MovesYes      []string `json:"moves_yes,omitempty"`
-	MovesNo       []string `json:"moves_no,omitempty"`
-}
-
-// savedOp is a pendingOp as kept.
-type savedOp struct {
-	Kind  string          `json:"kind"`
-	IDs   []string        `json:"ids,omitempty"`
-	Trash []savedTrashKey `json:"trash,omitempty"`
-}
-
-type savedTrashKey struct {
-	FileID    string    `json:"file_id"`
-	DeletedAt time.Time `json:"deleted_at"`
-}
-
-func (op *pendingOp) saved() *savedOp {
-	if op == nil {
-		return nil
-	}
-	s := &savedOp{Kind: op.kind, IDs: op.ids}
-	for _, k := range op.trash {
-		s.Trash = append(s.Trash, savedTrashKey{k.fileID, k.deletedAt})
-	}
-	return s
-}
-
-func (s *savedOp) op() *pendingOp {
-	if s == nil {
-		return nil
-	}
-	op := &pendingOp{kind: s.Kind, ids: s.IDs}
-	for _, k := range s.Trash {
-		op.trash = append(op.trash, trashKey{k.FileID, k.DeletedAt})
-	}
-	return op
+	Op            *pendingOp `json:"op,omitempty"`
+	ApprovedPause string     `json:"approved_pause,omitempty"`
+	MovesYes      []string   `json:"moves_yes,omitempty"`
+	MovesNo       []string   `json:"moves_no,omitempty"`
 }
 
 // loadRequestsLocked takes up what requests.json kept from the last
@@ -75,7 +40,7 @@ func (c *Core) loadRequestsLocked() {
 		fs.Errorf(nil, "%s: %v", requestsFile, err)
 		return
 	}
-	c.pendingOp = r.Op.op()
+	c.pendingOp = r.Op
 	c.approvedPause = r.ApprovedPause
 	if len(r.MovesYes)+len(r.MovesNo) > 0 {
 		c.movesYes, c.movesNo = map[string]bool{}, map[string]bool{}
@@ -106,9 +71,9 @@ func (c *Core) loadRequestsLocked() {
 // waiting or being done, the yes to a pause, and the moves answered
 // since the last Sync that ended well. The caller holds c.mu.
 func (c *Core) keepRequestsLocked() {
-	r := savedRequests{Op: c.pendingOp.saved(), ApprovedPause: c.approvedPause}
+	r := savedRequests{Op: c.pendingOp, ApprovedPause: c.approvedPause}
 	if r.Op == nil {
-		r.Op = c.opInFlight.saved()
+		r.Op = c.opInFlight
 	}
 	if r.ApprovedPause == "" {
 		r.ApprovedPause = c.pauseInFlight

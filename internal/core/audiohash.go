@@ -132,12 +132,6 @@ func (c *Core) audioSHA(ctx context.Context, f fs.Fs, o fs.Object, wantFile bool
 	return sha, file, nil
 }
 
-// storeAudioSHA records the primary file o's hash in db, reporting
-// whether a row took it.
-func storeAudioSHA(ctx context.Context, db *index.DB, o fs.Object, sha []byte) (bool, error) {
-	return db.SetAudioSHA(o.Remote(), o.Size(), o.ModTime(ctx).UnixMilli(), sha)
-}
-
 func (c *Core) rememberAudioSHA(key string, sha []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

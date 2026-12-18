@@ -338,14 +338,6 @@ func (s *Syncer) Sync(ctx context.Context) (*Plan, *Result, error) {
 	return pl, res, err
 }
 
-// FsOf is the file system of the Source with this id, or nil.
-func (s *Syncer) FsOf(id string) fs.Fs {
-	if sc := s.config(id); sc != nil {
-		return sc.Fs
-	}
-	return nil
-}
-
 func (s *Syncer) config(id string) *SourceConfig {
 	if s.Primary.ID == id {
 		return &s.Primary

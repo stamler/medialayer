@@ -156,7 +156,7 @@ func TestDeleteUnreadTrackRefused(t *testing.T) {
 	c, _, _ := newMirrorCore(t)
 	cat := library.NewCatalog("LIB")
 	cat.Tracks["T"] = &library.Track{FileID: "T", Path: "audio/music/A/01.flac"}
-	_, err := c.trashOp(cat, library.Input{Primary: &library.Source{ID: "p"}}, &pendingOp{kind: "delete", ids: []string{"T"}}, "Mac")
+	_, err := c.trashOp(cat, library.Input{Primary: &library.Source{ID: "p"}}, &pendingOp{Kind: "delete", IDs: []string{"T"}}, "Mac")
 	if !errors.Is(err, errNoHash) {
 		t.Fatalf("err = %v, want errNoHash", err)
 	}
