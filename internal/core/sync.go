@@ -168,14 +168,14 @@ func (c *Core) fileDone(o fs.Object, what string, err error) {
 	})
 }
 
-// forEach runs do on each item, n at a time, until ctx ends. It returns
-// do's first error, or else ctx's.
+// forEach runs do on each item, n (at least 1) at a time, until ctx
+// ends. It returns do's first error, or else ctx's.
 func forEach[T any](ctx context.Context, items []T, n int, do func(T) error) error {
 	ch := make(chan T)
 	var wg sync.WaitGroup
 	var first error
 	var once sync.Once
-	for range n {
+	for range max(n, 1) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

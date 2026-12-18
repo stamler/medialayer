@@ -372,7 +372,7 @@ func lastGranule(fetch FetchFunc, size int64, serial uint32) int64 {
 // its audio hash (see pcmHash): the same as a native FLAC file of the
 // same audio, with the same checks.
 func HashOggFLAC(r io.Reader) ([]byte, error) {
-	h, s, err := readOggFLACHeader(bufio.NewReaderSize(r, oggMaxPage+1), 16<<20)
+	h, s, err := readOggFLACHeader(bufio.NewReaderSize(r, oggMaxPage+1), MaxHeader)
 	if err != nil {
 		return nil, err
 	}

@@ -284,7 +284,9 @@ func Ignored(p string) bool {
 
 // PartialUpload reports a name rclone gives a file while it copies it to
 // a backend that writes in place (name.<8 hex>.partial): a copy cut
-// short, never a file of the Library.
+// short, never a file of the Library. The hex depends on the file
+// copied, so a later copy of a changed file doesn't write over one left
+// behind; a Secondary's sync removes those, a Primary's are left alone.
 func PartialUpload(base string) bool {
 	rest, ok := strings.CutSuffix(base, ".partial")
 	if !ok || len(rest) < 10 || rest[len(rest)-9] != '.' {

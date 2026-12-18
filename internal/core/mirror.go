@@ -586,7 +586,7 @@ type listing struct {
 	probes map[string][]string // file name -> paths
 	// ownProbes are the probe files in the folder's own .medialayer.
 	ownProbes map[string]bool
-	// partials are rclone's partial uploads (see partialUpload), which
+	// partials are rclone's partial uploads (see library.PartialUpload), which
 	// files leaves out.
 	partials []fs.Object
 }
