@@ -18,6 +18,7 @@ import (
 	"github.com/rclone/rclone/fs/hash"
 
 	"github.com/stamler/medialayer/internal/index"
+	"github.com/stamler/medialayer/internal/library"
 )
 
 // The .medialayer repository on the cloud, for the proof of concept:
@@ -234,7 +235,7 @@ func (c *Core) restore(ctx context.Context, f fs.Fs) error {
 	}
 
 	for name, o := range packs {
-		if !strings.HasPrefix(name, "pack-") || partialUpload(name) {
+		if !strings.HasPrefix(name, "pack-") || library.PartialUpload(name) {
 			continue
 		}
 		local := filepath.Join(c.artDir(), name)

@@ -334,7 +334,7 @@ func (h *hostScanner) scan(ctx context.Context) error {
 			o, ok := e.(fs.Object)
 			// A row for each file of the folder (Companion Files and other
 			// files too, for their File Hash); tags only for media files.
-			if !ok || library.Ignored(o.Remote()) || partialUpload(path.Base(o.Remote())) {
+			if !ok || library.Ignored(o.Remote()) {
 				continue
 			}
 			r := hostFile{Path: o.Remote(), Size: o.Size(), MTime: o.ModTime(ctx).UnixMilli(),

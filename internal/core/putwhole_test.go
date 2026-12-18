@@ -12,6 +12,7 @@ import (
 
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/hash"
+	"github.com/stamler/medialayer/internal/library"
 )
 
 // failAfter gives n bytes of r, then fails.
@@ -84,8 +85,8 @@ func TestListingSkipsPartialUploads(t *testing.T) {
 		".0a1b2c3d.partial":             false,
 		"01 Song.flac":                  false,
 	} {
-		if got := partialUpload(name); got != want {
-			t.Errorf("partialUpload(%q) = %v, want %v", name, got, want)
+		if got := library.PartialUpload(name); got != want {
+			t.Errorf("PartialUpload(%q) = %v, want %v", name, got, want)
 		}
 	}
 	ctx := context.Background()

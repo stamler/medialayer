@@ -619,9 +619,11 @@ func (l *listing) add(o fs.Object) {
 			return
 		}
 	}
-	// Only backends that write in place get partial uploads; on Drive or
-	// Proton such a name is a real file.
-	if partialUpload(parts[len(parts)-1]) && o.Fs().Features().PartialUploads {
+	// Only backends that write in place (SMB, local disks) get partial
+	// uploads; on Drive or Proton such a name is a real file. One left by
+	// a copy cut short is neither copied, trashed nor counted toward the
+	// daily limit, and a secondary's sync removes it.
+	if library.PartialUpload(parts[len(parts)-1]) && o.Fs().Features().PartialUploads {
 		l.partials = append(l.partials, o)
 		return
 	}
@@ -642,26 +644,6 @@ func systemName(base string) bool {
 		return true
 	}
 	return strings.HasPrefix(base, "._")
-}
-
-// partialUpload reports a name rclone gives a file while copying it to a
-// backend that writes in place (SMB, local disks): name.<8 hex>.partial,
-// renamed when the copy ends. One left by a copy cut short is neither
-// copied, trashed nor counted toward the daily limit. Its hex depends on
-// the file copied, so a later copy of a changed file doesn't write over
-// it: a secondary's sync removes those left in it (see mirror). A
-// primary's are left alone.
-func partialUpload(base string) bool {
-	rest, ok := strings.CutSuffix(base, ".partial")
-	if !ok || len(rest) < 10 || rest[len(rest)-9] != '.' {
-		return false
-	}
-	for _, r := range rest[len(rest)-8:] {
-		if !strings.ContainsRune("0123456789abcdef", r) {
-			return false
-		}
-	}
-	return true
 }
 
 // listLibrary lists a library folder. A missing folder is empty when
