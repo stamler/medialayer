@@ -138,7 +138,9 @@ and work on it continues after the AppKit table.
    Tailscale and the keychain: [smb.md](smb.md).
 5. **macOS desktop features.** Menu bar control, cache cap with offline
    albums, write-mode toggle, the optional Tauon mount, a signed (not
-   notarized) build with Sparkle updates.
+   notarized) build with Sparkle updates. The cache cap and offline
+   albums are the track cache: whole tracks kept in milestone 11's
+   cache, built after it (see "The track cache" there).
 6. **Sharing a library read-only.** The owner shares the library folder
    view-only with another account, such as a child's, and that person's
    copy of the app plays it: the build from milestone 5 on a
@@ -280,34 +282,54 @@ and work on it continues after the AppKit table.
      an old format folder such as `flac/` can be emptied after its import.
 
    Gate: to be decided.
-10. **Source speed and availability.** A prerequisite for instant start
-    (milestone 11). Today the player streams every track from the
-    primary (`streamServer.object` opens the file on the library's own
-    remote). This milestone lets each device play from, and later fill
-    its start cache from, whichever source is fastest from where it is.
-    - **Measuring.** The core measures each connected source's latency
-      (time to first byte of a small ranged read) and bandwidth (bytes
-      per second while a stream or a fill is reading), once per refresh
-      of the library and from real reads in between, and keeps a moving
-      average over time (recent samples weigh more, so a home network
-      seen from a café ages out quickly). A source that fails or times
-      out is marked unavailable until a later probe answers. The probes
-      are tiny and never run while a stream is starting.
-    - **Per device, never shared.** The numbers describe this device's
-      network, so they stay in the app's data folder, not in
-      `.medialayer` on the clouds. A device that has never connected to
-      a source has no numbers for it: it uses the primary first and
-      learns the others as it goes. A change of network (Wi-Fi to
-      cellular, a new Wi-Fi network) starts a fresh average, keeping the
-      old one to return to.
+10. **Source speed and availability.** Today the player streams every
+    track from the primary (`streamServer.object` opens the file on the
+    library's own remote). This milestone lets each device play from,
+    and fill its cache from, whichever source is fastest from where it
+    is. It is built in two parts, around the start cache: part one,
+    then milestone 11, then part two, then the track cache (milestones
+    5 and 14).
+
+    **Part one: choosing a source for each read.** All that the start
+    cache needs.
     - **Choosing a source.** For each read the core picks the fastest
       available source that holds a current copy of the file. A
       secondary counts as current only for files that a sync completed
       on this launch found matching the primary's (the same size and
       content check sync already makes); anything else, or a secondary
-      not yet synced this launch, streams from the primary. If the
-      chosen source fails mid-track the stream carries on from the next
-      fastest at the same byte, without a gap the player can hear.
+      not yet synced this launch, reads from the primary.
+    - **Fastest, before anything is measured.** A fixed order by kind of
+      source: a local disk or folder, then a server on the local network
+      (SMB), then a cloud. A source that fails to open is passed over
+      for the next one.
+
+    Gate for part one: with the test library on Google Drive (primary)
+    and a local disk (secondary), after a sync a track plays from the
+    disk; a file changed on the primary after the sync streams from
+    Drive, never the disk's stale copy; with the disk unplugged the next
+    track plays from Drive; and the Feel targets above still hold.
+
+    **Part two: measuring, and moving between sources.** After the
+    start cache.
+    - **Measuring.** The core measures each connected source's latency
+      (time to first byte of a small ranged read) and bandwidth (bytes
+      per second while a stream or a fill is reading), once per refresh
+      of the library and from real reads in between, and keeps a moving
+      average over time (recent samples weigh more, so a home network
+      seen from a café ages out quickly). The measured numbers replace
+      part one's fixed order. A source that fails or times out is marked
+      unavailable until a later probe answers. The probes are tiny and
+      never run while a stream is starting.
+    - **Per device, never shared.** The numbers describe this device's
+      network, so they stay in the app's data folder, not in
+      `.medialayer` on the clouds. A device that has never connected to
+      a source has no numbers for it: it uses part one's order and
+      learns as it goes. A change of network (Wi-Fi to cellular, a new
+      Wi-Fi network) starts a fresh average, keeping the old one to
+      return to.
+    - **Carrying on mid-track.** If the chosen source fails mid-track
+      the stream carries on from the next fastest at the same byte,
+      without a gap the player can hear.
     - **Stopping a source by hand.** The Sources list gets "Stop playing
       from this source" for each source, for a disk or a server about to
       be unplugged or shut down. Streams already reading from it move to
@@ -319,67 +341,96 @@ and work on it continues after the AppKit table.
       bandwidth and state (available, unavailable, stopped, not current),
       and Now Playing shows which source the track is coming from.
 
-    Gate: with the test library on Google Drive (primary) and a local
-    disk (secondary), after a sync the disk is chosen and a track starts
-    faster than from Drive; unplugging the disk mid-track carries on from
-    Drive with no audible gap; a file changed on the primary after the
-    sync streams from Drive, never the disk's stale copy; stopping a
-    source moves playback off it within a second; a new device starts
-    on the primary with no stored numbers; and the Feel targets above
-    still hold.
+    Gate for part two: with the same setup, unplugging the disk
+    mid-track carries on from Drive with no audible gap; stopping a
+    source moves playback off it within a second; a new device, with no
+    stored numbers, chooses by part one's order; and the Feel targets above still hold.
 11. **Instant start from a local start cache.** Every track in the
     library starts playing at once, before the cloud answers, because
-    each device keeps the first few seconds of every track locally. The
-    cache is one large file per device in the app's data folder, with
-    an index (a small SQLite table, or a table of offsets at the front)
-    from each track to its bytes, so a lookup is one read. It holds the
-    track's own first bytes up to a set length, 6 seconds by default,
-    lossless as the file is: for FLAC that is the header, seek table and
-    the first frames, ending on a frame boundary, and other formats
-    keep their own first bytes too rather than being re-encoded (lossy
-    audio gains nothing as FLAC and would no longer join the stream
-    byte for byte). It is milestone 1's header packs carried further,
-    and the spike's overlay already answers reads inside stored bytes
-    locally and goes to the cloud only past them.
-    - **Kept up to date the way the library is.** An entry is used only
-      while it still describes the file: same size, same modification
-      time, and same quick content hash where the cloud lists one,
-      exactly as the header store checks (see [spike.md](spike.md)).
-      Opening or syncing the library compares the index's file rows with
-      the cache, drops entries for changed or deleted files, and fills
-      new and changed ones in the background, slowly, never while a
-      stream is playing, and resumably. An entry that fails the check
-      at play time is skipped and the track streams as today.
-    - **Seamless hand-off.** Playback starts from the cached bytes and
-      the stream is opened at the same moment, as a ranged read from
-      the byte where the cache ends, on the fastest available source
-      (milestone 10), so the player sees one continuous
-      file and there is no gap, click or re-buffer at the join. With
-      today's `AVPlayer` the core's localhost stream serves the cached
-      bytes first and then the cloud's; milestone 12's engine, which
-      reads the stream itself, does the same.
-    - **Filled from the fastest source.** The cache is filled from the
-      fastest available source (milestone 10), even a secondary, but
-      only for files whose copy there is current on this launch.
-    - **Knowing when to start.** Using milestone 10's latency and
-      bandwidth for the source it will stream from: if the rest of
-      the track will arrive before playback catches up with it, play
-      starts at once; if not, it waits just long enough that the cached
-      seconds plus the download keep ahead, and on a very slow link
-      falls back to buffering as today. The same estimate can lengthen
-      or shorten how much each new entry keeps.
+    each device keeps the first few seconds of every track locally.
+    Built after part one of milestone 10. The same cache later holds
+    whole tracks (the track cache, below), so there is one cache, not
+    two.
+    - **One file per track, named by its audio hash.** The cache is a
+      folder on each device with 256 subfolders, `00` to `ff`. An entry
+      is one file, named by the audio hash of the whole track (the
+      index's `audio_sha256`) and kept in the subfolder of the hash's
+      first two characters. Because the audio hash doesn't cover tags,
+      a retagged, renamed or moved file keeps its entry, and the same
+      entry serves whichever source the rest of the track comes from.
+    - **The track's own audio, never re-encoded.** An entry holds the
+      file's audio as it is, without its tags and pictures. For FLAC
+      that is the file's stream header and seek table followed by its
+      own frames, which any FLAC player can open (a start is a FLAC cut
+      short). For MP3 it is the file's own audio frames. An entry is either a start, the first N
+      seconds ending on a frame boundary (6 by default), or the whole
+      track. A track shorter than N seconds is whole at once.
+    - **A local cache database.** A small SQLite file in the cache
+      folder, per device and never uploaded, with one row per entry
+      keyed by audio hash: whether the entry is a start or the whole
+      track, how many seconds and audio bytes it holds, and when it was
+      last used. An entry is written under a temporary name and renamed,
+      then its row is written; a file with no row, or a row with no
+      file, is removed at launch. The database records the audio hash version, and the cache
+      is emptied if that changes.
+    - **One new column in the library's index.** The index keeps its
+      audio hash and gains, per file, the byte where the audio starts,
+      which is the same on every source. Indexing sets it from the
+      header it already reads. A file indexed again because it changed
+      loses its audio hash until the hash is made again, as today, and
+      has no instant start until then.
+    - **Playing.** The core takes the track's audio hash from the index
+      and looks for the entry. With one, the localhost stream serves the
+      entry's bytes and, at the same moment, opens a ranged read on the
+      fastest source (milestone 10) at the audio start plus the audio
+      bytes the entry holds, so the player sees one continuous file.
+      The read begins a few KB early and those bytes are compared with
+      the end of the entry: if they differ (a file replaced with its
+      size and time kept, or the same audio encoded another way), the
+      track starts again as a plain stream and the entry is removed, to
+      be filled again from the file as it is now.
+      Without an entry the track streams as today. This works with
+      today's `AVPlayer` and with milestone 12's engine.
+    - **Filling.** In the background, slowly, never while a stream is
+      playing, and resumably, from the fastest source that holds a
+      current copy (milestone 10), even a secondary. Tracks that already
+      have an audio hash are filled with a short ranged read. A track
+      without one gets its entry from the hash pass, in the same read
+      that makes the hash. Entries whose hash no file in the index has
+      any more are removed.
+    - **Knowing when to start.** At first, play at once. With part two
+      of milestone 10's latency and bandwidth for the source it will
+      stream from: if the rest of the track will arrive before playback
+      catches up with it, play starts at once; if not, it waits just
+      long enough that the cached seconds plus the download keep ahead,
+      and on a very slow link falls back to buffering as today.
+    - **Not in the first version.** AAC and ALAC files, FLAC in Ogg,
+      32-bit FLAC, and tracks cut from a CD image by a cue sheet have no
+      entries and stream as today.
     - **Size.** Six seconds of CD-quality FLAC is about 0.5 to 0.8 MB,
       so Dean's library of about 19,000 tracks needs roughly 10 to 15 GB.
       On the Mac it counts against milestone 5's cache cap, with the
-      length per track a setting; on iOS it is shorter, or kept only for
-      some of the library (recently played, playlists, what is in view),
-      with the rest starting as today. The cache is local to each device
-      and never uploaded; it can be rebuilt from the clouds at any time.
+      length per track a setting; on iOS it is shorter, or kept
+      only for some of the library (recently played, playlists, what is
+      in view), with the rest starting as today. The cache can be
+      rebuilt from the sources at any time.
+    - **The track cache.** After the start cache, the same entries grow:
+      an entry becomes the whole track when the track is prefetched
+      (milestone 14) or its album is kept offline (milestone 5), with
+      its row saying so. A whole entry plays with no source at all. The
+      cache cap (milestone 5) is kept by cutting the least recently used
+      whole tracks back to starts, never below; offline albums are
+      marked in their rows and never cut back.
+    - **To check on the Mac before building.** Whether `AVPlayer` starts
+      at once when it is given 6 seconds and then waits for more, and
+      whether Proton's first bytes reliably arrive within those 6
+      seconds.
 
     Gate: with the test library on Google Drive and Proton Drive, any
     cached track starts within about 0.2 seconds of a press, plays
     through the hand-off with no audible join (the decoded audio matches
-    the file's sample for sample), a retagged or replaced file is never
+    the file's sample for sample), a retagged file starts from the entry
+    it already had once its hash is made again, a replaced file is never
     played from a stale entry, filling the cache never stalls playback,
     and the Feel targets above still hold.
 12. **Tempo, pitch and beat matching.** Three playback controls on the
@@ -435,19 +486,22 @@ and work on it continues after the AppKit table.
     catalog version opens and drops a track that no longer matches after
     a retag; a shared play-count playlist shows each installation's own
     results; and the Feel targets above still hold.
-14. **Prefetching the next track.** While a track plays, the core
-    downloads the track that would play next into a local cache, keyed
-    by the file's size and modification time so a retagged file isn't
-    served stale. Today the player already asks the core to `prepare`
-    the next track, which only looks up its cloud object; this goes on
-    to fetch the audio. The fetch starts once the current track's
-    stream has been read to the end, or has enough lead, and pauses
-    while that stream is reading, so it never stalls what is playing.
-    Playing another track or skipping past the next one cancels it. The
-    player also prepares the next item ahead (an `AVQueuePlayer`, or the
-    engine of milestone 12 if that comes first), so the hand-off isn't
-    left waiting on a new stream. On the Mac prefetched files count
-    against milestone 5's cache cap; on iOS only the next track is kept.
+14. **Prefetching the next track.** Part of the track cache, after
+    milestone 11. While a track plays, the core downloads the rest of
+    the track that would play next into its entry in milestone 11's
+    cache, from the byte where the entry ends, making it a whole track.
+    The entry is named by the audio hash, so a retagged file isn't
+    downloaded again. Today the player already asks the core to
+    `prepare` the next track, which only looks up its cloud object; this
+    goes on to fetch the audio. The fetch starts once the current
+    track's stream has been read to the end, or has enough lead, and
+    pauses while that stream is reading, so it never stalls what is
+    playing. Playing another track or skipping past the next one cancels
+    it, and the entry stays a start. The player also prepares the next
+    item ahead (an `AVQueuePlayer`, or the engine of milestone 12 if
+    that comes first), so the hand-off isn't left waiting on a new
+    stream. On the Mac prefetched tracks count against milestone 5's
+    cache cap; on iOS only the next track is kept whole.
     It follows shuffle and repeat once the player has them. Gate: with
     the test library on Google Drive, the next track starts within about
     half a second of the last one ending or of a skip to it, the current
