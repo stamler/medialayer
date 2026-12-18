@@ -486,6 +486,34 @@ and work on it continues after the AppKit table.
     neighbouring tracks stay within the tempo limit, and the Feel targets
     above still hold.
 
+16. **Proton's official Drive SDK.** Proton now publishes a Drive SDK
+    (https://developer.proton.me/drive-sdk, v0.25 in December 2026):
+    JavaScript and C#, with Kotlin and Swift bindings, and no Go. Only
+    the JavaScript SDK is documented so far, and the page names no
+    licence. rclone's Proton backend, which MediaLayer uses today, is
+    built on Proton-API-Bridge, which Proton doesn't maintain. Two of
+    the SDK's features are worth adopting:
+    - **The events feed** ("Sync with events"). Instead of listing the
+      whole folder each refresh (about 6 minutes for Dean's 19,000
+      files), a sync asks Proton what changed since the last event it
+      saw, then lists only those folders. A full listing still runs
+      when the feed can't answer (too old, or reset) and as a periodic
+      check.
+    - **Partial-file streaming.** Its documented reads of part of a
+      file, decrypted block by block, give faster start and seek when
+      Proton is the primary or the fastest source (milestone 10), and
+      fill the start cache (milestone 11) without downloading whole
+      files.
+
+    Open questions: how a Go core uses it (the Swift and Kotlin bindings
+    in the apps beside the core, a C# build exposed as a C library, or
+    porting the two features into the Go bridge with the SDK as the
+    reference for Proton's API); whether its licence suits an open
+    source app; and whether it also opens shares, which the bridge
+    can't (see "Open items" in [proton.md](proton.md)). Wait for its
+    Swift and Kotlin bindings to be documented before choosing. Gate: to
+    be decided.
+
 ## To evaluate
 
 Two ways to speed up a long import to Proton Drive, measured on Dean's

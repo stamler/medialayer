@@ -298,7 +298,9 @@ issues turned off, so bugs go to rclone/rclone):
   Proton doesn't maintain. Proton has said it is building an official
   Drive SDK. Whether it is usable from Go, and whether it opens shares,
   hasn't been checked. If it does, it may be the better route for shares
-  than patching the bridge.
+  than patching the bridge. It is now public (v0.25, JavaScript and C#
+  with Kotlin and Swift bindings, no Go); see milestone 16 in
+  [milestones.md](milestones.md).
 - **iCloud Keychain passkeys can't sign in.** Only Proton's own apps and
   website may use them. A security key over USB, or an authenticator app
   code, works.
