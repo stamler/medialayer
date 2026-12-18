@@ -344,7 +344,8 @@ and work on it continues after the AppKit table.
     Gate for part two: with the same setup, unplugging the disk
     mid-track carries on from Drive with no audible gap; stopping a
     source moves playback off it within a second; a new device, with no
-    stored numbers, chooses by part one's order; and the Feel targets above still hold.
+    stored numbers, chooses by part one's order; and the Feel targets
+    above still hold.
 11. **Instant start from a local start cache.** Every track in the
     library starts playing at once, before the cloud answers, because
     each device keeps the first few seconds of every track locally.
@@ -362,7 +363,8 @@ and work on it continues after the AppKit table.
       file's audio as it is, without its tags and pictures. For FLAC
       that is the file's stream header and seek table followed by its
       own frames, which any FLAC player can open (a start is a FLAC cut
-      short). For MP3 it is the file's own audio frames. An entry is either a start, the first N
+      short). For MP3 it is the file's own audio frames. An entry is
+      either a start, the first N
       seconds ending on a frame boundary (6 by default), or the whole
       track. A track shorter than N seconds is whole at once.
     - **A local cache database.** A small SQLite file in the cache
@@ -371,7 +373,8 @@ and work on it continues after the AppKit table.
       track, how many seconds and audio bytes it holds, and when it was
       last used. An entry is written under a temporary name and renamed,
       then its row is written; a file with no row, or a row with no
-      file, is removed at launch. The database records the audio hash version, and the cache
+      file, is removed at launch. The database records the audio hash
+      version, and the cache
       is emptied if that changes.
     - **One new column in the library's index.** The index keeps its
       audio hash and gains, per file, the byte where the audio starts,
