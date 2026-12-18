@@ -328,6 +328,7 @@ func (c *Core) sync(ctx context.Context) error {
 	if err := c.finishFolderMove(ctx); err != nil {
 		return fmt.Errorf("finish moving a folder: %w", err)
 	}
+	c.seedMirrors(ctx)
 	f, err := c.libraryFs(ctx)
 	if err != nil {
 		return err

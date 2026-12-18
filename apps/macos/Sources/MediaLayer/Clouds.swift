@@ -9,19 +9,19 @@ import SwiftUI
 //
 // - The primary holds every track the index lists: the index is made
 //   from the primary's files.
-// - A secondary whose last sync this session ended in `synced` holds
-//   every track of the index version it copied. The core reports that
-//   version, and the app reads the index's own version (and whether its
-//   files have changed since: a playlist edit alone changes no file) in
-//   the same transaction as the tracks. When they match, the secondary holds every listed track, except the paths that
-//   sync leaves alone (docs/sync.md, Known gaps): paths that collide in
-//   Unicode NFC, and on local folders and Proton also ignoring case
-//   (the source's caseBlind). CloudIndex finds
-//   those among the indexed paths.
-// - Any other secondary (copying, paused, failed, synced to an older
-//   version, or not yet synced since the app opened) may lack some
-//   tracks, and which ones isn't known without listing it. Its icon is
-//   dimmed on every row.
+// - A secondary holds every track of the index version the core reports
+//   for it: the version its last good sync copied (on this launch, or
+//   an earlier one by its own member.json), while it is synced. The app
+//   reads the index's own version (and whether its files have changed
+//   since: a playlist edit alone changes no file) in the same
+//   transaction as the tracks. When they match, the secondary holds
+//   every listed track, except the paths that sync leaves alone
+//   (docs/sync.md, Known gaps): paths that collide in Unicode NFC, and
+//   on local folders and Proton also ignoring case (the source's
+//   caseBlind). CloudIndex finds those among the indexed paths.
+// - Any other secondary (syncing, paused, failed, offline, or at an
+//   older version) may lack some tracks, and which ones isn't known
+//   without listing it. Its icon is dimmed on every row.
 
 /// What the Clouds column needs from one read of the index.
 struct CloudIndex: Equatable {
@@ -79,7 +79,9 @@ struct CloudState: Equatable {
         sources.map { (s) -> TrackCloud in
             let place = "“\(s.name)” (\(SourceIcon.label(s.type)))"
             if s.primary { return TrackCloud(source: s, holds: true, help: "On the primary, \(place)") }
-            let current = s.state == "synced" && index.version.version > 0
+            // The core reports a version only for a secondary it counts
+            // as holding it, the same rule its streams read by.
+            let current = index.version.version > 0
                 && s.version == index.version.version && index.version.filesMatchVersion
             if current {
                 let clash = ((s.caseBlind ?? s.remote.isEmpty) ? index.foldedClashes : index.clashes).contains(track.id)

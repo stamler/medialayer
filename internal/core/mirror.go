@@ -115,6 +115,18 @@ type mirrorState struct {
 	pauseKind string
 }
 
+// holds returns the index version a secondary holds every file of, if
+// known: the version its last good sync copied, while it is synced. A
+// stream may read from it, and the app's Clouds column counts it, while
+// that is the index's version. (A sync copying to it makes it syncing
+// until it ends.)
+func (m *mirrorState) holds() (int, bool) {
+	if m == nil || m.version == 0 || m.state != MirrorSynced {
+		return 0, false
+	}
+	return m.version, true
+}
+
 // States of a secondary, as SourceStatus reports them.
 const (
 	MirrorSyncing = "syncing"
@@ -192,9 +204,9 @@ type SourceStatus struct {
 	// since the last sync ended: ActivitySettling or ActivityChecking.
 	Activity string    `json:"activity,omitempty"`
 	Synced   time.Time `json:"synced,omitzero"`
-	// Version is the index version a synced secondary matches. The app
-	// compares it with the index it reads to tell whether the secondary
-	// holds every track it lists.
+	// Version is the index version the secondary holds every file of
+	// (mirrorState.holds), if known. The app compares it with the index it
+	// reads to tell whether the secondary holds every track it lists.
 	Version int `json:"version,omitempty"`
 	// CaseBlind is set for a secondary whose paths sync matches ignoring
 	// case, so paths that differ only by case are not kept there.
@@ -238,8 +250,8 @@ func (c *Core) sourcesLocked() []SourceStatus {
 			if m.state == MirrorSyncing {
 				st.Activity = m.activity
 			}
-			if m.state == MirrorSynced {
-				st.Version = m.version
+			if v, ok := m.holds(); ok {
+				st.Version = v
 			}
 			st.Copies, st.Replaces, st.Deletes, st.TagOnly = m.copies, m.replaces, m.deletes, m.tagOnly
 			st.Moves, st.Imports, st.NotImported, st.Restores, st.Plan = m.moves, m.imports, m.notImported, m.restores, m.plan
@@ -959,9 +971,7 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 			return err
 		}
 		b, _ := json.Marshal(m)
-		err := putBytes(ctx, t.dst, repoDir+"/member.json", b)
-		c.stream.memberChanged(t.s) // "copying" while it copies: not read from meanwhile
-		if err != nil {
+		if err := putBytes(ctx, t.dst, repoDir+"/member.json", b); err != nil {
 			return fmt.Errorf("write member.json: %w", err)
 		}
 		return nil

@@ -114,6 +114,13 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	c.mu.Lock()
 	delete(c.mirrors, "sec1")
 	c.mu.Unlock()
+	if b := get(id1); !bytes.Equal(b, p1) {
+		t.Errorf("relaunched, member.json not read yet: read %d bytes not from the primary", len(b))
+	}
+	c.seedMirrors(ctx) // as a sync's start does
+	if st := mirrorOf(t, c, "sec1"); st.State != MirrorSynced || st.Version == 0 {
+		t.Errorf("seeded status %+v, want synced at the index's version", st)
+	}
 	if b := get(id1); !bytes.Equal(b, s1) {
 		t.Errorf("relaunched: read %d bytes not from the secondary", len(b))
 	}
@@ -129,6 +136,7 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	c.mu.Unlock()
 	c.stream.forgetAll()
 	write(t, filepath.Join(sec, ".medialayer/member.json"), bytes.Replace(member, []byte(`"version_id":"`), []byte(`"version_id":"x`), 1))
+	c.seedMirrors(ctx)
 	if b := get(id1); !bytes.Equal(b, p1) {
 		t.Errorf("member.json at another version: read %d bytes not from the primary", len(b))
 	}

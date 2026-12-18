@@ -18,9 +18,10 @@ import (
 // A secondary holds a current copy when its last good sync, on this
 // launch or an earlier one, copied the index's current version and no
 // file row changed since; a secondary whose sync on this launch paused or
-// failed doesn't. Before a sync on this launch, the secondary's own
-// .medialayer/member.json says which version it holds. So after a
-// launch the disk plays at once, trusted until the first sync checks it. Its copy must also be there at the index's
+// failed doesn't. Before a sync on this launch reaches it, the
+// secondary's own .medialayer/member.json says which version it holds
+// (seedMirrors). So after a launch the disk plays at once, trusted until
+// the first sync checks it. Its copy must also be there at the index's
 // size; anything else reads from the next source, and the primary is
 // always last.
 
@@ -39,19 +40,11 @@ func readRank(s source) int {
 // passOverFor is how long a secondary that failed a read is passed over.
 const passOverFor = time.Minute
 
-// readSource is a secondary a stream may read from. confirm, if set, is
-// the index version id that the secondary's own member.json must say it
-// was synced to: no sync on this launch has confirmed it yet.
-type readSource struct {
-	source
-	confirm string
-}
-
 // readSources lists the secondaries a stream may read from, fastest
 // first, all ahead of the primary, which the caller reads from last.
 // A cloud secondary never comes before a cloud primary, so for now only
 // disks and SMB servers are read instead of the primary.
-func (c *Core) readSources() []readSource {
+func (c *Core) readSources() []source {
 	db := c.currentDB()
 	if db == nil {
 		return nil
@@ -60,84 +53,79 @@ func (c *Core) readSources() []readSource {
 	if err != nil || version == 0 {
 		return nil
 	}
-	versionID, err := db.Meta("version_id")
-	if err != nil || versionID == "" {
-		return nil
-	}
 	if d, err := db.Meta("files_dirty"); err != nil || d == "1" {
 		return nil // file rows changed since the last version
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	primary := readRank(source{Remote: c.primaryRemote()})
-	var out []readSource
+	var out []source
 	for _, s := range c.settings.Secondaries {
-		if s.Adopt != "" || readRank(s) >= primary {
+		if v, ok := c.mirrors[s.ID].holds(); !ok || v != version || s.Adopt != "" || readRank(s) >= primary {
 			continue
 		}
-		r := readSource{source: s}
-		m := c.mirrors[s.ID]
-		switch {
-		case m != nil && m.state == MirrorSynced && m.version == version:
-			// A sync on this launch left it at this version.
-		case m == nil || m.state == MirrorSyncing || m.state == MirrorOffline:
-			// Its last sync, by its member.json: which says "copying"
-			// while a sync writes to it.
-			r.confirm = versionID
-		default:
-			continue // paused, failed, or synced to another version
-		}
-		out = append(out, r)
+		out = append(out, s)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return readRank(out[i].source) < readRank(out[j].source) })
+	sort.SliceStable(out, func(i, j int) bool { return readRank(out[i]) < readRank(out[j]) })
 	return out
 }
 
-// syncedTo reads a secondary's member.json once per launch (until
-// forgetAll) and reports whether it says the secondary was synced to the
-// index version versionID.
-func (s *streamServer) syncedTo(ctx context.Context, key string, f fs.Fs, versionID string) bool {
-	s.mu.Lock()
-	m, ok := s.member[key]
-	gen := s.gen
-	s.mu.Unlock()
-	if !ok {
-		b, err := readSmall(ctx, f, repoDir+"/member.json")
-		switch {
-		case err == nil:
-			if json.Unmarshal(b, &m) != nil {
-				m = memberRecord{}
-			}
-		case errors.Is(err, fs.ErrorObjectNotFound):
-			// never synced: m stays empty
-		default:
-			if ctx.Err() == nil {
-				fs.Debugf(nil, "stream: read member.json: %v", err)
-				s.passOver(key)
-			}
-			return false
-		}
-		s.mu.Lock()
-		if s.gen == gen {
-			s.member[key] = m
-		}
-		s.mu.Unlock()
-	}
-	return m.State == "synced" && m.VersionID == versionID
-}
+// seedWait is how long seedMirrors waits for each secondary.
+const seedWait = 5 * time.Second
 
-// memberChanged forgets a secondary's member.json, which a sync just
-// rewrote, so the next read looks at it again.
-func (s *streamServer) memberChanged(src source) {
-	s.mu.Lock()
-	delete(s.member, fsKey(src))
-	s.mu.Unlock()
+// seedMirrors gives each disk or SMB secondary that no sync on this
+// launch has reached yet the state its own member.json records, when
+// that says it is synced to the index's current version: so it counts
+// as current (holds) from launch, until this launch's sync checks it.
+func (c *Core) seedMirrors(ctx context.Context) {
+	db := c.currentDB()
+	if db == nil {
+		return
+	}
+	version, _ := metaInt(db, "version")
+	versionID, _ := db.Meta("version_id")
+	if version == 0 || versionID == "" {
+		return
+	}
+	c.mu.Lock()
+	secs := append([]source(nil), c.settings.Secondaries...)
+	primary := readRank(source{Remote: c.primaryRemote()})
+	c.mu.Unlock()
+	for _, s := range secs {
+		c.mu.Lock()
+		seen := c.mirrors[s.ID] != nil
+		c.mu.Unlock()
+		if seen || s.Adopt != "" || readRank(s) >= primary || s.Remote == "" && diskOffline(s.Folder) {
+			continue
+		}
+		// A server that doesn't answer soon is left to the sync.
+		sctx, cancel := context.WithTimeout(ctx, seedWait)
+		var m memberRecord
+		f, err := c.openJobSource(sctx, s)
+		if err == nil {
+			var b []byte
+			if b, err = readSmall(sctx, f, repoDir+"/member.json"); err == nil {
+				err = json.Unmarshal(b, &m)
+			}
+		}
+		cancel()
+		if err != nil || m.State != "synced" || m.VersionID != versionID || m.Replica != s.ID {
+			continue
+		}
+		c.mu.Lock()
+		if c.mirrors == nil {
+			c.mirrors = map[string]*mirrorState{}
+		}
+		if c.mirrors[s.ID] == nil {
+			c.mirrors[s.ID] = &mirrorState{state: MirrorSynced, version: version, synced: m.SyncedAt}
+		}
+		c.mu.Unlock()
+	}
 }
 
 // secondaryObject finds a file on a secondary, at path and size, or
 // returns nil.
-func (s *streamServer) secondaryObject(ctx context.Context, r readSource, path string, size int64) fs.Object {
-	src := r.source
+func (s *streamServer) secondaryObject(ctx context.Context, src source, path string, size int64) fs.Object {
 	key := fsKey(src)
 	s.mu.Lock()
 	down := time.Since(s.down[key]) < passOverFor
@@ -160,9 +148,6 @@ func (s *streamServer) secondaryObject(ctx context.Context, r readSource, path s
 			s.srcFs[key] = f
 		}
 		s.mu.Unlock()
-	}
-	if r.confirm != "" && !s.syncedTo(ctx, key, f, r.confirm) {
-		return nil
 	}
 	o, err := f.NewObject(ctx, path)
 	if err != nil {
