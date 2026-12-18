@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/rclone/rclone/fs"
@@ -150,6 +151,53 @@ func (c *Core) setJob(update func(j *jobStatus)) {
 		c.phaseStart = time.Now()
 	}
 	c.mu.Unlock()
+}
+
+// fileDone counts one of the job's files done and, with err, failed:
+// the failure is logged as what and kept, up to maxFailures, for Status.
+func (c *Core) fileDone(o fs.Object, what string, err error) {
+	c.setJob(func(j *jobStatus) {
+		j.Done++
+		if err != nil {
+			j.Failed++
+			if len(j.Failures) < maxFailures {
+				j.Failures = append(j.Failures, fmt.Sprintf("%s: %v", o.Remote(), err))
+			}
+			fs.Errorf(o, "%s: %v", what, err)
+		}
+	})
+}
+
+// forEach runs do on each item, n at a time, until ctx ends. It returns
+// do's first error, or else ctx's.
+func forEach[T any](ctx context.Context, items []T, n int, do func(T) error) error {
+	ch := make(chan T)
+	var wg sync.WaitGroup
+	var first error
+	var once sync.Once
+	for range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for it := range ch {
+				if err := do(it); err != nil {
+					once.Do(func() { first = err })
+				}
+			}
+		}()
+	}
+	for _, it := range items {
+		if ctx.Err() != nil {
+			break
+		}
+		ch <- it
+	}
+	close(ch)
+	wg.Wait()
+	if first == nil {
+		first = ctx.Err()
+	}
+	return first
 }
 
 // StartSync starts opening, indexing and publishing the library folder in

@@ -535,34 +535,3 @@ func sortedKeys(m map[string]fs.Object) []string {
 	sort.Strings(ks)
 	return ks
 }
-
-// forEach runs do on each object, n at a time, until ctx ends.
-func forEach(ctx context.Context, objs []fs.Object, n int, do func(fs.Object) error) error {
-	ch := make(chan fs.Object)
-	var wg sync.WaitGroup
-	var first error
-	var once sync.Once
-	for range n {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for o := range ch {
-				if err := do(o); err != nil {
-					once.Do(func() { first = err })
-				}
-			}
-		}()
-	}
-	for _, o := range objs {
-		if ctx.Err() != nil {
-			break
-		}
-		ch <- o
-	}
-	close(ch)
-	wg.Wait()
-	if first == nil {
-		first = ctx.Err()
-	}
-	return first
-}

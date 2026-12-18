@@ -7,7 +7,6 @@ import (
 	"path"
 	"sort"
 	"strings"
-	"sync"
 
 	"github.com/rclone/rclone/fs"
 
@@ -87,37 +86,15 @@ func (c *Core) indexCues(ctx context.Context, f fs.Fs, db *index.DB, listed map[
 // parse is recorded as describing no file, so it isn't read again until
 // it changes.
 func (c *Core) readCues(ctx context.Context, db *index.DB, todo []fs.Object) error {
-	work := make(chan fs.Object)
-	var wg sync.WaitGroup
-	for range cueWorkers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for o := range work {
-				c.setJob(func(j *jobStatus) { j.Current = o.Remote() })
-				err := readCue(ctx, db, o)
-				c.setJob(func(j *jobStatus) {
-					j.Done++
-					if err != nil && ctx.Err() == nil {
-						j.Failed++
-						if len(j.Failures) < maxFailures {
-							j.Failures = append(j.Failures, fmt.Sprintf("%s: %v", o.Remote(), err))
-						}
-						fs.Errorf(o, "cue sheet: %v", err)
-					}
-				})
-			}
-		}()
-	}
-	for _, o := range todo {
-		select {
-		case work <- o:
-		case <-ctx.Done():
+	return forEach(ctx, todo, cueWorkers, func(o fs.Object) error {
+		c.setJob(func(j *jobStatus) { j.Current = o.Remote() })
+		err := readCue(ctx, db, o)
+		if ctx.Err() != nil {
+			err = nil // stopped, not failed
 		}
-	}
-	close(work)
-	wg.Wait()
-	return ctx.Err()
+		c.fileDone(o, "cue sheet", err)
+		return nil
+	})
 }
 
 func readCue(ctx context.Context, db *index.DB, o fs.Object) error {

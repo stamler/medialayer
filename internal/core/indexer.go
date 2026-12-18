@@ -307,46 +307,21 @@ func (c *Core) indexFiles(ctx context.Context, db *index.DB, pack *artPack, todo
 	}
 	c.setJob(func(j *jobStatus) { j.Phase, j.Done, j.Total = PhaseIndexing, 0, int64(len(todo)) })
 
-	work := make(chan fs.Object)
-	var wg sync.WaitGroup
-	for range indexWorkers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for o := range work {
-				c.setJob(func(j *jobStatus) { j.Current = o.Remote() })
-				err := indexFile(ctx, db, pack, o, inv)
-				if err == nil {
-					c.countTracks(db)
-				}
-				if errors.Is(err, media.ErrUnsupported) {
-					// Not a track (a video, PCM in CAF, Vorbis in Ogg):
-					// skipped, not a failure; looked at again next sync.
-					fs.Debugf(o, "index: skipped: %v", err)
-					err = nil
-				}
-				c.setJob(func(j *jobStatus) {
-					j.Done++
-					if err != nil {
-						j.Failed++
-						if len(j.Failures) < maxFailures {
-							j.Failures = append(j.Failures, fmt.Sprintf("%s: %v", o.Remote(), err))
-						}
-						fs.Errorf(o, "index: %v", err)
-					}
-				})
-			}
-		}()
-	}
-	for _, o := range todo {
-		select {
-		case work <- o:
-		case <-ctx.Done():
+	return forEach(ctx, todo, indexWorkers, func(o fs.Object) error {
+		c.setJob(func(j *jobStatus) { j.Current = o.Remote() })
+		err := indexFile(ctx, db, pack, o, inv)
+		if err == nil {
+			c.countTracks(db)
 		}
-	}
-	close(work)
-	wg.Wait()
-	return ctx.Err()
+		if errors.Is(err, media.ErrUnsupported) {
+			// Not a track (a video, PCM in CAF, Vorbis in Ogg):
+			// skipped, not a failure; looked at again next sync.
+			fs.Debugf(o, "index: skipped: %v", err)
+			err = nil
+		}
+		c.fileDone(o, "index", err)
+		return nil
+	})
 }
 
 // maxFolderImage bounds a folder cover's size; larger files are scans or
@@ -545,16 +520,7 @@ func (c *Core) folderArt(ctx context.Context, db *index.DB, pack *artPack, image
 		if errors.As(err, &bad) && bad.notCover {
 			err = nil // not a failure: the folder just has no cover
 		}
-		c.setJob(func(j *jobStatus) {
-			j.Done++
-			if err != nil {
-				j.Failed++
-				if len(j.Failures) < maxFailures {
-					j.Failures = append(j.Failures, fmt.Sprintf("%s: %v", o.Remote(), err))
-				}
-				fs.Errorf(o, "folder cover: %v", err)
-			}
-		})
+		c.fileDone(o, "folder cover", err)
 	}
 	return nil
 }

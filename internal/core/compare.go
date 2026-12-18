@@ -319,44 +319,29 @@ func systemFile(p string) bool {
 // compareRead reads tags and audio hashes from a fast folder's files,
 // several at once, taking them from its host helper where it has them.
 func compareRead(ctx context.Context, files []*cmpFile, inv *hostIndex, hash bool, done func(int)) {
-	work := make(chan *cmpFile)
-	var wg sync.WaitGroup
 	var mu sync.Mutex
 	n := 0
-	for range 4 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for f := range work {
-				fromHost(ctx, inv, f)
-				if f.info == nil {
-					if info, err := readInfo(ctx, f.o); err == nil {
-						info.Pictures = nil
-						f.info = info
-					}
-				}
-				if f.audio == nil && hash {
-					sha, err := hashAudio(ctx, f.o)
-					if err != nil && ctx.Err() == nil {
-						f.err = "audio hash: " + err.Error()
-					}
-					f.audio = sha
-				}
-				mu.Lock()
-				n++
-				done(n)
-				mu.Unlock()
+	_ = forEach(ctx, files, 4, func(f *cmpFile) error {
+		fromHost(ctx, inv, f)
+		if f.info == nil {
+			if info, err := readInfo(ctx, f.o); err == nil {
+				info.Pictures = nil
+				f.info = info
 			}
-		}()
-	}
-	for _, f := range files {
-		select {
-		case work <- f:
-		case <-ctx.Done():
 		}
-	}
-	close(work)
-	wg.Wait()
+		if f.audio == nil && hash {
+			sha, err := hashAudio(ctx, f.o)
+			if err != nil && ctx.Err() == nil {
+				f.err = "audio hash: " + err.Error()
+			}
+			f.audio = sha
+		}
+		mu.Lock()
+		n++
+		done(n)
+		mu.Unlock()
+		return nil
+	})
 }
 
 // fromHost takes f's tags and audio hash from a host helper's
