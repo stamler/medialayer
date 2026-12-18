@@ -193,16 +193,7 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 	var frames *media.FLACFrames
 	from := max(start, wavHeaderLen) - wavHeaderLen
 	sample := l.first + uint64(from/l.frameBytes)
-	open := func(off, n int64) (io.ReadCloser, error) {
-		rc, err := o.Open(ctx, &fs.RangeOption{Start: off, End: off + n - 1})
-		if err != nil {
-			return nil, err
-		}
-		return struct {
-			io.Reader
-			io.Closer
-		}{ctxReader{ctx, io.LimitReader(rc, n)}, rc}, nil
-	}
+	open := objectOpen(ctx, o)
 	defer func() {
 		if frames != nil {
 			_ = frames.Close()

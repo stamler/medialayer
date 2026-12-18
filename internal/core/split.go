@@ -146,16 +146,7 @@ func (c *Core) splitFile(ctx context.Context, f fs.Fs, db *index.DB, id string) 
 		return err
 	}
 
-	open := func(off, n int64) (io.ReadCloser, error) {
-		rc, err := o.Open(ctx, &fs.RangeOption{Start: off, End: off + n - 1})
-		if err != nil {
-			return nil, err
-		}
-		return struct {
-			io.Reader
-			io.Closer
-		}{ctxReader{ctx, io.LimitReader(rc, n)}, rc}, nil
-	}
+	open := objectOpen(ctx, o)
 	frames, err := src.Seek(open, tracks[0].first)
 	if err != nil {
 		return fmt.Errorf("%s: %w", loc.Path, err)
