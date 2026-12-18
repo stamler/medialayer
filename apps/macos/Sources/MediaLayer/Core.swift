@@ -137,6 +137,9 @@ struct CoreError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+/// A reply from the core that names an error when the call failed.
+private protocol CoreReply: Decodable { var error: String? { get } }
+
 /// A thin Swift face on the C functions in cmd/mlcore. Every string the
 /// core returns is copied and freed here.
 enum Core {
@@ -151,6 +154,23 @@ enum Core {
         if let message = take(p) { throw CoreError(message: message) }
     }
 
+    /// Decodes JSON the core returned: snake_case keys, Go's RFC 3339 times.
+    private static func decode<T: Decodable>(_ type: T.Type, _ json: String?) throws -> T {
+        guard let json else { throw CoreError(message: "the core returned nothing") }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .iso8601withFraction
+        return try decoder.decode(type, from: Data(json.utf8))
+    }
+
+    /// Decodes a reply that names an error when the call failed, and
+    /// throws that error.
+    private static func reply<R: CoreReply>(_ type: R.Type, _ json: String?) throws -> R {
+        let r = try decode(type, json ?? "{}")
+        if let error = r.error { throw CoreError(message: error) }
+        return r
+    }
+
     /// Starts the core, its saved sign-ins encrypted with configKey.
     static func start(dataDir: URL, configKey: String) throws {
         try check(dataDir.path.withCString { d in
@@ -161,12 +181,7 @@ enum Core {
     }
 
     static func status() -> CoreStatus {
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        guard let json = take(MLStatus()), let data = json.data(using: .utf8),
-              let status = try? decoder.decode(CoreStatus.self, from: data)
-        else { return CoreStatus(error: "the core returned an unreadable status") }
-        return status
+        (try? decode(CoreStatus.self, take(MLStatus()))) ?? CoreStatus(error: "the core returned an unreadable status")
     }
 
     /// Opens Google's sign-in page in the browser and waits for the user.
@@ -177,12 +192,9 @@ enum Core {
     /// Signs in to another Google account for a secondary; returns its
     /// remote name.
     static func addGoogleAccount() async throws -> String {
-        struct Reply: Decodable { var remote: String?; var error: String? }
+        struct Reply: CoreReply { var remote: String?; var error: String? }
         return try await Task.detached {
-            let json = take(MLAddGoogleAccount()) ?? "{}"
-            let reply = try JSONDecoder().decode(Reply.self, from: Data(json.utf8))
-            if let error = reply.error { throw CoreError(message: error) }
-            return reply.remote ?? ""
+            try reply(Reply.self, take(MLAddGoogleAccount())).remote ?? ""
         }.value
     }
 
@@ -216,8 +228,8 @@ enum Core {
                         }
                     }
                 }
-            } ?? "{}"
-            let reply = try JSONDecoder().decode(Reply.self, from: Data(json.utf8))
+            }
+            let reply = try decode(Reply.self, json ?? "{}")
             if let error = reply.error {
                 throw ProtonSignInError(message: error, need: reply.need.flatMap(ProtonNeed.init(rawValue:)),
                                         or: reply.or.flatMap(ProtonNeed.init(rawValue:)))
@@ -250,16 +262,14 @@ enum Core {
 
     /// Lists folders on a connected account ("" for the primary's).
     static func listFolders(remote: String = "", in dir: String) async throws -> [String] {
-        struct Reply: Decodable { var folders: [String]?; var error: String? }
+        struct Reply: CoreReply { var folders: [String]?; var error: String? }
         return try await Task.detached {
             let json = remote.withCString { r in
                 dir.withCString { d in
                     take(MLListFolders(UnsafeMutablePointer(mutating: r), UnsafeMutablePointer(mutating: d)))
                 }
-            } ?? "{}"
-            let reply = try JSONDecoder().decode(Reply.self, from: Data(json.utf8))
-            if let error = reply.error { throw CoreError(message: error) }
-            return reply.folders ?? []
+            }
+            return try reply(Reply.self, json).folders ?? []
         }.value
     }
 
@@ -281,7 +291,7 @@ enum Core {
     /// name and password; returns the remote's name. The core keeps the
     /// password in memory only.
     static func addSMBServer(host: String, port: Int, user: String, domain: String, password: String) async throws -> String {
-        struct Reply: Decodable { var remote: String?; var error: String? }
+        struct Reply: CoreReply { var remote: String?; var error: String? }
         return try await Task.detached {
             let json = host.withCString { h in
                 user.withCString { u in
@@ -292,10 +302,8 @@ enum Core {
                         }
                     }
                 }
-            } ?? "{}"
-            let reply = try JSONDecoder().decode(Reply.self, from: Data(json.utf8))
-            if let error = reply.error { throw CoreError(message: error) }
-            return reply.remote ?? ""
+            }
+            return try reply(Reply.self, json).remote ?? ""
         }.value
     }
 
@@ -332,11 +340,9 @@ enum Core {
 
     /// The last sync's plan for a source, file by file.
     static func pendingChanges(_ id: String) throws -> (changes: [PendingChange], plan: Int) {
-        struct Reply: Decodable { var changes: [PendingChange]?; var plan: Int?; var error: String? }
-        let json = id.withCString { take(MLPendingChanges(UnsafeMutablePointer(mutating: $0))) } ?? "{}"
-        let reply = try JSONDecoder().decode(Reply.self, from: Data(json.utf8))
-        if let error = reply.error { throw CoreError(message: error) }
-        return (reply.changes ?? [], reply.plan ?? 0)
+        struct Reply: CoreReply { var changes: [PendingChange]?; var plan: Int?; var error: String? }
+        let r = try reply(Reply.self, id.withCString { take(MLPendingChanges(UnsafeMutablePointer(mutating: $0))) })
+        return (r.changes ?? [], r.plan ?? 0)
     }
 
     /// Applies a paused source's changes; except lists the kinds an
@@ -411,8 +417,7 @@ enum Core {
     static func playlists() -> (on: Bool, lists: [Playlist], error: String?) {
         struct Item: Decodable { var id: String; var name: String; var items: [String]? }
         struct Reply: Decodable { var on: Bool?; var playlists: [Item]?; var error: String? }
-        guard let json = take(MLPlaylists()), let data = json.data(using: .utf8),
-              let reply = try? JSONDecoder().decode(Reply.self, from: data)
+        guard let reply = try? decode(Reply.self, take(MLPlaylists()))
         else { return (false, [], "The core's playlists couldn't be read.") }
         let lists = (reply.playlists ?? []).map { Playlist(id: $0.id, name: $0.name, items: $0.items ?? []) }
         return (reply.on ?? false, lists, reply.error)
@@ -430,11 +435,9 @@ enum Core {
 
     /// Makes an empty playlist and returns its id.
     static func createPlaylist(name: String) throws -> String {
-        struct Reply: Decodable { var id: String?; var error: String? }
-        let json = name.withCString { take(MLCreatePlaylist(UnsafeMutablePointer(mutating: $0))) } ?? "{}"
-        let reply = try JSONDecoder().decode(Reply.self, from: Data(json.utf8))
-        if let error = reply.error { throw CoreError(message: error) }
-        guard let id = reply.id else { throw CoreError(message: "the core returned no playlist id") }
+        struct Reply: CoreReply { var id: String?; var error: String? }
+        let r = try reply(Reply.self, name.withCString { take(MLCreatePlaylist(UnsafeMutablePointer(mutating: $0))) })
+        guard let id = r.id else { throw CoreError(message: "the core returned no playlist id") }
         return id
     }
 
@@ -489,24 +492,12 @@ enum Core {
 
     /// The newest entries of the activity log, newest first.
     static func activity(limit: Int = 500) -> [ActivityEntry] {
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        decoder.dateDecodingStrategy = .iso8601withFraction
-        guard let json = take(MLActivity(Int32(limit))), let data = json.data(using: .utf8),
-              let entries = try? decoder.decode([ActivityEntry].self, from: data)
-        else { return [] }
-        return entries
+        (try? decode([ActivityEntry].self, take(MLActivity(Int32(limit))))) ?? []
     }
 
     /// The deleted tracks, by path.
     static func trash() -> [TrashEntry] {
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        decoder.dateDecodingStrategy = .iso8601withFraction
-        guard let json = take(MLTrash()), let data = json.data(using: .utf8),
-              let entries = try? decoder.decode([TrashEntry].self, from: data)
-        else { return [] }
-        return entries
+        (try? decode([TrashEntry].self, take(MLTrash()))) ?? []
     }
 
     /// Deletes files from the library: each goes to the trash of every
