@@ -19,17 +19,7 @@ const (
 // bytes FLACHeader returned. A truncated header (complete = false) is
 // parsed as far as it goes: blocks cut off at the end are skipped.
 func ParseFLAC(header []byte) (*Info, error) {
-	pos := 0
-	for range maxBlocks { // ID3v2 tags some taggers put first
-		if len(header) < pos+10 || !bytes.Equal(header[pos:pos+3], []byte("ID3")) {
-			break
-		}
-		next := pos + 10 + syncsafe(header[pos+6:pos+10])
-		if header[pos+5]&0x10 != 0 {
-			next += 10
-		}
-		pos = next
-	}
+	pos := id3v2Prefix(header)
 	if len(header) < pos+4 || !bytes.Equal(header[pos:pos+4], []byte("fLaC")) {
 		return nil, ErrNotFLAC
 	}
@@ -75,6 +65,23 @@ func ParseFLAC(header []byte) (*Info, error) {
 	}
 	repairTags(info.Tags)
 	return info, nil
+}
+
+// id3v2Prefix returns how many bytes of header the ID3v2 tags some
+// taggers put before a FLAC stream take.
+func id3v2Prefix(header []byte) int {
+	pos := 0
+	for range maxBlocks {
+		if len(header) < pos+10 || !bytes.Equal(header[pos:pos+3], []byte("ID3")) {
+			break
+		}
+		next := pos + 10 + syncsafe(header[pos+6:pos+10])
+		if header[pos+5]&0x10 != 0 {
+			next += 10
+		}
+		pos = next
+	}
+	return pos
 }
 
 func parseStreamInfo(b []byte, info *Info) error {
