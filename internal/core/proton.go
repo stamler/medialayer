@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -271,6 +272,22 @@ type protonSignIn struct {
 	mu     sync.Mutex
 	tokens proton.Auth // renewals during the sign-in replace them
 }
+
+// checkConnections makes rclone's shared transport, which Proton's
+// backend and sign-in use, ping an HTTP/2 connection that has gone quiet
+// and close it when no answer comes. Go multiplexes Proton's API requests
+// on one HTTP/2 connection; when that connection silently died, every
+// request on it, the sync lock's renewals included, hung for 9 minutes
+// until the lock lapsed (rclone's idle timeout never fired, as each new
+// request written to the connection pushed it back). The transport reads
+// this whenever it opens a connection, so it is set once as the core
+// opens, before any request.
+var checkConnections = sync.OnceFunc(func() {
+	fshttp.NewTransport(context.Background()).HTTP2 = &http.HTTP2Config{
+		SendPingTimeout: 30 * time.Second,
+		PingTimeout:     15 * time.Second,
+	}
+})
 
 func startProtonLogin(ctx context.Context, user, password string) (*protonSignIn, error) {
 	m := proton.New(

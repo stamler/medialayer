@@ -219,6 +219,7 @@ func Open(dataDir, configKey string) (*Core, error) {
 	if err != nil {
 		return nil, err
 	}
+	checkConnections()
 
 	c := &Core{dataDir: dataDir, keyNotice: notice}
 	if err := c.loadSettings(); err != nil {
