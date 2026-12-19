@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -67,5 +68,41 @@ func TestNoRetryForOtherJobs(t *testing.T) {
 	c.mu.Unlock()
 	if retry != nil {
 		t.Error("tried again")
+	}
+}
+
+// A failed job starts the hash pass, which fills the start cache, while
+// the app waits to sync again; a half-made index keeps the cache's
+// entries.
+func TestFailedJobStartsTheHashPass(t *testing.T) {
+	quietLease(t)
+	for _, jobErr := range []error{errors.New("test"), errLeaseLost, &leaseBusyError{name: "other"}} {
+		t.Run(jobErr.Error(), func(t *testing.T) {
+			c, _, _ := newMirrorCore(t)
+			t.Cleanup(func() { _ = c.Close() })
+			if err := c.index(context.Background(), c.fsys); err != nil {
+				t.Fatal(err)
+			}
+			if h := c.Status().AudioHashes; h != nil && h.Total != 0 {
+				t.Fatalf("a pass ran before the job: %+v", h)
+			}
+			stray := filepath.Join(c.startDir(), "ab", "ab01")
+			write(t, stray, []byte("x"))
+			c.mu.Lock()
+			err := c.startJobLocked(func(context.Context) error { return jobErr })
+			done := c.jobDone
+			c.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			c.waitHashPass()
+			if h := c.Status().AudioHashes; h == nil || h.Total != 3 {
+				t.Fatalf("audio hashes after a failed job = %+v, want a pass over 3 tracks", h)
+			}
+			if _, err := os.Stat(stray); err != nil {
+				t.Fatalf("an index never published pruned the start cache: %v", err)
+			}
+		})
 	}
 }

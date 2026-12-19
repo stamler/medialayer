@@ -183,6 +183,9 @@ func (c *Core) fillStarts(ctx context.Context, db *index.DB) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
+			if _, ferr := c.libraryFs(ctx); ferr != nil {
+				return ferr // the primary can't be reached: the next pass goes on
+			}
 			fs.Debugf(nil, "start cache: %s: %v", t.Path, err) // tried again by the next pass
 			continue
 		}
@@ -191,6 +194,11 @@ func (c *Core) fillStarts(ctx context.Context, db *index.DB) error {
 	}
 	if filled > 0 {
 		fs.Infof(nil, "start cache: filled %d tracks", filled)
+	}
+	// Entries are pruned only against an index that is whole: one a job
+	// left half made (a first index or restore cut short) would lose them.
+	if publishedVersion(db) == 0 {
+		return nil
 	}
 	dirs, _ := filepath.Glob(filepath.Join(c.startDir(), "*", "*"))
 	for _, p := range dirs {

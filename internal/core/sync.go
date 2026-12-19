@@ -275,10 +275,12 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 		case errors.As(err, &busy):
 			c.job.Phase, c.job.Holder = PhaseWaiting, busy.name
 			c.retryLocked()
+			c.startHashPassLocked() // hashes and fills the start cache meanwhile
 		case errors.Is(err, errLeaseLost):
 			c.job.Phase = PhaseError
 			c.job.Error = err.Error()
 			c.retryLocked()
+			c.startHashPassLocked()
 		case errors.Is(err, errSwitchFinished) && c.resync && !c.closed:
 			c.resync = false
 			c.job.Phase = PhaseDone
@@ -306,6 +308,10 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 				}
 				c.retry = time.AfterFunc(syncRetryWait, func() { _ = c.StartSync() })
 			}
+			// The index is as the job left it, and the next job stops
+			// the pass first, so hashing and filling the start cache go
+			// on meanwhile.
+			c.startHashPassLocked()
 		default:
 			c.job.Phase = PhaseDone
 			c.syncFails = 0

@@ -13,7 +13,8 @@ import (
 // The hash pass gives every track of the primary its audio hash (see
 // audiohash.go), in the background, one file at a time, then fills the
 // start cache for the tracks that have one (startcache.go). It starts when a
-// sync ends well and stops when the next job starts, as jobs restore and
+// sync ends, well or not (while the app waits to try again), and stops when
+// the next job starts, as jobs restore and
 // rewrite the index; the next sync starts it again, carrying on with the
 // files still without a hash. Hashes reach the index as they are made,
 // and the index is marked changed so the next sync publishes them.

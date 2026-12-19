@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/rclone/rclone/fs"
+
+	"github.com/stamler/medialayer/internal/index"
 )
 
 // Choosing a source for each read (milestone 10, part one). A stream
@@ -46,15 +48,9 @@ const passOverFor = time.Minute
 // disks and SMB servers are read instead of the primary.
 func (c *Core) readSources() []source {
 	db := c.currentDB()
-	if db == nil {
+	version := publishedVersion(db)
+	if version == 0 {
 		return nil
-	}
-	version, err := metaInt(db, "version")
-	if err != nil || version == 0 {
-		return nil
-	}
-	if d, err := db.Meta("files_dirty"); err != nil || d == "1" {
-		return nil // file rows changed since the last version
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -68,6 +64,22 @@ func (c *Core) readSources() []source {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return readRank(out[i]) < readRank(out[j]) })
 	return out
+}
+
+// publishedVersion returns the version db was last published as, or 0 if
+// none was or its file rows changed since.
+func publishedVersion(db *index.DB) int {
+	if db == nil {
+		return 0
+	}
+	version, err := metaInt(db, "version")
+	if err != nil {
+		return 0
+	}
+	if d, err := db.Meta("files_dirty"); err != nil || d == "1" {
+		return 0 // file rows changed since the last version
+	}
+	return version
 }
 
 // seedWait is how long seedMirrors waits for each secondary.
