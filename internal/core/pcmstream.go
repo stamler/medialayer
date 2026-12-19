@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
+	"time"
 
 	"github.com/rclone/rclone/fs"
 
@@ -98,13 +98,7 @@ func (s *streamServer) pcmSourceFor(ctx context.Context, id string, o fs.Object,
 	if p != nil && p.version == v {
 		return p.src, nil
 	}
-	var src media.PCMSource
-	var err error
-	if decodedFormat(format) == "ogg" {
-		src, err = media.OpenOggSource(objectFetch(ctx, o), o.Size(), media.MaxHeader)
-	} else {
-		src, err = media.OpenFLACSource(objectFetch(ctx, o), o.Size(), media.MaxHeader, format == "oga")
-	}
+	src, err := openPCMSource(format, objectFetch(ctx, o), o.Size())
 	if err != nil {
 		return nil, err
 	}
@@ -115,6 +109,15 @@ func (s *streamServer) pcmSourceFor(ctx context.Context, id string, o fs.Object,
 	s.pcm[id] = &pcmSource{version: v, src: src}
 	s.mu.Unlock()
 	return src, nil
+}
+
+// openPCMSource reads the header of a file of the index's format, size
+// bytes, through fetch, to decode it.
+func openPCMSource(format string, fetch media.FetchFunc, size int64) (media.PCMSource, error) {
+	if decodedFormat(format) == "ogg" {
+		return media.OpenOggSource(fetch, size, media.MaxHeader)
+	}
+	return media.OpenFLACSource(fetch, size, media.MaxHeader, format == "oga")
 }
 
 // servePCM answers a request for <id>.wav, or <id>-<part>.wav for a
@@ -152,7 +155,7 @@ func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id strin
 				return
 			}
 			s.noteServed(id, o)
-			if err = s.writePCM(w, r, o, src, l); err == nil {
+			if err = s.writePCM(w, r, src, l, objectOpen(ctx, o), o.ModTime(ctx), o); err == nil {
 				return
 			}
 		}
@@ -172,9 +175,11 @@ func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id strin
 	}
 }
 
-// writePCM answers the request from src. It returns an error, having
-// written nothing, if the audio can't be read from o.
-func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Object, src media.PCMSource, l wavLayout) error {
+// writePCM answers the request from src, reading the audio with open,
+// for a file last modified at modTime; errors are logged against o. It
+// returns an error, having written nothing, if the audio can't be read.
+func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, src media.PCMSource, l wavLayout,
+	open media.OpenFunc, modTime time.Time, o any) error {
 	ctx := r.Context()
 	start, end, partial, err := parseRange(r.Header.Get("Range"), l.size)
 	if err != nil {
@@ -182,16 +187,7 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 		http.Error(w, err.Error(), http.StatusRequestedRangeNotSatisfiable)
 		return nil
 	}
-	h := w.Header()
-	h.Set("Accept-Ranges", "bytes")
-	h.Set("Content-Type", "audio/wav")
-	h.Set("Content-Length", strconv.FormatInt(end-start+1, 10))
-	h.Set("Last-Modified", o.ModTime(ctx).UTC().Format(http.TimeFormat))
-	status := http.StatusOK
-	if partial {
-		h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, l.size))
-		status = http.StatusPartialContent
-	}
+	status := streamHeaders(w, "wav", start, end, l.size, partial, modTime)
 	if r.Method == http.MethodHead {
 		w.WriteHeader(status)
 		return nil
@@ -201,7 +197,6 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 	var frames media.PCMFrames
 	from := max(start, wavHeaderLen) - wavHeaderLen
 	sample := l.first + uint64(from/l.frameBytes)
-	open := objectOpen(ctx, o)
 	defer func() {
 		if frames != nil {
 			_ = frames.Close()
@@ -241,6 +236,12 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 		if err != nil {
 			if errors.Is(err, io.EOF) || ctx.Err() != nil {
 				break
+			}
+			if errors.Is(err, errSourceLost) {
+				// Past a start cache entry: cut short, as a plain
+				// stream is when its source fails, not silent to the end.
+				fs.Errorf(o, "stream decoded: after sample %d: %v", sample, err)
+				panic(http.ErrAbortHandler)
 			}
 			// A damaged frame: carry on from a frame past it, silent
 			// in between, rather than silent to the end.

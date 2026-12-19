@@ -62,25 +62,32 @@ func parseOggPage(b []byte) (*oggPage, int, error) {
 		segs: segs, body: b[27+len(segs) : n]}, n, nil
 }
 
-// readOggPage reads the page at r's position.
+// readOggPage reads the page at r's position. A page cut short is
+// io.ErrUnexpectedEOF, wrapping the reader's own error, if any.
 func readOggPage(r *bufio.Reader) (*oggPage, error) {
+	short := func(err error) error {
+		if errors.Is(err, io.EOF) || errors.Is(err, bufio.ErrBufferFull) {
+			return io.ErrUnexpectedEOF
+		}
+		return fmt.Errorf("%w: %w", io.ErrUnexpectedEOF, err)
+	}
 	h, err := r.Peek(27)
 	if err != nil {
 		if errors.Is(err, io.EOF) && len(h) == 0 {
 			return nil, io.EOF
 		}
-		return nil, io.ErrUnexpectedEOF
+		return nil, short(err)
 	}
 	n := 27 + int(h[26])
 	b, err := r.Peek(n)
 	if err != nil {
-		return nil, io.ErrUnexpectedEOF
+		return nil, short(err)
 	}
 	for _, l := range b[27:] {
 		n += int(l)
 	}
 	if b, err = r.Peek(n); err != nil {
-		return nil, io.ErrUnexpectedEOF
+		return nil, short(err)
 	}
 	p, _, err := parseOggPage(b)
 	if err != nil {

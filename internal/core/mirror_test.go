@@ -909,14 +909,19 @@ func waitJob(c *Core) {
 // the same audio is encoded.
 func encodedFLAC(t *testing.T, title string, seed int64, blockSize int) []byte {
 	t.Helper()
-	const n = 5000
+	return longFLAC(t, title, seed, blockSize, 5000)
+}
+
+// longFLAC is encodedFLAC with n samples.
+func longFLAC(t *testing.T, title string, seed int64, blockSize, n int) []byte {
+	t.Helper()
 	r := rand.New(rand.NewSource(seed))
 	audio := [2][]int32{make([]int32, n), make([]int32, n)}
 	for i := range n {
 		audio[0][i], audio[1][i] = int32(r.Intn(1<<16)-1<<15), int32(r.Intn(1<<16)-1<<15)
 	}
 	info := &meta.StreamInfo{BlockSizeMin: uint16(blockSize), BlockSizeMax: uint16(blockSize),
-		SampleRate: 44100, NChannels: 2, BitsPerSample: 16, NSamples: n}
+		SampleRate: 44100, NChannels: 2, BitsPerSample: 16, NSamples: uint64(n)}
 	tags := &meta.Block{Header: meta.Header{Type: meta.TypeVorbisComment, Length: 1}, // any length: the encoder works it out
 		Body: &meta.VorbisComment{Vendor: "test", Tags: [][2]string{{"TITLE", title}}}}
 	var b bytes.Buffer

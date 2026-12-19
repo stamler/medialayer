@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 )
 
@@ -56,32 +57,48 @@ func FLACStartHeader(header []byte) ([]byte, error) {
 	return nil, fmt.Errorf("more than %d FLAC metadata blocks: %w", maxBlocks, ErrNotFLAC)
 }
 
-// ExpandStart returns the bytes a start cache entry stands for: entry is
-// a start header (FLACStartHeader's, or nothing for MP3) followed by the
-// first bytes of a file's audio, and audioStart is where the file's audio
-// starts. The header is grown to audioStart bytes with what players skip,
-// FLAC PADDING blocks or for MP3 an ID3v2 tag holding only padding, so
-// the result is the start of a file of the file's own length with its
-// audio where it is in the file: from audioStart on, the file's own bytes.
-func ExpandStart(format string, entry []byte, audioStart int64) ([]byte, error) {
-	var h []byte
-	last := -1
+// StartHead lays out h, the start header a start cache entry keeps, as
+// the pieces of the file it stands in for, at the file's own offsets,
+// audioStart being where the file's audio starts: the bytes before the
+// audio, less the tags, and for an MP4 file whose "moov" box follows its
+// audio, that box too. So with the file's own audio bytes the pieces make
+// the file at its own length, with every byte the player reads where it
+// is. For FLAC, h is FLACStartHeader's, grown with PADDING blocks; for
+// MP3 it is empty, and the pieces an ID3v2 tag holding only padding; for
+// MP4 and CAF, see MP4StartHeader. Ogg entries hold the file's own bytes:
+// h and audioStart are empty.
+func StartHead(format string, h []byte, audioStart int64) ([]Piece, error) {
+	var b []byte
+	var err error
 	switch format {
 	case "flac":
-		start, end, err := flacLastBlock(entry)
-		if err != nil {
-			return nil, err
+		start, end, ferr := flacLastBlock(h)
+		if ferr != nil {
+			return nil, ferr
 		}
-		h, last = entry[:end], start
+		if end != len(h) {
+			return nil, fmt.Errorf("start header with %d bytes past its last block: %w", len(h)-end, ErrNotFLAC)
+		}
+		b, err = padHeader(format, h, start, audioStart)
 	case "mp3":
+		if len(h) != 0 {
+			return nil, errors.New("an MP3 start header holds nothing")
+		}
+		b, err = padHeader(format, h, -1, audioStart)
+	case "m4a":
+		return mp4StartPieces(h, audioStart)
+	case "caf":
+		return cafStartPieces(h, audioStart)
 	default:
-		return nil, fmt.Errorf("no start entry for format %q", format)
+		if len(h) != 0 || audioStart != 0 {
+			return nil, fmt.Errorf("no start header for format %q", format)
+		}
+		return nil, nil
 	}
-	out, err := padHeader(format, h, last, audioStart, int64(len(entry)-len(h)))
-	if err != nil {
+	if err != nil || len(b) == 0 {
 		return nil, err
 	}
-	return append(out, entry[len(h):]...), nil
+	return []Piece{{0, b}}, nil
 }
 
 // flacLastBlock returns where the last metadata block of the FLAC header
@@ -103,14 +120,14 @@ func flacLastBlock(b []byte) (start, end int, err error) {
 	return 0, 0, fmt.Errorf("start entry cut short: %w", ErrNotFLAC)
 }
 
-// padHeader returns h grown to n bytes with padding, with room for extra
-// bytes more. For FLAC, last is where h's last block starts.
-func padHeader(format string, h []byte, last int, n, extra int64) ([]byte, error) {
+// padHeader returns h grown to n bytes with padding. For FLAC, last is
+// where h's last block starts.
+func padHeader(format string, h []byte, last int, n int64) ([]byte, error) {
 	d := n - int64(len(h))
 	if d < 0 {
 		return nil, fmt.Errorf("a start header of %d bytes for audio at %d", len(h), n)
 	}
-	out := make([]byte, len(h), n+extra)
+	out := make([]byte, len(h), n)
 	copy(out, h)
 	if d == 0 {
 		return out, nil

@@ -65,6 +65,7 @@ type MP4Sample struct {
 type mp4Box struct {
 	typ  string
 	body []byte
+	raw  []byte // with its header
 }
 
 // boxes splits b into its child boxes. A malformed box ends the list.
@@ -85,7 +86,7 @@ func boxes(b []byte) []mp4Box {
 		if n < hdr || n > uint64(len(b)) {
 			return out
 		}
-		out = append(out, mp4Box{typ, b[hdr:n]})
+		out = append(out, mp4Box{typ, b[hdr:n], b[:n]})
 		b = b[n:]
 	}
 	return out

@@ -33,7 +33,8 @@ const remoteName = "gdrive"
 
 // Core is one library on one device.
 type Core struct {
-	dataDir string
+	dataDir   string
+	lastStart lastStart
 
 	mu sync.Mutex
 	// playlistMu serialises playlist changes, and keeps the index from

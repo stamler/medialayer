@@ -354,3 +354,57 @@ func TestOggVideoIsNotATrack(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+// failingReader fails with errFailed after n bytes.
+type failingReader struct {
+	r io.Reader
+	n int
+}
+
+var errFailed = errors.New("the source failed")
+
+func (f *failingReader) Read(p []byte) (int, error) {
+	if f.n <= 0 {
+		return 0, errFailed
+	}
+	p = p[:min(len(p), f.n)]
+	n, err := f.r.Read(p)
+	f.n -= n
+	return n, err
+}
+
+// A read that fails mid-stream shows as itself, not as the stream's end
+// or a damaged frame alone: the start cache cuts such a stream short.
+func TestOggReadErrorsShowThrough(t *testing.T) {
+	for _, name := range []string{"vorbis.ogg", "opus.opus", "flac16.oga"} {
+		file, err := os.ReadFile(filepath.Join("testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls int
+		size := int64(len(file))
+		var src PCMSource
+		if name == "flac16.oga" {
+			src, err = OpenFLACSource(fetcherFor(file, &calls), size, MaxHeader, true)
+		} else {
+			src, err = OpenOggSource(fetcherFor(file, &calls), size, MaxHeader)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		open := func(off, n int64) (io.ReadCloser, error) {
+			return io.NopCloser(&failingReader{bytes.NewReader(file[off : off+n]), int(n / 2)}), nil
+		}
+		f, err := src.Seek(open, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for err == nil {
+			_, _, err = f.Next()
+		}
+		_ = f.Close()
+		if !errors.Is(err, errFailed) {
+			t.Errorf("%s: %v, want the read's error", name, err)
+		}
+	}
+}

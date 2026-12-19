@@ -173,24 +173,24 @@ func (d *FLACDecoder) Next() (int, error) {
 	start := br.taken
 	b0, err := br.bits(8)
 	if err != nil {
-		if errors.Is(err, io.ErrUnexpectedEOF) && br.taken == start {
+		if err == io.ErrUnexpectedEOF && br.taken == start { // not a read that failed
 			return 0, io.EOF
 		}
-		return 0, fmt.Errorf("%w: %v", ErrFLACFrame, err)
+		return 0, fmt.Errorf("%w: %w", ErrFLACFrame, err)
 	}
 	if b0 == 'T' {
 		return 0, errMaybeID3v1
 	}
 	b1, err := br.bits(7)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", ErrFLACFrame, err)
+		return 0, fmt.Errorf("%w: %w", ErrFLACFrame, err)
 	}
 	if b0 != 0xff || b1 != 0x7c { // 14-bit sync code and a reserved 0
 		return 0, fmt.Errorf("%w: no frame sync code", ErrFLACFrame)
 	}
 	n, err := d.frame()
 	if err != nil {
-		return 0, fmt.Errorf("%w: %v", ErrFLACFrame, err)
+		return 0, fmt.Errorf("%w: %w", ErrFLACFrame, err)
 	}
 	return n, nil
 }

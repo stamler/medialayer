@@ -706,23 +706,21 @@ func (d *DB) Locate(id, replica string) (FileLocation, error) {
 // FileToStart is a file the start cache keeps the start of (see
 // FilesToStart).
 type FileToStart struct {
-	Path        string
+	ID, Path    string
 	Size, MTime int64
 	Format      string
 	DurationMS  int64 // 0 if not known
+	BitDepth    int   // 0 if not known
+	Parts       int   // tracks a cue sheet splits it into; 0 if none
 	AudioSHA    []byte
 	AudioStart  int64 // -1 if not known
 }
 
-// FilesToStart lists the present files that have an audio hash and that
-// the player reads as they are: MP3, and FLAC at 16 or 24 bits that no
-// cue sheet splits (the player gets other files decoded, as WAVE).
+// FilesToStart lists the present files that have an audio hash, by path.
 func (d *DB) FilesToStart() ([]FileToStart, error) {
-	rows, err := d.db.Query(`SELECT path, size, mtime, format, coalesce(duration_ms, 0), audio_sha256, coalesce(audio_start, -1) FROM file f
-		WHERE missing = 0 AND audio_sha256 IS NOT NULL
-		  AND (format = 'mp3' OR (format = 'flac' AND bit_depth IN (16, 24)))
-		  AND NOT EXISTS (SELECT 1 FROM part p WHERE p.file_id = f.id)
-		ORDER BY path`)
+	rows, err := d.db.Query(`SELECT id, path, size, mtime, format, coalesce(duration_ms, 0), coalesce(bit_depth, 0),
+		  (SELECT count(*) FROM part p WHERE p.file_id = f.id), audio_sha256, coalesce(audio_start, -1) FROM file f
+		WHERE missing = 0 AND audio_sha256 IS NOT NULL ORDER BY path`)
 	if err != nil {
 		return nil, err
 	}
@@ -730,7 +728,8 @@ func (d *DB) FilesToStart() ([]FileToStart, error) {
 	var out []FileToStart
 	for rows.Next() {
 		var f FileToStart
-		if err := rows.Scan(&f.Path, &f.Size, &f.MTime, &f.Format, &f.DurationMS, &f.AudioSHA, &f.AudioStart); err != nil {
+		if err := rows.Scan(&f.ID, &f.Path, &f.Size, &f.MTime, &f.Format, &f.DurationMS, &f.BitDepth, &f.Parts,
+			&f.AudioSHA, &f.AudioStart); err != nil {
 			return nil, err
 		}
 		out = append(out, f)

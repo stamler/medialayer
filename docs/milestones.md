@@ -366,10 +366,22 @@ and work on it continues after the AppKit table.
       a retagged, renamed or moved file keeps its entry, and the same
       entry serves whichever source the rest of the track comes from.
     - **The track's own audio, never re-encoded.** An entry holds the
-      file's audio as it is, without its tags and pictures. For FLAC
-      that is the file's stream header and seek table followed by its
-      own frames, which any FLAC player can open (a start is a FLAC cut
-      short). For MP3 it is the file's own audio bytes. An entry is
+      file's own compressed bytes, without its tags and pictures. For
+      FLAC that is the file's stream header and seek table followed by
+      its own frames (a start is a FLAC cut short). For MP3 it is the
+      file's own audio bytes. For MP4 (AAC, ALAC) and CAF it is the
+      file's boxes or chunks, with pictures (MP4; text tags stay, as
+      they hold AAC's gapless details) or tags (CAF) stood in for by
+      "free" boxes or chunks of the same size, so the sample table's
+      offsets still hold, then its audio bytes; a moov or pakt after the
+      audio is kept too. For a track the app plays decoded (Ogg FLAC,
+      Vorbis, Opus, FLAC at depths other than 16 and 24, and the tracks
+      a cue sheet cuts a file into) it is the pieces of the file the
+      decoder reads to start each track, so the stream decodes from the
+      entry and goes on from the source where it ends; a source that
+      fails past the entry cuts the stream short. Files of one audio
+      that share an entry (a plain copy and a cue-split one) get the
+      starts of all their tracks. An entry is
       either a start, about the first N seconds (6), cut at that share
       of the audio bytes rather than on a frame boundary since the join
       is byte for byte, or the whole track. A track shorter than N
@@ -403,8 +415,9 @@ and work on it continues after the AppKit table.
       response is cut there (the entry's bytes are already sent, so the
       player may glitch or fail the track once), the entry is removed,
       and the player's next request streams the file as it is now; the
-      filler makes the entry again. A hash whose files hold audio of different lengths (the
-      same audio encoded twice) gets no entry.
+      filler makes the entry again. A hash whose files hold audio of
+      different lengths (the same audio encoded twice), or MP4 and CAF
+      files laid out differently, gets no entry.
       Without an entry the track streams as today. This works with
       today's `AVPlayer` and with milestone 12's engine.
     - **Filling.** In the background, one track at a time, never while
@@ -420,9 +433,10 @@ and work on it continues after the AppKit table.
       catches up with it, play starts at once; if not, it waits just
       long enough that the cached seconds plus the download keep ahead,
       and on a very slow link falls back to buffering as today.
-    - **Not in the first version.** AAC and ALAC files, FLAC in Ogg,
-      32-bit FLAC, and tracks cut from a CD image by a cue sheet have no
-      entries and stream as today.
+    - **Every format.** The first version (Dec 19) covered MP3 and
+      16/24-bit FLAC; the same day every format the library holds got
+      entries (Dean: "every file should be handled by the cache", stored
+      compressed).
     - **Size.** Six seconds of CD-quality FLAC is about 0.5 to 0.8 MB,
       so Dean's library of about 19,000 tracks needs roughly 10 to 15 GB.
       On the Mac it counts against milestone 5's cache cap, with the

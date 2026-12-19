@@ -181,8 +181,9 @@ func TestAudioStart(t *testing.T) {
 		}
 	}
 	files, err := d.FilesToStart()
-	if err != nil || len(files) != 1 || files[0].Path != "a.flac" || files[0].AudioStart != -1 {
-		t.Fatalf("files to start %+v %v, want a.flac alone (32-bit FLAC plays decoded)", files, err)
+	if err != nil || len(files) != 2 || files[0].Path != "a.flac" || files[0].AudioStart != -1 || files[0].ID != id ||
+		files[0].BitDepth != 16 || files[1].BitDepth != 32 || files[0].Parts != 0 {
+		t.Fatalf("files to start %+v %v, want a.flac and b.flac", files, err)
 	}
 	if ok, err := d.SetAudioStart("a.flac", 10, 6000, 42); ok || err != nil {
 		t.Fatalf("another time: %v %v", ok, err)
@@ -195,6 +196,13 @@ func TestAudioStart(t *testing.T) {
 	}
 	if l, err := d.Locate(id, "r"); err != nil || l.AudioSHA[0] != 7 || l.AudioStart != 42 {
 		t.Fatalf("after: %+v %v", l, err)
+	}
+	// New tracks from a cue sheet: the entry is filled again, with their starts.
+	if err := d.SetParts(id, "v1", []media.CuePart{{Number: 1, End: -1}}); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := d.Locate(id, "r"); err != nil || l.AudioStart != -1 {
+		t.Fatalf("after new tracks: %+v %v", l, err)
 	}
 	if _, err := d.PutFile(File{Path: "a.flac", Size: 11, MTime: 6000, Info: &media.Info{Format: "flac", BitDepth: 16}}); err != nil {
 		t.Fatal(err)

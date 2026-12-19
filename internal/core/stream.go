@@ -143,7 +143,7 @@ func (s *streamServer) prepare(id string) {
 
 // contentTypes maps index formats to MIME types.
 var contentTypes = map[string]string{"flac": "audio/flac", "mp3": "audio/mpeg", "m4a": "audio/mp4", "caf": "audio/x-caf", "oga": "audio/ogg",
-	"vorbis": "audio/ogg", "opus": "audio/ogg"}
+	"vorbis": "audio/ogg", "opus": "audio/ogg", "wav": "audio/wav"}
 
 func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Host != s.host {
@@ -167,7 +167,7 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.active.Add(1)
 	defer s.active.Add(-1)
-	if part == 0 && s.serveStart(w, r, id, ext) {
+	if ext == "wav" && s.servePCMStart(w, r, id, part) || part == 0 && s.serveStart(w, r, id, ext) {
 		return
 	}
 	o, format, err := s.object(r.Context(), id)

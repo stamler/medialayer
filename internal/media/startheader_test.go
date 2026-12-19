@@ -2,8 +2,11 @@ package media
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -56,7 +59,8 @@ func TestFLACStartHeaderPlaysTheSameAudio(t *testing.T) {
 				}
 				// An entry with the first 1000 audio bytes.
 				entry := append(append([]byte(nil), sh...), f.file[f.header:f.header+1000]...)
-				start, err := ExpandStart("flac", entry, int64(f.header))
+				start, err := startBytes("flac", sh, int64(f.header))
+				start = append(start, entry[len(sh):]...)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -76,10 +80,11 @@ func TestFLACStartHeaderPlaysTheSameAudio(t *testing.T) {
 }
 
 // Padding over a FLAC block's limit is split across blocks.
-func TestExpandStartLargeFLACPadding(t *testing.T) {
+func TestStartHeadLargeFLACPadding(t *testing.T) {
 	sh := append([]byte("fLaC\x80\x00\x00\x22"), make([]byte, 34)...)
 	for _, n := range []int64{int64(len(sh)) + 4, int64(len(sh)) + 4 + maxFLACBlock + 2, 40 << 20} {
-		padded, err := ExpandStart("flac", append(sh, 0xff, 0xf8), n)
+		padded, err := startBytes("flac", sh, n)
+		padded = append(padded, 0xff, 0xf8)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,10 +100,11 @@ func TestExpandStartLargeFLACPadding(t *testing.T) {
 }
 
 // For MP3 the padding is an ID3v2 tag that AudioSpan steps over.
-func TestExpandStartMP3(t *testing.T) {
+func TestStartHeadMP3(t *testing.T) {
 	audio := bytes.Repeat([]byte{0xff, 0xfb, 0x90, 0x00}, 100)
 	for _, n := range []int64{0, 10, 4096} {
-		file, err := ExpandStart("mp3", audio, n)
+		file, err := startBytes("mp3", nil, n)
+		file = append(file, audio...)
 		if err != nil || int64(len(file)) != n+int64(len(audio)) || !bytes.Equal(file[n:], audio) {
 			t.Fatalf("%d bytes, %v; want %d", len(file), err, n+int64(len(audio)))
 		}
@@ -108,16 +114,99 @@ func TestExpandStartMP3(t *testing.T) {
 			t.Fatalf("audio starts at %d (%v), want %d", s.Start, err, n)
 		}
 	}
-	if _, err := ExpandStart("mp3", audio, 5); err == nil {
+	if _, err := StartHead("mp3", nil, 5); err == nil {
 		t.Fatal("no error for 5 bytes")
 	}
 }
 
 // A damaged entry is refused, never read past its end.
-func TestExpandStartRefusesDamagedEntries(t *testing.T) {
+func TestStartHeadRefusesDamagedEntries(t *testing.T) {
 	for _, e := range [][]byte{nil, []byte("fLa"), []byte("fLaC"), []byte("fLaC\x80\xff\xff\xff\x00"), []byte("fLaC\x00\x00\x00\x00")} {
-		if _, err := ExpandStart("flac", e, 100); err == nil {
+		if _, err := StartHead("flac", e, 100); err == nil {
 			t.Errorf("entry %q: no error", e)
 		}
+	}
+}
+
+// startBytes is StartHead's one piece, at the file's start.
+func startBytes(format string, h []byte, audioStart int64) ([]byte, error) {
+	pieces, err := StartHead(format, h, audioStart)
+	if err != nil || len(pieces) == 0 {
+		return nil, err
+	}
+	if len(pieces) != 1 || pieces[0].Off != 0 {
+		return nil, fmt.Errorf("pieces %v", pieces)
+	}
+	return pieces[0].B, nil
+}
+
+// An MP4 or CAF file with its start header laid out over it plays the
+// same audio, at the same offsets, without its pictures (CAF: its tags).
+func TestMP4AndCAFStartHeaders(t *testing.T) {
+	for _, name := range []string{"aac-remux.m4a", "aac-tagged.m4a", "alac16-tagged.m4a", "alac16-qt.m4a", "alac16-mono.mp4",
+		"alac16.caf", "alac24-51.caf"} {
+		t.Run(name, func(t *testing.T) {
+			file, err := os.ReadFile(filepath.Join("testdata", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var calls int
+			fetch := fetcherFor(file, &calls)
+			size := int64(len(file))
+			format, header, hash, parse := "m4a", MP4StartHeader, HashMP4Audio, ParseMP4
+			if filepath.Ext(name) == ".caf" {
+				format, header, hash, parse = "caf", CAFStartHeader, HashCAFAudio, ParseCAF
+			}
+			h, audioStart, audioEnd, err := header(fetch, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if audioStart <= 0 || audioEnd <= audioStart || audioEnd > size || len(h) >= len(file) {
+				t.Fatalf("audio [%d, %d) of %d, header %d bytes", audioStart, audioEnd, size, len(h))
+			}
+			pieces, err := StartHead(format, h, audioStart)
+			if err != nil {
+				t.Fatal(err)
+			}
+			served := bytes.Clone(file)
+			for _, p := range pieces {
+				if p.Off < audioEnd && p.End() > audioStart {
+					t.Fatalf("piece [%d, %d) over the audio [%d, %d)", p.Off, p.End(), audioStart, audioEnd)
+				}
+				copy(served[p.Off:], p.B)
+			}
+			if len(served) != len(file) {
+				t.Fatalf("pieces past the file's end")
+			}
+			open := func(off, n int64) (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(served[off : off+n])), nil
+			}
+			wantOpen := func(off, n int64) (io.ReadCloser, error) {
+				return io.NopCloser(bytes.NewReader(file[off : off+n])), nil
+			}
+			want, err := hash(fetch, wantOpen, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := hash(fetcherFor(served, &calls), open, size)
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatalf("audio hash %x (%v), want %x", got, err, want)
+			}
+			info, err := parse(fetcherFor(served, &calls), size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			orig, err := parse(fetch, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(info.Pictures) != 0 {
+				t.Errorf("%d of %d pictures left", len(info.Pictures), len(orig.Pictures))
+			}
+			// MP4 text tags stay, for AAC's gapless details; CAF ones go.
+			if format == "m4a" && !reflect.DeepEqual(info.Tags, orig.Tags) || format == "caf" && len(info.Tags) != 0 {
+				t.Errorf("tags %v, file's %v", info.Tags, orig.Tags)
+			}
+		})
 	}
 }

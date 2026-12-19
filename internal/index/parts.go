@@ -141,7 +141,10 @@ func (d *DB) SetParts(fileID, cue string, parts []media.CuePart) error {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	for _, q := range []string{`DELETE FROM part_tag WHERE file_id = ?`, `DELETE FROM part WHERE file_id = ?`} {
+	// audio_start too: the start cache entry is filled again, with the
+	// starts of the new tracks.
+	for _, q := range []string{`DELETE FROM part_tag WHERE file_id = ?`, `DELETE FROM part WHERE file_id = ?`,
+		`UPDATE file SET audio_start = NULL WHERE id = ?`} {
 		if _, err := tx.Exec(q, fileID); err != nil {
 			return err
 		}
