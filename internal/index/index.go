@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS file (
   audio_sha256  BLOB,
   audio_error   TEXT,
   audio_checked INTEGER,
+  audio_start   INTEGER,
   format        TEXT NOT NULL,
   duration_ms   INTEGER,
   sample_rate   INTEGER,
@@ -258,6 +259,7 @@ var addedColumns = []struct{ name, decl string }{
 	{"audio_error", "TEXT"},
 	{"audio_checked", "INTEGER"},
 	{"added_at", "INTEGER"},
+	{"audio_start", "INTEGER"},
 }
 
 // stampAdded gives each file row without an added_at the time now. A
@@ -518,7 +520,7 @@ func (d *DB) PutFile(f File) (string, error) {
 	_, err = tx.Exec(`INSERT INTO file (id, path, size, mtime, sha256, format, duration_ms, sample_rate, bit_depth, channels, missing, added_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
 		ON CONFLICT (id) DO UPDATE SET size = excluded.size, mtime = excluded.mtime, sha256 = excluded.sha256,
-		  audio_sha256 = NULL, audio_error = NULL, audio_checked = NULL, format = excluded.format, duration_ms = excluded.duration_ms,
+		  audio_sha256 = NULL, audio_error = NULL, audio_checked = NULL, audio_start = NULL, format = excluded.format, duration_ms = excluded.duration_ms,
 		  sample_rate = excluded.sample_rate, bit_depth = excluded.bit_depth, channels = excluded.channels,
 		  header_pack = NULL, header_offset = NULL, header_length = NULL, missing = 0`,
 		id, f.Path, f.Size, f.MTime, f.SHA256, info.Format, nullInt64(info.DurationMS),
@@ -679,17 +681,71 @@ type FileLocation struct {
 	MTime   int64
 	Format  string
 	CloudID string // "" if no location row for the replica
+	// AudioSHA is the file's audio_sha256, nil if not made yet, and
+	// AudioStart the byte where its audio starts, -1 if not known.
+	AudioSHA   []byte
+	AudioStart int64
 }
 
 // Locate looks up a file by id.
 func (d *DB) Locate(id, replica string) (FileLocation, error) {
 	var l FileLocation
 	var cloudID sql.NullString
-	err := d.db.QueryRow(`SELECT f.path, f.size, f.mtime, f.format, l.cloud_id FROM file f
+	var start sql.NullInt64
+	err := d.db.QueryRow(`SELECT f.path, f.size, f.mtime, f.format, l.cloud_id, f.audio_sha256, f.audio_start FROM file f
 		LEFT JOIN location l ON l.file_id = f.id AND l.replica = ?
-		WHERE f.id = ?`, replica, id).Scan(&l.Path, &l.Size, &l.MTime, &l.Format, &cloudID)
+		WHERE f.id = ?`, replica, id).Scan(&l.Path, &l.Size, &l.MTime, &l.Format, &cloudID, &l.AudioSHA, &start)
 	l.CloudID = cloudID.String
+	l.AudioStart = -1
+	if start.Valid {
+		l.AudioStart = start.Int64
+	}
 	return l, err
+}
+
+// FileToStart is a file the start cache keeps the start of (see
+// FilesToStart).
+type FileToStart struct {
+	Path        string
+	Size, MTime int64
+	Format      string
+	DurationMS  int64 // 0 if not known
+	AudioSHA    []byte
+	AudioStart  int64 // -1 if not known
+}
+
+// FilesToStart lists the present files that have an audio hash and that
+// the player reads as they are: MP3, and FLAC at 16 or 24 bits that no
+// cue sheet splits (the player gets other files decoded, as WAVE).
+func (d *DB) FilesToStart() ([]FileToStart, error) {
+	rows, err := d.db.Query(`SELECT path, size, mtime, format, coalesce(duration_ms, 0), audio_sha256, coalesce(audio_start, -1) FROM file f
+		WHERE missing = 0 AND audio_sha256 IS NOT NULL
+		  AND (format = 'mp3' OR (format = 'flac' AND bit_depth IN (16, 24)))
+		  AND NOT EXISTS (SELECT 1 FROM part p WHERE p.file_id = f.id)
+		ORDER BY path`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []FileToStart
+	for rows.Next() {
+		var f FileToStart
+		if err := rows.Scan(&f.Path, &f.Size, &f.MTime, &f.Format, &f.DurationMS, &f.AudioSHA, &f.AudioStart); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// SetAudioStart records n, the byte where the audio of the file at path
+// starts, if the index holds it at this size and modification time (as
+// SetAudioSHA matches), and reports whether it changed the row.
+func (d *DB) SetAudioStart(path string, size, mtime, n int64) (bool, error) {
+	return d.updateMarked(`UPDATE file SET audio_start = ?
+		WHERE path = ? AND size = ? AND audio_start IS NOT ? AND
+		(mtime = ? OR ((mtime % 1000 = 0 OR ? % 1000 = 0) AND abs(mtime - ?) < 1000))`,
+		n, path, size, n, mtime, mtime, mtime)
 }
 
 // SetAudioSHA records the audio_sha256 of the file at path, if the index

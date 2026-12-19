@@ -153,3 +153,53 @@ func TestOpenRepairsStoredTagText(t *testing.T) {
 		t.Errorf("text_repair_version = %q", v)
 	}
 }
+
+// A file's audio start is stored once it has a hash, lists it among the
+// files to start, comes back from Locate, and is cleared when the file is
+// indexed again.
+func TestAudioStart(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	id, err := d.PutFile(File{Path: "a.flac", Size: 10, MTime: 5000, Info: &media.Info{Format: "flac", BitDepth: 16}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.PutFile(File{Path: "b.flac", Size: 10, MTime: 5000, Info: &media.Info{Format: "flac", BitDepth: 32}}); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := d.Locate(id, "r"); err != nil || l.AudioSHA != nil || l.AudioStart != -1 {
+		t.Fatalf("before: %+v %v", l, err)
+	}
+	sha := make([]byte, 32)
+	sha[0] = 7
+	for _, p := range []string{"a.flac", "b.flac"} {
+		if ok, err := d.SetAudioSHA(p, 10, 5000, sha); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+	}
+	files, err := d.FilesToStart()
+	if err != nil || len(files) != 1 || files[0].Path != "a.flac" || files[0].AudioStart != -1 {
+		t.Fatalf("files to start %+v %v, want a.flac alone (32-bit FLAC plays decoded)", files, err)
+	}
+	if ok, err := d.SetAudioStart("a.flac", 10, 6000, 42); ok || err != nil {
+		t.Fatalf("another time: %v %v", ok, err)
+	}
+	if ok, err := d.SetAudioStart("a.flac", 10, 5000, 42); !ok || err != nil {
+		t.Fatalf("stored: %v %v", ok, err)
+	}
+	if ok, err := d.SetAudioStart("a.flac", 10, 5000, 42); ok || err != nil {
+		t.Fatalf("the same again changed the row: %v %v", ok, err)
+	}
+	if l, err := d.Locate(id, "r"); err != nil || l.AudioSHA[0] != 7 || l.AudioStart != 42 {
+		t.Fatalf("after: %+v %v", l, err)
+	}
+	if _, err := d.PutFile(File{Path: "a.flac", Size: 11, MTime: 6000, Info: &media.Info{Format: "flac", BitDepth: 16}}); err != nil {
+		t.Fatal(err)
+	}
+	if l, err := d.Locate(id, "r"); err != nil || l.AudioSHA != nil || l.AudioStart != -1 {
+		t.Fatalf("indexed again: %+v %v", l, err)
+	}
+}
