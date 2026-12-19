@@ -216,3 +216,26 @@ func TestRecoverHeldSkipsAReadOnlySource(t *testing.T) {
 		t.Errorf("hold folder = %v, want both files left", h)
 	}
 }
+
+// A Sync stopped from outside, as by a lost sync lock, says why, and
+// blames no Source for the copies it cut short.
+func TestSyncCancelledBlamesNoSource(t *testing.T) {
+	retries := TransferRetries
+	TransferRetries = nil
+	t.Cleanup(func() { TransferRetries = retries; testHookStep = func() error { return nil } })
+	w := newWorld(t, "server")
+	w.write("proton", "A.flac", song("a", "A"))
+	lost := errors.New("lost the sync lock")
+	ctx, cancel := context.WithCancelCause(context.Background())
+	testHookStep = func() error {
+		cancel(lost) // in the middle of the copy to server
+		return context.Canceled
+	}
+	_, res, err := w.s.Sync(ctx)
+	if !errors.Is(err, ErrStopped) || !errors.Is(err, lost) {
+		t.Fatalf("err = %v, want ErrStopped and the lost lock", err)
+	}
+	if res == nil || len(res.Failed) > 0 {
+		t.Errorf("res = %+v, want no Source failed", res)
+	}
+}

@@ -114,7 +114,7 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 				return fmt.Errorf("%w: %w", ErrStopped, err)
 			}
 		}
-		if err := x.handle(x.moves(ctx, g), Action{Source: g[0].Source, Op: OpMove}, primary); err != nil {
+		if err := x.handle(ctx, x.moves(ctx, g), Action{Source: g[0].Source, Op: OpMove}, primary); err != nil {
 			return err
 		}
 		return nil
@@ -129,6 +129,10 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 		failed, stop := res.Failed[a.Source] != nil, x.stop
 		x.mu.Unlock()
 		if stop != nil {
+			break
+		}
+		if ctx.Err() != nil {
+			group = nil // a group of moves cut short is not done in part
 			break
 		}
 		if failed {
@@ -153,7 +157,7 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 		}
 		run := func(ctx context.Context) {
 			x.mu.Lock()
-			failed := res.Failed[a.Source] != nil || x.stop != nil
+			failed := res.Failed[a.Source] != nil || x.stop != nil || ctx.Err() != nil
 			x.mu.Unlock()
 			if failed {
 				return // its Source failed while it waited its turn
@@ -178,14 +182,14 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 			}
 			x.mu.Lock()
 			defer x.mu.Unlock()
-			if err := x.handle(err, a, primary); err != nil {
+			if err := x.handle(ctx, err, a, primary); err != nil {
 				if x.stop == nil {
 					x.stop = err
 					cancel() // the transfers in flight end too
 				}
 				return
 			}
-			if env.Done != nil && changesFiles(a.Op) && res.Failed[a.Source] == nil {
+			if err == nil && env.Done != nil && changesFiles(a.Op) && res.Failed[a.Source] == nil {
 				env.Done(a)
 			}
 		}
@@ -200,6 +204,11 @@ func Apply(ctx context.Context, env Env, pl *Plan, primary string) (*Result, err
 	}
 	if err := flush(); err != nil {
 		return res, err
+	}
+	if err := context.Cause(ctx); err != nil {
+		// Stopped from outside, such as by a lost lock: the actions cut
+		// short are not done, and no Source failed.
+		return res, fmt.Errorf("%w: %w", ErrStopped, err)
 	}
 	return res, nil
 }
@@ -322,9 +331,9 @@ type executor struct {
 	stop  error // the error that stopped Apply
 }
 
-func (x *executor) handle(err error, a Action, primary string) error {
-	if err == nil {
-		return nil
+func (x *executor) handle(ctx context.Context, err error, a Action, primary string) error {
+	if err == nil || ctx.Err() != nil {
+		return nil // stopped as a whole (Apply's end says why), not this action
 	}
 	if a.Source == primary {
 		return fmt.Errorf("%s: %w", a, err)
