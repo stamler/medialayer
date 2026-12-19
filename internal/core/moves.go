@@ -37,9 +37,10 @@ type MovesQuestion struct {
 	Count int `json:"count"`
 }
 
-// matchKey is what a moved file keeps: its name, size and time.
-func matchKey(p string, size int64, mtNanos int64) string {
-	return path.Base(library.PrimaryKey(p)) + "\x00" + strconv.FormatInt(size, 10) + "\x00" + strconv.FormatInt(mtNanos, 10)
+// matchKey is what a moved file keeps: its name, size and time (in the
+// caller's unit).
+func matchKey(p string, size int64, mtime int64) string {
+	return path.Base(library.PrimaryKey(p)) + "\x00" + strconv.FormatInt(size, 10) + "\x00" + strconv.FormatInt(mtime, 10)
 }
 
 // movePairs finds the new files on the Primary that need facts and are

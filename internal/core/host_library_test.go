@@ -108,3 +108,50 @@ func TestHostHelperAnswersFreshScan(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A file moved since the helper's scan keeps the row made at its old
+// path, found by name, size and time, unless two rows have them; and it
+// is never a fresh fact.
+func TestHostFactsFollowAMovedFile(t *testing.T) {
+	mt := time.UnixMilli(1764189367147)
+	row := func(p, sha string) hostFile {
+		return hostFile{Path: p, Size: 5, MTime: mt.UnixMilli(), SHA256: sha}
+	}
+	ctx := context.Background()
+	lib := writeHostLibrary(t, nil)
+	runHostOnce(t, lib)
+	editHostInventory(t, lib, func(inv *hostInventory) {
+		inv.Answered = "request"
+		inv.Files = []hostFile{row("flac/A/01 Caf\u00e9.flac", "aa"), row("flac/B/cover.jpg", "bb"),
+			row("flac/C/cover.jpg", "cc"), row("audio/music/D/02.flac", "dd")}
+	})
+	f, err := fs.NewFs(ctx, lib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts := HostFacts(ctx, f, "request")
+	for _, c := range []struct {
+		name, p string
+		size    int64
+		mt      time.Time
+		sha     string
+		fresh   bool
+	}{
+		{"in place", "audio/music/D/02.flac", 5, mt, "dd", true},
+		{"moved", "audio/music/A/01 Caf\u00e9.flac", 5, mt, "aa", false},
+		{"moved, name in the other Unicode form", "audio/music/A/01 Cafe\u0301.flac", 5, mt, "aa", false},
+		{"renamed", "audio/music/A/1.flac", 5, mt, "", false},
+		{"another size", "audio/music/A/01 Caf\u00e9.flac", 6, mt, "", false},
+		{"another time", "audio/music/A/01 Caf\u00e9.flac", 5, mt.Add(time.Second), "", false},
+		{"two rows", "audio/music/B/cover.jpg", 5, mt, "", false},
+		{"changed in place", "audio/music/D/02.flac", 6, mt, "", false},
+	} {
+		got, fresh, ok := facts.Lookup(c.p, c.size, c.mt)
+		if got.Hashes.SHA256 != c.sha || ok != (c.sha != "") || fresh != c.fresh {
+			t.Errorf("%s: hash %q fresh %v ok %v, want %q %v", c.name, got.Hashes.SHA256, fresh, ok, c.sha, c.fresh)
+		}
+		if ok && got.Path != c.p {
+			t.Errorf("%s: path %q", c.name, got.Path)
+		}
+	}
+}

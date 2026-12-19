@@ -814,7 +814,11 @@ only `.medialayer/host/` is not a Source of a Library.
 **R20. MediaLayer uses only a current Inventory row.** A row is current
 when the path, the size and the modification time in the row are the
 same as in the listing that MediaLayer made. MediaLayer uses only
-current rows. MediaLayer uses the tags and art of a row only when the
+current rows, with one exception. When no row has the path of a file,
+the file can be a file that moved after the scan. MediaLayer then uses
+the row that has the same file name, size and modification time, if
+there is exactly one such row. The hash in that row is not a fresh fact.
+MediaLayer uses the tags and art of a row only when the
 Host Helper used the same parser version as MediaLayer. MediaLayer uses
 the hashes of a row only when the Host Helper used the same hash
 version as MediaLayer (Part 5, "Inventories").

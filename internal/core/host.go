@@ -157,6 +157,7 @@ func decodeHostInventory(r io.Reader) (*hostInventory, error) {
 type hostIndex struct {
 	f        fs.Fs
 	files    map[string]*hostFile
+	byMatch  map[string]*hostFile // by matchKey, for a moved file; nil where two rows share one
 	images   map[string]hostImage
 	tags     bool   // the helper's parser is this device's
 	hashes   bool   // and its audio hashes are made the same way
@@ -208,8 +209,15 @@ func readHostIndex(ctx context.Context, f fs.Fs, o fs.Object) *hostIndex {
 	h := &hostIndex{f: f, files: make(map[string]*hostFile, len(inv.Files)), images: inv.Images,
 		tags:   inv.ParserVersion == media.ParserVersion,
 		hashes: inv.AudioHashVersion == index.AudioHashVersion, answered: inv.Answered}
+	h.byMatch = make(map[string]*hostFile, len(inv.Files))
 	for i := range inv.Files {
-		h.files[inv.Files[i].Path] = &inv.Files[i]
+		r := &inv.Files[i]
+		h.files[r.Path] = r
+		k := matchKey(r.Path, r.Size, r.MTime)
+		if _, two := h.byMatch[k]; two {
+			r = nil
+		}
+		h.byMatch[k] = r
 	}
 	fs.Infof(nil, "host inventory: %d files from helper %s (version %s, sequence %d, %s); tags %v, hashes %v",
 		len(inv.Files), inv.Helper, inv.Version, inv.Sequence, inv.Time.Format(time.RFC3339), h.tags, h.hashes)
@@ -349,11 +357,17 @@ type hostFacts struct {
 }
 
 // Lookup gives a current row's facts (R20): the same path, size and
-// modification time. The File Hash is used whatever the helper's
-// versions; the Audio Hash only with the device's hash version, and the
-// tags only with its parser version.
+// modification time. A path the helper has no row for may be a file moved
+// since its scan (a Sync moves thousands when a folder is added): the one
+// row with its name, size and time is used, as for a file moved on the
+// Primary (moves.go), but never as a fresh fact. The File Hash is used
+// whatever the helper's versions; the Audio Hash only with the device's
+// hash version, and the tags only with its parser version.
 func (x hostFacts) Lookup(p string, size int64, mtime time.Time) (library.File, bool, bool) {
 	r := x.h.row(p, size, mtime.UnixMilli())
+	if r == nil && x.h.files[p] == nil {
+		r, x.fresh = x.h.byMatch[matchKey(p, size, mtime.UnixMilli())], false
+	}
 	if r == nil {
 		return library.File{}, false, false
 	}
