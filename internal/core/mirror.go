@@ -799,6 +799,7 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 	c.mu.Lock()
 	secs := append([]source(nil), c.settings.Secondaries...)
 	c.mu.Unlock()
+	defer c.markUnplugged(secs)
 	c.mu.Lock()
 	listed := c.settings.ListedMembers
 	device := c.settings.DeviceID
@@ -1027,6 +1028,21 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 		}
 	}
 	return nil
+}
+
+// markUnplugged shows a secondary that failed as offline if its disk is
+// gone, unplugged after its check: plugging it in again then syncs it
+// (the app's mount watch).
+func (c *Core) markUnplugged(secs []source) {
+	for _, s := range secs {
+		if s.Remote == "" && diskOffline(s.Folder) {
+			c.setMirror(s.ID, func(m *mirrorState) {
+				if m.state == MirrorError {
+					*m = mirrorState{state: MirrorOffline, err: errOffline.Error(), synced: m.synced, version: m.version}
+				}
+			})
+		}
+	}
 }
 
 // check opens a secondary and makes sure it is safe to write: empty or a

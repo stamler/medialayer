@@ -1193,3 +1193,25 @@ func TestDiskOffline(t *testing.T) {
 		t.Error("/proc isn't taken for a mount point")
 	}
 }
+
+// A disk unplugged after its check, whose write then failed, shows as
+// offline, so plugging it in again syncs it; a folder still there keeps
+// its error.
+func TestMirrorUnpluggedAfterCheckIsOffline(t *testing.T) {
+	vols := t.TempDir() // nothing under it is a mount point
+	old := volumesDir
+	volumesDir = vols
+	t.Cleanup(func() { volumesDir = old })
+	c := &Core{}
+	secs := []source{{ID: "disk", Folder: filepath.Join(vols, "Disk", "Music")}, {ID: "here", Folder: t.TempDir()}}
+	for _, s := range secs {
+		c.setMirror(s.ID, func(m *mirrorState) { m.state, m.err, m.version = MirrorError, "mkdir: permission denied", 3 })
+	}
+	c.markUnplugged(secs)
+	if m := c.mirrors["disk"]; m.state != MirrorOffline || m.version != 3 || m.err != errOffline.Error() {
+		t.Errorf("unplugged disk = %+v", m)
+	}
+	if m := c.mirrors["here"]; m.state != MirrorError {
+		t.Errorf("folder still there = %+v", m)
+	}
+}
