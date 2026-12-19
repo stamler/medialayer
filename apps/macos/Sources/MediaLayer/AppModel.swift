@@ -167,6 +167,13 @@ final class AppModel: ObservableObject {
             .appendingPathComponent("MediaLayer", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            // The start cache, 10 to 15 GB that the sources can rebuild, stays
+            // out of Time Machine.
+            var cache = dir.appendingPathComponent("cache", isDirectory: true)
+            try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+            var noBackup = URLResourceValues()
+            noBackup.isExcludedFromBackup = true
+            try? cache.setResourceValues(noBackup)
             try Core.start(dataDir: dir, configKey: ConfigKey.load())
         } catch {
             startError = error.localizedDescription

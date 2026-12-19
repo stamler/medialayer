@@ -11,7 +11,8 @@ import (
 )
 
 // The hash pass gives every track of the primary its audio hash (see
-// audiohash.go), in the background, one file at a time. It starts when a
+// audiohash.go), in the background, one file at a time, then fills the
+// start cache for the tracks that have one (startcache.go). It starts when a
 // sync ends well and stops when the next job starts, as jobs restore and
 // rewrite the index; the next sync starts it again, carrying on with the
 // files still without a hash. Hashes reach the index as they are made,
@@ -87,6 +88,17 @@ func (c *Core) startHashPassLocked() {
 		err := c.hashPass(ctx, db)
 		if err != nil && ctx.Err() == nil {
 			fs.Errorf(nil, "audio hash pass: %v", err)
+		}
+		if ctx.Err() == nil {
+			c.mu.Lock()
+			if c.db == db && c.hash.cancel != nil {
+				// Filling isn't checking audio: the status says so.
+				c.hash.status.Running, c.hash.status.Current, c.hash.status.Position = false, "", 0
+			}
+			c.mu.Unlock()
+			if err := c.fillStarts(ctx, db); err != nil && ctx.Err() == nil {
+				fs.Errorf(nil, "start cache: %v", err)
+			}
 		}
 		cancel()
 		c.mu.Lock()

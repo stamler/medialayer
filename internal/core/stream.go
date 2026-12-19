@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/rclone/rclone/fs"
@@ -45,6 +46,10 @@ type streamServer struct {
 	heads  map[string]*headStream // parked streams by file id
 	pcm    map[string]*pcmSource  // FLAC headers for decoded streams, by file id
 	closed bool
+
+	// active counts the requests being served, so the start cache's
+	// filler waits for them (startcache.go).
+	active atomic.Int32
 
 	// prepares bounds background lookups; preparing holds the ids in flight.
 	prepares  chan struct{}
@@ -81,6 +86,9 @@ func startStreamServer(c *Core) (*streamServer, error) {
 	go func() { _ = s.srv.Serve(ln) }()
 	return s, nil
 }
+
+// serving reports whether a request is being served.
+func (s *streamServer) serving() bool { return s.active.Load() > 0 }
 
 func (s *streamServer) base() string {
 	return "http://" + s.host + "/" + s.token + "/"
@@ -157,6 +165,11 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	s.active.Add(1)
+	defer s.active.Add(-1)
+	if part == 0 && s.serveStart(w, r, id, ext) {
+		return
+	}
 	o, format, err := s.object(r.Context(), id)
 	if err != nil {
 		fs.Errorf(nil, "stream %s: %v", id, err)
@@ -180,15 +193,7 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := w.Header()
-	h.Set("Accept-Ranges", "bytes")
-	h.Set("Content-Type", contentTypes[format])
-	h.Set("Content-Length", strconv.FormatInt(end-start+1, 10))
-	h.Set("Last-Modified", o.ModTime(r.Context()).UTC().Format(http.TimeFormat))
-	status := http.StatusOK
-	if partial {
-		h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
-		status = http.StatusPartialContent
-	}
+	status := streamHeaders(w, format, start, end, size, partial, o.ModTime(r.Context()))
 	if r.Method == http.MethodHead || size == 0 {
 		w.WriteHeader(status)
 		return
@@ -252,6 +257,21 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if _, err := io.CopyN(w, rc, end-start+1); err != nil && !errors.Is(err, context.Canceled) {
 		fs.Debugf(o, "stream ended early: %v", err) // usually the player seeking or stopping
 	}
+}
+
+// streamHeaders sets the headers of a response serving [start, end] of a
+// file of size bytes, and returns its status.
+func streamHeaders(w http.ResponseWriter, format string, start, end, size int64, partial bool, modTime time.Time) int {
+	h := w.Header()
+	h.Set("Accept-Ranges", "bytes")
+	h.Set("Content-Type", contentTypes[format])
+	h.Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+	h.Set("Last-Modified", modTime.UTC().Format(http.TimeFormat))
+	if partial {
+		h.Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
+		return http.StatusPartialContent
+	}
+	return http.StatusOK
 }
 
 const (
@@ -405,24 +425,11 @@ func (s *streamServer) object(ctx context.Context, id string) (fs.Object, string
 	if ok && e.o.Size() == loc.Size && e.o.Remote() == loc.Path && e.from == from {
 		return e.o, loc.Format, nil
 	}
-	e = objEntry{from: from}
-	for i := range srcs {
-		if o := s.secondaryObject(ctx, srcs[i], loc.Path, loc.Size); o != nil {
-			e.o, e.src = o, &srcs[i]
-			break
-		}
+	e, err = s.lookup(ctx, srcs, loc.Path, loc.Size)
+	if err != nil {
+		return nil, "", err
 	}
-	if e.o == nil {
-		f, err := s.c.libraryFs(ctx)
-		if err != nil {
-			return nil, "", err
-		}
-		o, err := f.NewObject(ctx, loc.Path)
-		if err != nil {
-			return nil, "", err
-		}
-		e.o = o
-	}
+	e.from = from
 	where := "the primary"
 	if e.src != nil {
 		where = e.src.Folder
@@ -435,6 +442,25 @@ func (s *streamServer) object(ctx context.Context, id string) (fs.Object, string
 	s.objs[id] = e
 	s.mu.Unlock()
 	return e.o, loc.Format, nil
+}
+
+// lookup finds the file at path, of size bytes, on the first of srcs that
+// has it, or else on the primary.
+func (s *streamServer) lookup(ctx context.Context, srcs []source, path string, size int64) (objEntry, error) {
+	for i := range srcs {
+		if o := s.secondaryObject(ctx, srcs[i], path, size); o != nil {
+			return objEntry{o: o, src: &srcs[i]}, nil
+		}
+	}
+	f, err := s.c.libraryFs(ctx)
+	if err != nil {
+		return objEntry{}, err
+	}
+	o, err := f.NewObject(ctx, path)
+	if err != nil {
+		return objEntry{}, err
+	}
+	return objEntry{o: o}, nil
 }
 
 // sourcesKey names the sources a lookup could choose from: srcs that

@@ -241,6 +241,7 @@ func Open(dataDir, configKey string) (*Core, error) {
 	c.stream = srv
 	removeStaleDBs(dataDir, filepath.Base(c.dbPath()))
 	removeTemps(dataDir)
+	removeStaleStarts(dataDir)
 	if c.settings.Folder != "" {
 		if err := c.openDB(); err != nil {
 			return nil, err
@@ -487,7 +488,7 @@ func removeStaleDBs(dataDir, current string) {
 // folder: snapshots and restores being written. It runs at start-up,
 // before any job.
 func removeTemps(dataDir string) {
-	for _, pat := range []string{"snapshots/*.tmp", "snapshots/*.tmp-*", "snapshots/*.restore", "*.download", "art/*.download", "*.tmp", "*.tmp-journal"} {
+	for _, pat := range []string{"snapshots/*.tmp", "snapshots/*.tmp-*", "snapshots/*.restore", "*.download", "art/*.download", "*.tmp", "*.tmp-journal", "cache/*/*/*.tmp"} {
 		old, _ := filepath.Glob(filepath.Join(dataDir, filepath.FromSlash(pat)))
 		for _, p := range old {
 			_ = os.Remove(p)
