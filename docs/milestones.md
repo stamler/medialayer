@@ -290,8 +290,9 @@ and work on it continues after the AppKit table.
     then milestone 11, then part two, then the track cache (milestones
     5 and 14).
 
-    **Part one: choosing a source for each read.** All that the start
-    cache needs.
+    **Part one: choosing a source for each read.** (Done, 19 December
+    2026: with the SSD unplugged, tracks play from Proton.) All that the
+    start cache needs.
     - **Choosing a source.** For each read the core picks the fastest
       available source that holds a current copy of the file. A
       secondary counts as current while the index is still the version
@@ -368,44 +369,51 @@ and work on it continues after the AppKit table.
       file's audio as it is, without its tags and pictures. For FLAC
       that is the file's stream header and seek table followed by its
       own frames, which any FLAC player can open (a start is a FLAC cut
-      short). For MP3 it is the file's own audio frames. An entry is
-      either a start, the first N
-      seconds ending on a frame boundary (6 by default), or the whole
-      track. A track shorter than N seconds is whole at once.
-    - **A local cache database.** A small SQLite file in the cache
-      folder, per device and never uploaded, with one row per entry
-      keyed by audio hash: whether the entry is a start or the whole
-      track, how many seconds and audio bytes it holds, and when it was
-      last used. An entry is written under a temporary name and renamed,
-      then its row is written; a file with no row, or a row with no
-      file, is removed at launch. The database records the audio hash
-      version, and the cache
-      is emptied if that changes.
+      short). For MP3 it is the file's own audio bytes. An entry is
+      either a start, about the first N seconds (6), cut at that share
+      of the audio bytes rather than on a frame boundary since the join
+      is byte for byte, or the whole track. A track shorter than N
+      seconds is whole at once.
+    - **No cache database.** The files are all there is (Dean's choice,
+      2026-12-19): an entry's name is its hash, its size gives the bytes
+      it holds, and the folder, `cache/v<audio hash version>` in the
+      app's data folder, the version, so a new version starts an empty
+      folder and the old one is removed at launch. An entry is written
+      under a temporary name and renamed. A database can come with
+      milestone 5, when offline albums need a mark. The folder is kept
+      out of Time Machine.
     - **One new column in the library's index.** The index keeps its
       audio hash and gains, per file, the byte where the audio starts,
-      which is the same on every source. Indexing sets it from the
-      header it already reads. A file indexed again because it changed
-      loses its audio hash until the hash is made again, as today, and
-      has no instant start until then.
+      which is the same on every source. The filler sets it from the
+      header it reads (indexing doesn't, so the NAS helper's rows need no
+      change). A file indexed again because it changed loses its audio
+      hash and audio start until both are made again, and has no instant
+      start until then.
     - **Playing.** The core takes the track's audio hash from the index
       and looks for the entry. With one, the localhost stream serves the
-      entry's bytes and, at the same moment, opens a ranged read on the
+      entry's bytes, its header padded to the file's audio start (FLAC
+      PADDING blocks, or an ID3v2 tag of padding for MP3) so the player
+      sees the file's own length and offsets and seeks need no mapping,
+      and, at the same moment, opens a ranged read on the
       fastest source (milestone 10) at the audio start plus the audio
       bytes the entry holds, so the player sees one continuous file.
       The read begins a few KB early and those bytes are compared with
       the end of the entry: if they differ (a file replaced with its
       size and time kept, or the same audio encoded another way), the
-      track starts again as a plain stream and the entry is removed, to
-      be filled again from the file as it is now.
+      response is cut there (the entry's bytes are already sent, so the
+      player may glitch or fail the track once), the entry is removed,
+      and the player's next request streams the file as it is now; the
+      filler makes the entry again. A hash whose files hold audio of different lengths (the
+      same audio encoded twice) gets no entry.
       Without an entry the track streams as today. This works with
       today's `AVPlayer` and with milestone 12's engine.
-    - **Filling.** In the background, slowly, never while a stream is
-      playing, and resumably, from the fastest source that holds a
-      current copy (milestone 10), even a secondary. Tracks that already
-      have an audio hash are filled with a short ranged read. A track
-      without one gets its entry from the hash pass, in the same read
-      that makes the hash. Entries whose hash no file in the index has
-      any more are removed.
+    - **Filling.** In the background, one track at a time, never while
+      the stream is serving a request, and resumably, from the fastest
+      source that holds a current copy (milestone 10), even a secondary.
+      The hash pass fills once it has hashed what it can, with a short
+      ranged read per track, so a track hashed in a pass gets its entry
+      at the end of that pass. Entries whose hash no track has any more
+      are removed.
     - **Knowing when to start.** At first, play at once. With part two
       of milestone 10's latency and bandwidth for the source it will
       stream from: if the rest of the track will arrive before playback
