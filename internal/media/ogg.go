@@ -9,15 +9,17 @@ import (
 	"io"
 )
 
-// FLAC in Ogg (.oga, and .ogg when it holds FLAC rather than Vorbis or
-// Opus). An Ogg stream is a run of pages, each a 27-byte header, a table
-// of segment lengths and the segments, which join into packets. For
-// FLAC, the first packet holds a mapping header and STREAMINFO, the next
-// packets the other metadata blocks, and each packet after them one FLAC
-// frame; the audio starts on a new page.
+// Ogg files (.oga, .ogg, .opus) with FLAC, Vorbis or Opus audio. An Ogg
+// stream is a run of pages, each a 27-byte header, a table of segment
+// lengths and the segments, which join into packets. A stream's first
+// packet names its codec. For FLAC, the first packet holds a mapping
+// header and STREAMINFO, the next packets the other metadata blocks, and
+// each packet after them one FLAC frame; the audio starts on a new page.
+// Vorbis and Opus are in ogglossy.go.
 
-// ErrNotOggFLAC is returned for a file that isn't Ogg with FLAC audio.
-var ErrNotOggFLAC = errors.New("not an Ogg file with FLAC audio")
+// ErrNotOgg is returned for a file that isn't Ogg with FLAC, Vorbis or
+// Opus audio, or whose pages are damaged.
+var ErrNotOgg = errors.New("not an Ogg file with FLAC, Vorbis or Opus audio")
 
 // oggMaxPage is the largest possible page.
 const oggMaxPage = 27 + 255 + 255*255
@@ -36,7 +38,7 @@ type oggPage struct {
 // and returns its length.
 func parseOggPage(b []byte) (*oggPage, int, error) {
 	if len(b) < 27 || string(b[:4]) != "OggS" || b[4] != 0 {
-		return nil, 0, fmt.Errorf("no Ogg page: %w", ErrNotOggFLAC)
+		return nil, 0, fmt.Errorf("no Ogg page: %w", ErrNotOgg)
 	}
 	n := 27 + int(b[26])
 	if len(b) < n {
@@ -53,7 +55,7 @@ func parseOggPage(b []byte) (*oggPage, int, error) {
 	crc = oggCRC(crc, []byte{0, 0, 0, 0})
 	crc = oggCRC(crc, b[26:n])
 	if crc != binary.LittleEndian.Uint32(b[22:]) {
-		return nil, 0, fmt.Errorf("Ogg page CRC mismatch: %w", ErrNotOggFLAC)
+		return nil, 0, fmt.Errorf("Ogg page CRC mismatch: %w", ErrNotOgg)
 	}
 	return &oggPage{flags: b[5], granule: int64(binary.LittleEndian.Uint64(b[6:])),
 		serial: binary.LittleEndian.Uint32(b[14:]), seq: binary.LittleEndian.Uint32(b[18:]),
@@ -105,6 +107,8 @@ type oggStream struct {
 	// pastBOS is set once a page that starts no stream is read: a
 	// stream's first page after that starts a chained stream.
 	pastBOS bool
+	// back are pages already read from r, taken before r's next.
+	back []*oggPage
 }
 
 // next moves to the stream's next page, skipping other streams' pages.
@@ -113,7 +117,13 @@ func (s *oggStream) next() error {
 		return io.EOF
 	}
 	for {
-		p, err := readOggPage(s.r)
+		var p *oggPage
+		var err error
+		if len(s.back) > 0 {
+			p, s.back = s.back[0], s.back[1:]
+		} else {
+			p, err = readOggPage(s.r)
+		}
 		if errors.Is(err, io.EOF) {
 			s.ended = true
 			return io.EOF // a stream cut short ends without its last page
@@ -132,7 +142,7 @@ func (s *oggStream) next() error {
 			continue
 		}
 		if s.seqOK && p.seq != s.seq+1 {
-			return fmt.Errorf("Ogg page %d after %d: pages lost: %w", p.seq, s.seq, ErrNotOggFLAC)
+			return fmt.Errorf("Ogg page %d after %d: pages lost: %w", p.seq, s.seq, ErrNotOgg)
 		}
 		s.seq, s.seqOK = p.seq, true
 		s.page, s.seg, s.off, s.pos = p, 0, 0, 0
@@ -141,6 +151,27 @@ func (s *oggStream) next() error {
 		}
 		return nil
 	}
+}
+
+// at is where in the file s is, read through fr: the start of the next
+// page it reads.
+func (s *oggStream) at(fr *fetchReader) int64 {
+	n := fr.off - int64(len(fr.buf)) - int64(s.r.Buffered())
+	for _, p := range s.back {
+		n -= int64(27 + len(p.segs) + len(p.body))
+	}
+	return n
+}
+
+// endsOnPage reports whether a packet ends on the current page after the
+// one just read.
+func (s *oggStream) endsOnPage() bool {
+	for _, l := range s.page.segs[s.seg:] {
+		if l < 255 {
+			return true
+		}
+	}
+	return false
 }
 
 // errBigPacket is a packet over the size asked for: read, but not kept.
@@ -161,7 +192,7 @@ func (s *oggStream) packet(max int) ([]byte, error) {
 				return nil, err
 			}
 			if cont := s.page.flags&1 != 0; cont != started && last != nil {
-				return nil, fmt.Errorf("Ogg packet continuation mismatch: %w", ErrNotOggFLAC)
+				return nil, fmt.Errorf("Ogg packet continuation mismatch: %w", ErrNotOgg)
 			}
 		}
 		l := int(s.page.segs[s.seg])
@@ -224,31 +255,87 @@ type OggFLACHeader struct {
 	Meta []byte
 }
 
-// readOggFLACHeader reads the header packets from the start of r and
-// returns the stream positioned at the first audio page. Header packets
-// over max bytes in all are an error.
-func readOggFLACHeader(r *bufio.Reader, max int) (*OggFLACHeader, *oggStream, error) {
-	// The first pages of an Ogg file start its streams: find FLAC's.
-	var s *oggStream
-	for s == nil {
-		p, err := readOggPage(r)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				err = ErrNotOggFLAC
-			}
-			return nil, nil, err
-		}
-		if p.flags&2 == 0 {
-			return nil, nil, fmt.Errorf("no FLAC stream: %w (%w)", ErrNotOggFLAC, ErrUnsupported)
-		}
-		if bytes.HasPrefix(p.body, []byte("\x7fFLAC")) {
-			s = &oggStream{r: r, serial: p.serial, seq: p.seq, seqOK: true, page: p}
+// oggCodec names the codec of a stream by its first packet: "oga" for
+// FLAC, "vorbis" or "opus" (Info.Format's names), or "" for another.
+func oggCodec(packet []byte) string {
+	switch {
+	case bytes.HasPrefix(packet, []byte("\x7fFLAC")):
+		return "oga"
+	case bytes.HasPrefix(packet, []byte("\x01vorbis")):
+		return "vorbis"
+	case bytes.HasPrefix(packet, []byte("OpusHead")):
+		return "opus"
+	}
+	return ""
+}
+
+// oggVideo reports whether a stream's first packet starts a video
+// (Theora, VP8 or Daala).
+func oggVideo(packet []byte) bool {
+	for _, magic := range []string{"\x80theora", "OVP80", "\x80daala"} {
+		if bytes.HasPrefix(packet, []byte(magic)) {
+			return true
 		}
 	}
+	return false
+}
+
+// findOggStream reads the pages that start an Ogg file's streams, from
+// the start of r, and returns the first stream in a codec MediaLayer
+// reads, at its first page, and the codec. A file with a video stream is
+// a video, not a track.
+func findOggStream(r *bufio.Reader) (string, *oggStream, error) {
+	var codec string
+	var s *oggStream
+	for {
+		p, err := readOggPage(r)
+		if errors.Is(err, io.EOF) && s != nil {
+			return codec, s, nil
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				err = ErrNotOgg
+			}
+			return "", nil, err
+		}
+		switch {
+		case p.flags&2 == 0: // the streams have all started
+			if s == nil {
+				return "", nil, fmt.Errorf("no FLAC, Vorbis or Opus stream: %w (%w)", ErrNotOgg, ErrUnsupported)
+			}
+			s.back = []*oggPage{p}
+			return codec, s, nil
+		case oggVideo(p.body):
+			return "", nil, fmt.Errorf("a video: %w (%w)", ErrNotOgg, ErrUnsupported)
+		case s == nil:
+			if codec = oggCodec(p.body); codec != "" {
+				s = &oggStream{r: r, serial: p.serial, seq: p.seq, seqOK: true, page: p}
+			}
+		}
+	}
+}
+
+// readOggFLACHeader reads the header packets of an Ogg file's FLAC stream
+// from the start of r and returns the stream positioned at the first
+// audio page. Header packets over max bytes in all are an error.
+func readOggFLACHeader(r *bufio.Reader, max int) (*OggFLACHeader, *oggStream, error) {
+	codec, s, err := findOggStream(r)
+	if err != nil {
+		return nil, nil, err
+	}
+	if codec != "oga" {
+		return nil, nil, fmt.Errorf("%s, not FLAC: %w", codec, ErrNotOgg)
+	}
+	return oggFLACHeader(s, max)
+}
+
+// oggFLACHeader reads the header packets of the FLAC stream s, at its
+// first page.
+func oggFLACHeader(s *oggStream, max int) (*OggFLACHeader, *oggStream, error) {
 	first, err := s.packet(1 << 10)
 	if err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, errBigPacket) {
-			err = fmt.Errorf("no FLAC mapping header: %w", ErrNotOggFLAC)
+			err = fmt.Errorf("no FLAC mapping header: %w", ErrNotOgg)
 		}
 		return nil, nil, err
 	}
@@ -256,7 +343,7 @@ func readOggFLACHeader(r *bufio.Reader, max int) (*OggFLACHeader, *oggStream, er
 	// the STREAMINFO block.
 	if len(first) != 51 || first[5] != 1 || string(first[9:13]) != "fLaC" || first[13]&0x7f != 0 ||
 		first[14] != 0 || first[15] != 0 || first[16] != 34 {
-		return nil, nil, fmt.Errorf("bad Ogg FLAC mapping header: %w", ErrNotOggFLAC)
+		return nil, nil, fmt.Errorf("bad Ogg FLAC mapping header: %w", ErrNotOgg)
 	}
 	h := &OggFLACHeader{Serial: s.serial}
 	if h.Info, err = decodeStreamInfo(first[17:]); err != nil {
@@ -271,7 +358,7 @@ func readOggFLACHeader(r *bufio.Reader, max int) (*OggFLACHeader, *oggStream, er
 	blocks := []int{4} // where each block starts in Meta
 	for n := 0; !last && (count == 0 || n < count); n++ {
 		if n >= maxBlocks {
-			return nil, nil, fmt.Errorf("more than %d FLAC metadata blocks: %w", maxBlocks, ErrNotOggFLAC)
+			return nil, nil, fmt.Errorf("more than %d FLAC metadata blocks: %w", maxBlocks, ErrNotOgg)
 		}
 		p, err := s.packet(max - len(h.Meta))
 		if errors.Is(err, errBigPacket) { // a cover over the header limit: left out, as for native FLAC
@@ -279,13 +366,13 @@ func readOggFLACHeader(r *bufio.Reader, max int) (*OggFLACHeader, *oggStream, er
 			continue
 		}
 		if errors.Is(err, io.EOF) {
-			err = fmt.Errorf("file ends in the header packets: %w", ErrNotOggFLAC)
+			err = fmt.Errorf("file ends in the header packets: %w", ErrNotOgg)
 		}
 		if err != nil {
 			return nil, nil, err
 		}
 		if len(p) < 4 || int(p[1])<<16|int(p[2])<<8|int(p[3]) != len(p)-4 || p[0]&0x7f == 0 || p[0]&0x7f == 127 {
-			return nil, nil, fmt.Errorf("bad FLAC metadata packet: %w", ErrNotOggFLAC)
+			return nil, nil, fmt.Errorf("bad FLAC metadata packet: %w", ErrNotOgg)
 		}
 		last = count == 0 && p[0]&0x80 != 0
 		lastAt = len(h.Meta)
@@ -297,19 +384,30 @@ func readOggFLACHeader(r *bufio.Reader, max int) (*OggFLACHeader, *oggStream, er
 	}
 	h.Meta[lastAt] |= 0x80
 	if s.page != nil && s.seg != len(s.page.segs) {
-		return nil, nil, fmt.Errorf("audio on the last header page: %w", ErrNotOggFLAC)
+		return nil, nil, fmt.Errorf("audio on the last header page: %w", ErrNotOgg)
 	}
 	return h, s, nil
 }
 
-// ParseOggFLAC reads an Ogg FLAC file's tags, cover art and stream
-// details from its header packets, read through fetch. The length comes
-// from STREAMINFO or else the last page's position.
-func ParseOggFLAC(fetch FetchFunc, size, max int64) (*Info, error) {
-	h, start, err := fetchOggFLACHeader(fetch, size, max)
+// ParseOgg reads an Ogg file's tags, cover art and stream details from
+// the header packets of its first FLAC, Vorbis or Opus stream, read
+// through fetch. The length comes from FLAC's STREAMINFO or else the
+// last page's position.
+func ParseOgg(fetch FetchFunc, size, max int64) (*Info, error) {
+	fr := &fetchReader{fetch: fetch, size: size}
+	r := bufio.NewReaderSize(fr, oggMaxPage+1)
+	codec, s, err := findOggStream(r)
 	if err != nil {
 		return nil, err
 	}
+	if codec != "oga" {
+		return parseOggLossy(fetch, size, codec, s, int(max))
+	}
+	h, s, err := oggFLACHeader(s, int(max))
+	if err != nil {
+		return nil, err
+	}
+	start := s.at(fr)
 	info, err := ParseFLAC(h.Meta)
 	if err != nil {
 		return nil, err
@@ -329,11 +427,11 @@ func ParseOggFLAC(fetch FetchFunc, size, max int64) (*Info, error) {
 func fetchOggFLACHeader(fetch FetchFunc, size, max int64) (*OggFLACHeader, int64, error) {
 	fr := &fetchReader{fetch: fetch, size: size}
 	r := bufio.NewReaderSize(fr, oggMaxPage+1)
-	h, _, err := readOggFLACHeader(r, int(max))
+	h, s, err := readOggFLACHeader(r, int(max))
 	if err != nil {
 		return nil, 0, err
 	}
-	return h, fr.off - int64(len(fr.buf)) - int64(r.Buffered()), nil
+	return h, s.at(fr), nil
 }
 
 // oggLength is the stream's length in samples from its last page's
@@ -368,11 +466,19 @@ func lastGranule(fetch FetchFunc, size int64, serial uint32) int64 {
 	return 0
 }
 
-// HashOggFLAC decodes the Ogg FLAC stream in r (a whole file) and returns
-// its audio hash (see pcmHash): the same as a native FLAC file of the
-// same audio, with the same checks.
-func HashOggFLAC(r io.Reader) ([]byte, error) {
-	h, s, err := readOggFLACHeader(bufio.NewReaderSize(r, oggMaxPage+1), MaxHeader)
+// HashOgg returns the audio hash of the first FLAC, Vorbis or Opus
+// stream of the Ogg file in r (a whole file). FLAC is decoded, and hashes
+// as a native FLAC file of the same audio does (see pcmHash), with the
+// same checks; Vorbis and Opus hash their packets (see hashOggLossy).
+func HashOgg(r io.Reader) ([]byte, error) {
+	codec, s, err := findOggStream(bufio.NewReaderSize(r, oggMaxPage+1))
+	if err != nil {
+		return nil, err
+	}
+	if codec != "oga" {
+		return hashOggLossy(codec, s)
+	}
+	h, s, err := oggFLACHeader(s, MaxHeader)
 	if err != nil {
 		return nil, err
 	}

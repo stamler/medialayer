@@ -1203,6 +1203,8 @@ enum SongColumn: String, CaseIterable, Identifiable {
         case "m4a": codec = t.bitDepth > 0 ? "ALAC" : "AAC"
         case "caf": codec = "ALAC"
         case "mp3": return "MP3"
+        case "vorbis": return "Vorbis"
+        case "opus": return "Opus"
         default: return t.format.uppercased()
         }
         guard t.bitDepth > 0 && t.sampleRate > 0 else { return codec }

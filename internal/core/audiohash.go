@@ -219,7 +219,7 @@ func hashAudioFormat(ctx context.Context, o fs.Object, format string, wantFile b
 		sized := &sizedReader{ctx: ctx, r: src, want: o.Size()}
 		r := bufio.NewReaderSize(ctxReader{ctx, sized}, 1<<20)
 		if format == "oga" {
-			audio, err = media.HashOggFLAC(r)
+			audio, err = media.HashOgg(r)
 		} else {
 			audio, err = media.HashFLACAudio(r)
 		}

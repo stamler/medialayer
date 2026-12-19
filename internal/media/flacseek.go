@@ -14,6 +14,25 @@ import (
 // frame that holds a sample by bisecting the file on the sample numbers
 // that frame headers carry.
 
+// PCMSource is a stream that can be decoded from any sample, for the
+// core's WAVE stream: a FLACSource or an OggSource.
+type PCMSource interface {
+	PCMFormat() (rate uint32, channels int, total uint64)
+	PCMLayout() (width int, shift uint)
+	Seek(open OpenFunc, sample uint64) (PCMFrames, error)
+}
+
+// PCMFrames decodes a PCMSource from a point, a frame or packet at a time.
+type PCMFrames interface {
+	// Next decodes the next frame and returns its first sample's number
+	// and its length; Samples holds it, by channel, in WAVE order.
+	Next() (first uint64, n int, err error)
+	// Resync carries on after Next failed, from the next frame found.
+	Resync() error
+	Samples() [][]int64
+	Close() error
+}
+
 // FLACSource is a FLAC stream that can be decoded from any sample.
 type FLACSource struct {
 	Info  StreamInfo
@@ -216,6 +235,22 @@ func (d *FLACDecoder) checkHeader() error {
 // oggFrames finds a page of the FLAC stream whose CRC checks, and the
 // first packet, a frame, that starts on it or after.
 func (s *FLACSource) oggFrames(br *bufio.Reader) (*FLACDecoder, error) {
+	p, err := nextOggPage(br, s.serial)
+	if err != nil {
+		return nil, err
+	}
+	st := &oggStream{r: br, serial: s.serial, seq: p.seq, seqOK: true, page: p, ended: p.flags&4 != 0, pastBOS: true}
+	for !st.skipContinued() { // pages within one long frame
+		if err := st.next(); err != nil {
+			return nil, ErrNoFrame
+		}
+	}
+	return newFLACFrameDecoder(s.Info, st), nil
+}
+
+// nextOggPage finds the next page of the stream serial in br whose CRC
+// checks, from any point.
+func nextOggPage(br *bufio.Reader, serial uint32) (*oggPage, error) {
 	for {
 		c, err := br.ReadByte()
 		if err != nil {
@@ -239,19 +274,13 @@ func (s *FLACSource) oggFrames(br *bufio.Reader) (*FLACDecoder, error) {
 			b, _ = br.Peek(n)
 		}
 		p, _, err := parseOggPage(b)
-		if err != nil || p.serial != s.serial {
+		if err != nil || p.serial != serial {
 			_, _ = br.Discard(1)
 			continue
 		}
 		p.segs, p.body = bytes.Clone(p.segs), bytes.Clone(p.body)
 		_, _ = br.Discard(n)
-		st := &oggStream{r: br, serial: s.serial, seq: p.seq, seqOK: true, page: p, ended: p.flags&4 != 0, pastBOS: true}
-		for !st.skipContinued() { // pages within one long frame
-			if err := st.next(); err != nil {
-				return nil, ErrNoFrame
-			}
-		}
-		return newFLACFrameDecoder(s.Info, st), nil
+		return p, nil
 	}
 }
 
@@ -264,7 +293,7 @@ const probeLen = 4 << 20
 
 // Seek returns frames starting at or before the frame that holds sample,
 // read through open to the end of the file.
-func (s *FLACSource) Seek(open OpenFunc, sample uint64) (*FLACFrames, error) {
+func (s *FLACSource) Seek(open OpenFunc, sample uint64) (PCMFrames, error) {
 	lo, hi := s.audioStart, s.size
 	loS, hiS := uint64(0), s.Total
 	for probes := 0; sample > 0 && hi-lo > seekSpan && probes < 32; probes++ {
@@ -287,7 +316,11 @@ func (s *FLACSource) Seek(open OpenFunc, sample uint64) (*FLACFrames, error) {
 			lo, loS = mid, first
 		}
 	}
-	return s.framesAt(open, lo, s.size-lo)
+	f, err := s.framesAt(open, lo, s.size-lo)
+	if err != nil {
+		return nil, err // not a nil *FLACFrames in a PCMFrames
+	}
+	return f, nil
 }
 
 // probe returns the first sample of the first frame at or after off.
@@ -299,6 +332,11 @@ func (s *FLACSource) probe(open OpenFunc, off int64) (uint64, bool) {
 	defer func() { _ = f.Close() }()
 	first, _, err := f.Next()
 	return first, err == nil
+}
+
+// PCMFormat is the stream's sample rate, channels and length.
+func (s *FLACSource) PCMFormat() (rate uint32, channels int, total uint64) {
+	return s.Info.SampleRate, int(s.Info.Channels), s.Total
 }
 
 // PCMLayout is how decoded FLAC is laid out as WAVE PCM: whole bytes of

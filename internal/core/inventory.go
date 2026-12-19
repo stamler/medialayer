@@ -18,7 +18,7 @@ type InventoryEntry struct {
 	FileSHA256  []byte
 	AudioSHA256 []byte      // nil for a file MediaLayer doesn't play
 	Format      string      // "flac", "mp3", "m4a", "caf", "oga", or the extension of another file
-	Codec       string      // "flac", "mp3", "alac", "aac"; "" if not known
+	Codec       string      // "flac", "mp3", "alac", "aac", "vorbis", "opus"; "" if not known
 	Info        *media.Info // tags and length; nil if not read
 	Err         string      // what couldn't be read, if anything
 }
@@ -45,7 +45,7 @@ func InventoryFile(ctx context.Context, o fs.Object) InventoryEntry {
 		}
 		e.AudioSHA256, e.FileSHA256 = audio, file
 		if e.Info != nil {
-			e.Codec = libraryFormat(e.Format, e.Info.BitDepth)
+			e.Codec = libraryFormat(e.Info.Format, e.Info.BitDepth)
 		}
 	}
 	if e.FileSHA256 == nil && ctx.Err() == nil {

@@ -97,11 +97,14 @@ const (
 	FormatALAC = "alac"
 	FormatMP3  = "mp3"
 	FormatAAC  = "aac"
+	// Vorbis and Opus, in Ogg.
+	FormatVorbis = "vorbis"
+	FormatOpus   = "opus"
 )
 
 // audioExt are the extensions of files that can be Audio Files.
-var audioExt = map[string]bool{".flac": true, ".oga": true, ".m4a": true, ".mp4": true, ".m4b": true,
-	".caf": true, ".mp3": true}
+var audioExt = map[string]bool{".flac": true, ".oga": true, ".ogg": true, ".opus": true, ".m4a": true,
+	".mp4": true, ".m4b": true, ".caf": true, ".mp3": true}
 
 // companionExt are the extensions of Companion Files: images, booklets,
 // cue sheets, rip logs, notes and synced lyrics.
@@ -120,7 +123,7 @@ type File struct {
 	Size    int64     `json:"size"`
 	ModTime time.Time `json:"mtime"`
 	Hashes  Hashes    `json:"hashes"`
-	// Format is the Audio File format ("flac", "alac", "mp3", "aac") once
+	// Format is the Audio File format ("flac", "alac", "mp3", "aac", "vorbis", "opus") once
 	// the file is read, or "" for a file that is not audio or not read.
 	Format string `json:"format,omitempty"`
 	// AudioHash is the hash of the audio without the tags, if known.

@@ -613,6 +613,71 @@ func TestSquarish(t *testing.T) {
 	}
 }
 
+// TestStreamServesDecodedOgg serves Vorbis and Opus decoded, as 24-bit
+// WAVE: the samples ffmpeg decodes, but for rounding, and any range of
+// them the same as the whole.
+func TestStreamServesDecodedOgg(t *testing.T) {
+	ctx := context.Background()
+	lib := writeLibrary(t, nil)
+	names := []string{"vorbis.ogg", "opus.opus", "opus-51.opus"}
+	for _, name := range names {
+		b, err := os.ReadFile(filepath.Join("..", "media", "testdata", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(lib, "audio/music/O", name), b)
+	}
+	c := newTestCore(t, lib)
+	if err := c.index(ctx, c.fsys); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			var id string
+			if err := c.currentDB().SQL().QueryRow(`SELECT id FROM file WHERE path = ?`, "audio/music/O/"+name).Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			get := func(rng string) (*http.Response, []byte) {
+				req, _ := http.NewRequest("GET", c.Status().StreamBase+id+".wav", nil)
+				if rng != "" {
+					req.Header.Set("Range", rng)
+				}
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer resp.Body.Close()
+				b, _ := io.ReadAll(resp.Body)
+				return resp, b
+			}
+			resp, wav := get("")
+			ref, err := os.ReadFile(filepath.Join("..", "media", "testdata", strings.TrimSuffix(name, filepath.Ext(name))+".s16"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if resp.StatusCode != 200 || len(wav) != wavHeaderLen+len(ref)/2*3 || binary.LittleEndian.Uint16(wav[34:]) != 24 {
+				t.Fatalf("status %d, %d bytes, %d bits; want %d bytes", resp.StatusCode, len(wav), binary.LittleEndian.Uint16(wav[34:]),
+					wavHeaderLen+len(ref)/2*3)
+			}
+			for i := 0; i < len(ref)/2; i++ {
+				p := wav[wavHeaderLen+3*i:]
+				v := int32(uint32(p[0])<<8|uint32(p[1])<<16|uint32(p[2])<<24) >> 8
+				if d := (v+128)>>8 - int32(int16(binary.LittleEndian.Uint16(ref[2*i:]))); d > 2 || d < -2 {
+					t.Fatalf("sample %d differs from ffmpeg's by %d", i, d)
+				}
+			}
+			for _, rng := range [][2]int{{0, 99}, {1001, 5000}, {len(wav) / 2, len(wav) - 1}} {
+				// Opus decoded from a seek is all but the same.
+				resp, body := get(fmt.Sprintf("bytes=%d-%d", rng[0], rng[1]))
+				if resp.StatusCode != 206 || len(body) != rng[1]-rng[0]+1 ||
+					strings.HasPrefix(name, "vorbis") && !bytes.Equal(body, wav[rng[0]:rng[1]+1]) {
+					t.Errorf("bytes=%d-%d: status %d, %d bytes", rng[0], rng[1], resp.StatusCode, len(body))
+				}
+			}
+		})
+	}
+}
+
 func TestStreamServesDecodedFLAC(t *testing.T) {
 	ctx := context.Background()
 	lib := writeLibrary(t, nil)

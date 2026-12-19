@@ -381,12 +381,16 @@ func (x hostFacts) Lookup(p string, size int64, mtime time.Time) (library.File, 
 	return f, x.fresh && f.Hashes.SHA256 != "", true
 }
 
-// libraryFormat is the Audio File format of a parsed container: ALAC or
-// AAC in MP4 and CAF by whether the audio has a bit depth.
+// libraryFormat is the Audio File format of a parsed file's Info.Format:
+// ALAC or AAC in MP4 and CAF by whether the audio has a bit depth.
 func libraryFormat(container string, bitDepth int) string {
 	switch container {
 	case "flac", "oga":
 		return library.FormatFLAC
+	case "vorbis":
+		return library.FormatVorbis
+	case "opus":
+		return library.FormatOpus
 	case "mp3":
 		return library.FormatMP3
 	case "m4a", "caf":

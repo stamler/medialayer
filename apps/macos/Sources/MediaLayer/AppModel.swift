@@ -646,12 +646,12 @@ final class PlaybackClock: ObservableObject {
 @MainActor
 final class Player: ObservableObject {
     /// The extension to ask the core's stream for. Apple's decoders play
-    /// FLAC at 16 and 24 bits but not FLAC in Ogg or at other depths, so
-    /// those come decoded, as WAVE.
+    /// FLAC at 16 and 24 bits but not Ogg (FLAC, Vorbis or Opus) or FLAC
+    /// at other depths, so those come decoded, as WAVE.
     static func streamExtension(_ t: Track) -> String {
         if t.part != 0 { return "wav" } // a cue sheet's track: just its samples
         switch t.format {
-        case "oga": return "wav"
+        case "oga", "vorbis", "opus": return "wav"
         case "flac" where t.bitDepth != 16 && t.bitDepth != 24: return "wav"
         default: return t.format
         }

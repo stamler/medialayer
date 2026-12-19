@@ -543,7 +543,11 @@ func TestIndexAndHashALAC(t *testing.T) {
 		WHERE f.path = 'audio/music/M4A/04.caf'`).Scan(&format, &bits, &title); err != nil || format != "caf" || bits != 16 || title != "A Title" {
 		t.Fatalf("04.caf indexed as %q, %d bits, %q (%v)", format, bits, title, err)
 	}
-	if len(hashes) != 6 || hashes["audio/music/M4A/05.oga"] != hashes["audio/music/M4A/same.flac"] || hashes["audio/music/M4A/01.m4a"] == "" || hashes["audio/music/M4A/01.m4a"] != hashes["audio/music/M4A/same.flac"] ||
+	if err := db.QueryRow(`SELECT f.format, f.sample_rate FROM file f WHERE f.path = 'audio/music/M4A/06.ogg'`).Scan(&format, &bits); err != nil ||
+		format != "opus" || bits != 48000 || hashes["audio/music/M4A/06.ogg"] == "" {
+		t.Fatalf("06.ogg indexed as %q at %d Hz, hash %q (%v)", format, bits, hashes["audio/music/M4A/06.ogg"], err)
+	}
+	if len(hashes) != 7 || hashes["audio/music/M4A/05.oga"] != hashes["audio/music/M4A/same.flac"] || hashes["audio/music/M4A/01.m4a"] == "" || hashes["audio/music/M4A/01.m4a"] != hashes["audio/music/M4A/same.flac"] ||
 		hashes["audio/music/M4A/04.caf"] != hashes["audio/music/M4A/same.flac"] ||
 		hashes["audio/music/M4A/02.m4a"] == "" || hashes["audio/music/M4A/03.mp4"] == "" {
 		t.Fatalf("hashes = %v, want ALAC and FLAC of the same audio to match", hashes)

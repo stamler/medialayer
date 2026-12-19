@@ -35,9 +35,33 @@ ff -i src.wav -c:a flac -sample_fmt s16 -metadata title="A Title" -metadata arti
 # ALAC the way QuickTime stores it.
 ff -i aac.m4a -c copy -movflags faststart aac-remux.m4a
 ff -i alac16.m4a -c copy -f mov alac16-qt.m4a
-# A video and Opus in Ogg, which are not tracks.
+# A video, which is not a track, and Opus in a .ogg file.
 ff -i src.wav -c:a libopus -b:a 32k -fflags +bitexact opus.ogg
 ff -f lavfi -i "color=c=blue:s=16x16:d=0.3" -i src.wav -c:v mjpeg -c:a aac -b:a 32k -shortest video.mp4
+# Vorbis, tagged and with a cover (a METADATA_BLOCK_PICTURE comment, a
+# FLAC PICTURE block in base64), and a copy with other tags and no cover.
+# Short pages, so seeks bisect.
+pic=$(python3 -c '
+import base64, struct
+d = open("cover.png", "rb").read(); m = b"image/png"
+print(base64.b64encode(struct.pack(">II", 3, len(m)) + m + struct.pack(">IIIIII", 0, 32, 32, 24, 0, len(d)) + d).decode())')
+ff -i src.wav -c:a libvorbis -q:a 3 -metadata title="A Title" -metadata artist="An Artist" \
+	-metadata METADATA_BLOCK_PICTURE="$pic" -fflags +bitexact -page_duration 20000 vorbis.ogg
+ff -i vorbis.ogg -map 0:a -c copy -map_metadata -1 -metadata title="Another Title" \
+	-metadata comment="$(head -c 6000 /dev/zero | tr '\0' x)" -fflags +bitexact -page_duration 20000 vorbis-retagged.ogg
+src 0.3 48000 stereo
+ff -i src.wav -c:a libopus -b:a 64k -metadata title="A Title" -metadata artist="An Artist" -fflags +bitexact \
+	-page_duration 20000 opus.opus
+# 5.1, each channel its own tone, so a channel out of order shows.
+ff -f lavfi -i "aevalsrc=0.3*sin(2*PI*200*t)|0.3*sin(2*PI*300*t)|0.3*sin(2*PI*400*t)|0.3*sin(2*PI*50*t)|0.3*sin(2*PI*600*t)|0.3*sin(2*PI*700*t):s=48000:d=0.1:c=5.1" \
+	-c:a pcm_s16le src51.wav
+ff -i src51.wav -c:a libopus -b:a 192k -fflags +bitexact -page_duration 20000 opus-51.opus
+ff -i src51.wav -c:a libvorbis -q:a 3 -fflags +bitexact -page_duration 20000 vorbis-51.ogg
+rm src51.wav
+# Their samples as ffmpeg decodes them, in WAVE order: libopus for Opus,
+# ffmpeg's own Vorbis decoder (its libvorbis wrapper leaves Vorbis order).
+for f in vorbis vorbis-51; do ff -c:a vorbis -i $f.ogg -f s16le $f.s16; done
+for f in opus opus-51; do ff -c:a libopus -i $f.opus -f s16le $f.s16; done
 src 0.2 96000 stereo; ff -i src.wav -c:a alac -sample_fmt s32p alac24.m4a
 src 0.1 48000 5.1; ff -i src.wav -c:a alac -sample_fmt s32p alac24-51.caf
 ff -i src.wav -c:a flac -sample_fmt s32 -bits_per_raw_sample 24 -fflags +bitexact flac24-51.ogg

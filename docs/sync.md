@@ -424,7 +424,14 @@ leaves it as it was:
   MP4, it is the decoder configuration (the object type and
   AudioSpecificConfig from `esds`, not the bit rates muxers rewrite) and
   every packet, in order, wherever they sit in the file
-  (`internal/media/mp4.go`), so a remux keeps the hash.
+  (`internal/media/mp4.go`), so a remux keeps the hash. For Vorbis and
+  Opus in Ogg, it is the identification header, Vorbis's setup header and
+  every audio packet, in order, each after its length, but not the
+  comment header or the pages, so a retag that takes another page keeps
+  the hash (`internal/media/ogglossy.go`); the pages' CRCs and sequence
+  numbers are checked, and the stream must end with its last page. Opus's
+  identification header holds its output gain, so a tool that normalizes
+  by setting the gain changes the hash, as the audio played changes.
 
 `meta.audio_hash_version` in the index names this way of hashing (`3`).
 An index opened with another version has its hashes cleared, so they are

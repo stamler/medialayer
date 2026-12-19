@@ -294,7 +294,7 @@ func (c *Core) indexFiles(ctx context.Context, db *index.DB, pack *artPack, todo
 			c.countTracks(db)
 		}
 		if errors.Is(err, media.ErrUnsupported) {
-			// Not a track (a video, PCM in CAF, Vorbis in Ogg):
+			// Not a track (a video, PCM in CAF):
 			// skipped, not a failure; looked at again next sync.
 			fs.Debugf(o, "index: skipped: %v", err)
 			err = nil

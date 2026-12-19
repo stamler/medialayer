@@ -271,8 +271,8 @@ func TestDamagedFilesDontPanic(t *testing.T) {
 				_, _ = HashFLACAudio(bytes.NewReader(b))
 				_, _, _ = FLACHeader(fetch, int64(len(b)), 1<<20)
 			case ".oga", ".ogg":
-				_, _ = HashOggFLAC(bytes.NewReader(b))
-				_, _ = ParseOggFLAC(fetch, int64(len(b)), 1<<20)
+				_, _ = HashOgg(bytes.NewReader(b))
+				_, _ = ParseOgg(fetch, int64(len(b)), 1<<20)
 			case ".caf":
 				_, _ = HashCAFAudio(fetch, open, int64(len(b)))
 				_, _ = ParseCAF(fetch, int64(len(b)))
@@ -360,7 +360,7 @@ func TestOggFLAC(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := HashOggFLAC(bytes.NewReader(b))
+		got, err := HashOgg(bytes.NewReader(b))
 		if err != nil || hex.EncodeToString(got) != want {
 			t.Errorf("%s: hash %x, %v; ffmpeg's audio gives %s", name, got, err, want)
 		}
@@ -373,11 +373,11 @@ func TestOggFLAC(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := HashOggFLAC(bytes.NewReader(mux)); err != nil || hex.EncodeToString(got) != fixtureHashes(t)["flac16.flac"] {
+	if got, err := HashOgg(bytes.NewReader(mux)); err != nil || hex.EncodeToString(got) != fixtureHashes(t)["flac16.flac"] {
 		t.Errorf("multiplexed: %x, %v", got, err)
 	}
 	fetch, _, size := fileFuncs(t, "flac16.oga")
-	info, err := ParseOggFLAC(fetch, size, 1<<20)
+	info, err := ParseOgg(fetch, size, 1<<20)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -402,18 +402,13 @@ func TestOggFLAC(t *testing.T) {
 		}
 	}
 	cut := cat(b[:pages[len(pages)-3]], b[pages[len(pages)-2]:])
-	if _, err := HashOggFLAC(bytes.NewReader(cut)); err == nil {
+	if _, err := HashOgg(bytes.NewReader(cut)); err == nil {
 		t.Error("a file missing a page hashed")
 	}
 	// A STREAMINFO block whose length isn't 34 is refused, not a panic.
 	odd := bytes.Clone(b)
 	odd[27+int(odd[26])+16] = 33
-	if _, err := ParseOggFLAC(fetchAll(odd), int64(len(odd)), 1<<20); err == nil {
+	if _, err := ParseOgg(fetchAll(odd), int64(len(odd)), 1<<20); err == nil {
 		t.Error("STREAMINFO of 33 bytes read")
-	}
-	// Opus in Ogg is not a track MediaLayer reads.
-	fetch, _, size = fileFuncs(t, "opus.ogg")
-	if _, err := ParseOggFLAC(fetch, size, 1<<20); !errors.Is(err, ErrUnsupported) {
-		t.Errorf("Opus: %v", err)
 	}
 }

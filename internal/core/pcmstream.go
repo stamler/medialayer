@@ -14,12 +14,13 @@ import (
 	"github.com/stamler/medialayer/internal/media"
 )
 
-// The stream server also serves FLAC decoded, as WAVE: at
-// <file id>.wav for a file of format "flac" or "oga". Apple's players
-// can't play FLAC in Ogg or 32-bit FLAC, so the app asks for those this
-// way. The WAVE file is never made whole: each request decodes just the
-// samples its byte range covers, from the frame that holds the first,
-// found by bisecting the file (see media.FLACSource.Seek).
+// The stream server also serves FLAC, Vorbis and Opus decoded, as WAVE:
+// at <file id>.wav for a file of format "flac", "oga", "vorbis" or
+// "opus". Apple's players can't play Ogg or 32-bit FLAC, so the app asks
+// for those this way. The WAVE file is never made whole: each request
+// decodes just the samples its byte range covers, from the frame (or
+// packet) that holds the first, found by bisecting the file (see
+// media.FLACSource.Seek and media.OggSource.Seek).
 //
 // <file id>-<n>.wav is track n of a file a cue sheet splits: a WAVE file
 // of just the samples the index places the track at (index.Part).
@@ -31,14 +32,14 @@ const wavHeaderLen = 68
 // maxPCMSources bounds streamServer.pcm.
 const maxPCMSources = 16
 
-// pcmSource is a FLAC file's decoding state that outlives one request.
+// pcmSource is a file's decoding state that outlives one request.
 type pcmSource struct {
 	version string // objectVersion it was read at
-	src     *media.FLACSource
+	src     media.PCMSource
 }
 
-// wavLayout is the WAVE file a FLAC stream, or samples [first, last) of
-// it, becomes.
+// wavLayout is the WAVE file a decoded stream, or samples [first, last)
+// of it, becomes.
 type wavLayout struct {
 	width       int  // bytes a sample
 	shift       uint // bits each sample is shifted up
@@ -50,15 +51,15 @@ type wavLayout struct {
 
 // newWAVLayout lays out samples [first, last) of src as WAVE; last is
 // cut to the stream's end.
-func newWAVLayout(src *media.FLACSource, first, last uint64) (wavLayout, error) {
-	info := src.Info
-	last = min(last, src.Total)
+func newWAVLayout(src media.PCMSource, first, last uint64) (wavLayout, error) {
+	rate, channels, total := src.PCMFormat()
+	last = min(last, total)
 	if first >= last {
-		return wavLayout{}, fmt.Errorf("no samples from %d to %d of %d", first, last, src.Total)
+		return wavLayout{}, fmt.Errorf("no samples from %d to %d of %d", first, last, total)
 	}
 	l := wavLayout{first: first, last: last}
 	l.width, l.shift = src.PCMLayout()
-	l.frameBytes = int64(l.width) * int64(info.Channels)
+	l.frameBytes = int64(l.width) * int64(channels)
 	count := last - first
 	if count > uint64(1<<32-2-wavHeaderLen)/uint64(l.frameBytes) {
 		return l, fmt.Errorf("%d samples are too many for a WAVE file (4 GB)", count)
@@ -71,16 +72,16 @@ func newWAVLayout(src *media.FLACSource, first, last uint64) (wavLayout, error) 
 	h = append(h, "WAVEfmt "...)
 	h = binary.LittleEndian.AppendUint32(h, 40)
 	h = binary.LittleEndian.AppendUint16(h, 0xfffe) // WAVE_FORMAT_EXTENSIBLE
-	h = binary.LittleEndian.AppendUint16(h, uint16(info.Channels))
-	h = binary.LittleEndian.AppendUint32(h, info.SampleRate)
-	h = binary.LittleEndian.AppendUint32(h, info.SampleRate*uint32(l.frameBytes))
+	h = binary.LittleEndian.AppendUint16(h, uint16(channels))
+	h = binary.LittleEndian.AppendUint32(h, rate)
+	h = binary.LittleEndian.AppendUint32(h, rate*uint32(l.frameBytes))
 	h = binary.LittleEndian.AppendUint16(h, uint16(l.frameBytes))
 	h = binary.LittleEndian.AppendUint16(h, uint16(l.width*8))
 	h = binary.LittleEndian.AppendUint16(h, 22)
 	h = binary.LittleEndian.AppendUint16(h, uint16(l.width*8)) // valid bits: shifted to fill
-	// FLAC's channel orders, which are WAVE's.
+	// FLAC's channel orders, which are WAVE's (Ogg's are put in them).
 	masks := [...]uint32{0x4, 0x3, 0x7, 0x33, 0x37, 0x3f, 0x70f, 0x63f}
-	h = binary.LittleEndian.AppendUint32(h, masks[info.Channels-1])
+	h = binary.LittleEndian.AppendUint32(h, masks[channels-1])
 	h = append(h, 1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71) // KSDATAFORMAT_SUBTYPE_PCM
 	h = append(h, "data"...)
 	h = binary.LittleEndian.AppendUint32(h, uint32(data))
@@ -88,8 +89,8 @@ func newWAVLayout(src *media.FLACSource, first, last uint64) (wavLayout, error) 
 	return l, nil
 }
 
-// pcmSourceFor reads (or recalls) the FLAC header of o.
-func (s *streamServer) pcmSourceFor(ctx context.Context, id string, o fs.Object, format string) (*media.FLACSource, error) {
+// pcmSourceFor reads (or recalls) the header of o.
+func (s *streamServer) pcmSourceFor(ctx context.Context, id string, o fs.Object, format string) (media.PCMSource, error) {
 	v := objectVersion(o)
 	s.mu.Lock()
 	p := s.pcm[id]
@@ -97,7 +98,13 @@ func (s *streamServer) pcmSourceFor(ctx context.Context, id string, o fs.Object,
 	if p != nil && p.version == v {
 		return p.src, nil
 	}
-	src, err := media.OpenFLACSource(objectFetch(ctx, o), o.Size(), media.MaxHeader, format == "oga")
+	var src media.PCMSource
+	var err error
+	if decodedFormat(format) == "ogg" {
+		src, err = media.OpenOggSource(objectFetch(ctx, o), o.Size(), media.MaxHeader)
+	} else {
+		src, err = media.OpenFLACSource(objectFetch(ctx, o), o.Size(), media.MaxHeader, format == "oga")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -114,8 +121,8 @@ func (s *streamServer) pcmSourceFor(ctx context.Context, id string, o fs.Object,
 // part other than 0.
 func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id string, part int, o fs.Object, format string) {
 	ctx := r.Context()
-	if format != "flac" && format != "oga" {
-		http.Error(w, "only FLAC is served decoded", http.StatusNotFound)
+	if decodedFormat(format) == "" {
+		http.Error(w, "only FLAC, Vorbis and Opus are served decoded", http.StatusNotFound)
 		return
 	}
 	var startFrame, endFrame int64 = 0, -1
@@ -135,7 +142,8 @@ func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id strin
 	for {
 		src, err := s.pcmSourceFor(ctx, id, o, format)
 		if err == nil {
-			first, last := partSamples(src.Info.SampleRate, startFrame, endFrame, src.Total)
+			rate, _, total := src.PCMFormat()
+			first, last := partSamples(rate, startFrame, endFrame, total)
 			var l wavLayout
 			l, lerr := newWAVLayout(src, first, last)
 			if lerr != nil { // the file's own fault, wherever it is read from
@@ -166,7 +174,7 @@ func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id strin
 
 // writePCM answers the request from src. It returns an error, having
 // written nothing, if the audio can't be read from o.
-func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Object, src *media.FLACSource, l wavLayout) error {
+func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Object, src media.PCMSource, l wavLayout) error {
 	ctx := r.Context()
 	start, end, partial, err := parseRange(r.Header.Get("Range"), l.size)
 	if err != nil {
@@ -190,7 +198,7 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 	}
 
 	// Find the first frame before answering, so a failure is an error.
-	var frames *media.FLACFrames
+	var frames media.PCMFrames
 	from := max(start, wavHeaderLen) - wavHeaderLen
 	sample := l.first + uint64(from/l.frameBytes)
 	open := objectOpen(ctx, o)
@@ -269,6 +277,18 @@ func (s *streamServer) writePCM(w http.ResponseWriter, r *http.Request, o fs.Obj
 	// length matches what the header said; so does the pad byte.
 	silence(left)
 	return nil
+}
+
+// decodedFormat is how a file of the index's format is decoded: "flac"
+// (native or in Ogg), "ogg" (Vorbis or Opus) or "" for one that isn't.
+func decodedFormat(format string) string {
+	switch format {
+	case "flac", "oga":
+		return "flac"
+	case "vorbis", "opus":
+		return "ogg"
+	}
+	return ""
 }
 
 // partSamples converts a track's place in CD frames (1/75 s; end -1 for

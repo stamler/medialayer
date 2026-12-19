@@ -4,8 +4,10 @@ go 1.26.0
 
 require (
 	github.com/fxamacker/cbor/v2 v2.9.1
+	github.com/gen2brain/vorbis v0.1.0
 	github.com/go-ctap/ctaphid v0.8.5
 	github.com/go-resty/resty/v2 v2.17.2
+	github.com/kazzmir/opus-go v1.7.0
 	github.com/mewkiz/flac v1.0.14
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/prometheus/client_golang v1.25.0

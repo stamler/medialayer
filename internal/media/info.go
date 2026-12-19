@@ -11,11 +11,11 @@ import (
 // helper's rows (core's host.go) are used by a device only when its
 // parser version is the device's, so any change to the tags, the
 // audio properties or the pictures a file gives bumps it.
-const ParserVersion = "2"
+const ParserVersion = "3"
 
 // Info is what MediaLayer indexes about one audio file.
 type Info struct {
-	Format     string // "flac", "mp3", "m4a", "caf" or "oga"
+	Format     string // "flac", "mp3", "m4a", "caf", or in Ogg "oga" (FLAC), "vorbis" or "opus"
 	DurationMS int64  // 0 if unknown
 	SampleRate int    // 0 if unknown
 	BitDepth   int    // 0 if unknown or not meaningful (lossy formats)
@@ -45,8 +45,8 @@ func FormatOf(name string) string {
 		return "m4a" // ALAC or AAC in MP4
 	case ".caf":
 		return "caf" // ALAC in Apple's Core Audio Format
-	case ".oga", ".ogg":
-		return "oga" // FLAC in Ogg; Vorbis and Opus are skipped
+	case ".oga", ".ogg", ".opus":
+		return "oga" // FLAC, Vorbis or Opus in Ogg: ReadInfo's Format names which
 	}
 	return ""
 }
@@ -67,7 +67,7 @@ func ReadInfo(fetch FetchFunc, name string, size int64) (*Info, error) {
 	case "caf":
 		return ParseCAF(fetch, size)
 	case "oga":
-		return ParseOggFLAC(fetch, size, MaxHeader)
+		return ParseOgg(fetch, size, MaxHeader)
 	}
 	return nil, fmt.Errorf("%s: %w", path.Base(name), ErrUnsupported)
 }
