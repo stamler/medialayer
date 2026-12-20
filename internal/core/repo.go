@@ -335,7 +335,11 @@ func (c *Core) currentVersion(db *index.DB, newest int, generation int64) (int, 
 	if err != nil {
 		return 0, "", err
 	}
-	local := c.localSnapshot(version)
+	filesDirty, err := db.Meta("files_dirty")
+	if err != nil {
+		return 0, "", err
+	}
+	was, local := version, c.localSnapshot(version)
 	if _, err := os.Stat(local); version > 0 && dirty != "1" && err == nil {
 		return version, local, nil
 	}
@@ -355,6 +359,17 @@ func (c *Core) currentVersion(db *index.DB, newest int, generation int64) (int, 
 	if err := db.Snapshot(local); err != nil {
 		markAllDirty(db)
 		return 0, "", err
+	}
+	if filesDirty != "1" {
+		// Only hashes and the like changed: a secondary that holds every
+		// file of the last version holds this one's.
+		c.mu.Lock()
+		for _, m := range c.mirrors {
+			if was > 0 && m.version == was {
+				m.version = version
+			}
+		}
+		c.mu.Unlock()
 	}
 	// Older versions are no longer needed: every copy gets the newest.
 	old, _ := filepath.Glob(filepath.Join(c.dataDir, "snapshots", "*.sqlite"))

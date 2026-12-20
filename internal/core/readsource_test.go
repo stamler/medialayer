@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/rclone/rclone/fs"
 )
 
 func TestStreamReadsFromFasterSecondary(t *testing.T) {
@@ -140,6 +142,103 @@ func TestStreamReadsFromFasterSecondary(t *testing.T) {
 	if b := get(id1); !bytes.Equal(b, p1) {
 		t.Errorf("member.json at another version: read %d bytes not from the primary", len(b))
 	}
+}
+
+// A secondary that was synced is read while the next Sync runs, also
+// when that Sync makes a new version for hashes alone, but not once the
+// Sync changes it, nor when its last Sync failed or left it behind.
+func TestStreamReadsSecondaryDuringSync(t *testing.T) {
+	ctx := context.Background()
+	c, _, sec := newMirrorCore(t)
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	reads := func() bool { // as with a cloud primary
+		c.mu.Lock()
+		was := c.settings.PrimaryRemote
+		c.settings.PrimaryRemote = "gdrive"
+		c.mu.Unlock()
+		n := len(c.readSources())
+		c.mu.Lock()
+		c.settings.PrimaryRemote = was
+		c.mu.Unlock()
+		return n == 1
+	}
+	// check runs a Sync, and checks the secondary as the Sync has read, or
+	// copied, the file at rel.
+	check := func(what, rel string, want bool) {
+		t.Helper()
+		seen := false
+		c.onRead = func(p string) {
+			if p != rel {
+				return
+			}
+			seen = true
+			if st := mirrorOf(t, c, "sec1").State; st != MirrorSyncing || reads() != want {
+				t.Errorf("%s: state %q, read %v; want syncing, %v", what, st, !want, want)
+			}
+		}
+		defer func() { c.onRead = nil }()
+		if err := c.sync(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if !seen {
+			t.Fatalf("%s: the Sync never got to %s", what, rel)
+		}
+	}
+	// add puts a file on the secondary that the next Sync reads.
+	add := func(name string) string {
+		rel := "audio/music/Extras/" + name
+		write(t, filepath.Join(sec, rel), []byte(name))
+		return rel
+	}
+	check("a Sync", add("new1.txt"), true)
+	c.setMirror("sec1", func(m *mirrorState) { m.state = MirrorSyncing })
+	if reads() {
+		t.Error("read though its last Sync left it behind")
+	}
+	c.setMirror("sec1", func(m *mirrorState) { m.state = MirrorSynced })
+	if err := c.currentDB().SetMeta("dirty", "1"); err != nil {
+		t.Fatal(err)
+	}
+	check("a new version for hashes", add("new2.txt"), true)
+
+	gone := "audio/music/Extras/07.txt"
+	if err := os.Remove(filepath.Join(sec, gone)); err != nil {
+		t.Fatal(err)
+	}
+	changing, read := false, false
+	src := source{ID: "sec1", Folder: sec}
+	f, err := c.openJobSource(ctx, src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.jobFs = map[string]fs.Fs{fsKey(src): newObjectFs{f, func(p string) {
+		if p == gone {
+			changing, read = true, read || reads()
+		}
+	}}}
+	if err := c.sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	c.jobFs = nil
+	if !changing || read {
+		t.Errorf("as the Sync changes it: seen %v, read %v; want seen and not read", changing, read)
+	}
+
+	c.setMirror("sec1", func(m *mirrorState) { m.state = MirrorError })
+	check("after a failed Sync", add("new3.txt"), false)
+}
+
+// newObjectFs tells hook of each file looked up by its path.
+type newObjectFs struct {
+	fs.Fs
+	hook func(p string)
+}
+
+func (f newObjectFs) NewObject(ctx context.Context, p string) (fs.Object, error) {
+	f.hook(p)
+	return f.Fs.NewObject(ctx, p)
 }
 
 func TestReadRank(t *testing.T) {

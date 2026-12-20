@@ -846,6 +846,10 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 			if err := checkLease(ctx); err != nil {
 				return err
 			}
+			if fileOp(a.Op) && a.Source != primary.ID {
+				// It is changing: streams stop choosing it until it is synced.
+				c.setMirror(a.Source, func(m *mirrorState) { m.wasSynced = false })
+			}
 			// The status line moves on to the next kind of work as it
 			// starts, once the kind before it is done.
 			if k := stepOf(a.Op); k != "" {
@@ -1428,7 +1432,7 @@ func (c *Core) reportPlan(pl *library.Plan, in library.Input, targets []target, 
 		}
 		activity := waitsFor(pl, id, pid)
 		c.setMirror(id, func(m *mirrorState) {
-			m.pending, m.pauseKind, m.activity = key, kind, ""
+			m.pending, m.pauseKind, m.activity, m.wasSynced = key, kind, "", false
 			m.copies, m.replaces, m.deletes, m.tagOnly = copies, replaces, trash, tagOnly
 			m.moves, m.imports, m.notImported, m.restores, m.changes = moves, imports, notImported, restores, changes
 			m.plan++

@@ -113,18 +113,31 @@ type mirrorState struct {
 	// pauseKind is what the pause waits for (pauseLibrary, ...): the
 	// user's yes is for that only.
 	pauseKind string
+	// wasSynced, while syncing: it was synced when the Sync began and the
+	// Sync hasn't changed it, so streams go on reading it (readable).
+	wasSynced bool
 }
 
 // holds returns the index version a secondary holds every file of, if
-// known: the version its last good sync copied, while it is synced. A
-// stream may read from it, and the app's Clouds column counts it, while
-// that is the index's version. (A sync copying to it makes it syncing
-// until it ends.)
+// known: the version its last good sync copied, while it is synced. The
+// app's Clouds column counts it while that is the index's version. (A
+// sync copying to it makes it syncing until it ends.)
 func (m *mirrorState) holds() (int, bool) {
 	if m == nil || m.version == 0 || m.state != MirrorSynced {
 		return 0, false
 	}
 	return m.version, true
+}
+
+// readable is holds for streams, which may also read a secondary that is
+// syncing, if it was synced when the Sync began and nothing on it has
+// changed since: a Sync can read files for 20 minutes before it changes
+// any.
+func (m *mirrorState) readable() (int, bool) {
+	if m != nil && m.version != 0 && m.state == MirrorSyncing && m.wasSynced {
+		return m.version, true
+	}
+	return m.holds()
 }
 
 // States of a secondary, as SourceStatus reports them.
@@ -927,6 +940,7 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 				// ends, and can be approved meanwhile (ApproveChanges).
 				return
 			}
+			m.wasSynced = m.state == MirrorSynced || m.state == MirrorSyncing && m.wasSynced
 			m.state, m.err, m.activity = MirrorSyncing, "", ""
 		})
 		good = append(good, t)

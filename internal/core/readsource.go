@@ -19,13 +19,13 @@ import (
 //
 // A secondary holds a current copy when its last good sync, on this
 // launch or an earlier one, copied the index's current version and no
-// file row changed since; a secondary whose sync on this launch paused or
-// failed doesn't. Before a sync on this launch reaches it, the
-// secondary's own .medialayer/member.json says which version it holds
-// (seedMirrors). So after a launch the disk plays at once, trusted until
-// the first sync checks it. Its copy must also be there at the index's
-// size; anything else reads from the next source, and the primary is
-// always last.
+// file row changed since, also while the next sync runs, until that sync
+// changes it; a secondary whose sync on this launch paused or failed
+// doesn't. Before a sync on this launch reaches it, the secondary's own
+// .medialayer/member.json says which version it holds (seedMirrors). So
+// after a launch the disk plays at once, trusted until the first sync
+// checks it. Its copy must also be there at the index's size; anything
+// else reads from the next source, and the primary is always last.
 
 // readRank orders kinds of source, fastest first, before anything is
 // measured: a local disk or folder, then an SMB server, then a cloud.
@@ -57,7 +57,7 @@ func (c *Core) readSources() []source {
 	primary := readRank(source{Remote: c.primaryRemote()})
 	var out []source
 	for _, s := range c.settings.Secondaries {
-		if v, ok := c.mirrors[s.ID].holds(); !ok || v != version || s.Adopt != "" || readRank(s) >= primary {
+		if v, ok := c.mirrors[s.ID].readable(); !ok || v != version || s.Adopt != "" || readRank(s) >= primary {
 			continue
 		}
 		out = append(out, s)

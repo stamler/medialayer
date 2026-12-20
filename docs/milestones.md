@@ -297,7 +297,8 @@ and work on it continues after the AppKit table.
       available source that holds a current copy of the file. A
       secondary counts as current while the index is still the version
       its last good sync copied to it, on this launch or an earlier one,
-      and no file changed since; one whose sync on this launch paused or
+      and no file changed since, also while the next sync runs, until
+      that sync changes it; one whose sync on this launch paused or
       failed doesn't. Before a sync on this launch, the secondary's own
       `.medialayer/member.json` says which version it holds. So the disk
       plays at once after a launch, trusted until the first sync checks
