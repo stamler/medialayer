@@ -832,7 +832,7 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 	transfers := c.transfersLocked()
 	c.mu.Unlock()
 	var prog *applyProgress // the plan Apply is doing (newApplyProgress)
-	env := library.Env{Fs: map[string]fs.Fs{primary.ID: f}, Prober: syncer.Prober, Transfers: transfers,
+	env := library.Env{Fs: map[string]fs.Fs{primary.ID: f}, Prober: syncer.Prober, Transfers: transfers, Settle: settle,
 		Moved: func(src string, from, to fs.Object) {
 			had := facts.moved(folders[src], from.Remote(), from.Size(), from.ModTime(ctx), to.Remote(), to.Size(), to.ModTime(ctx))
 			if src == primary.ID {
@@ -1148,6 +1148,9 @@ func (c *Core) engineSync(ctx context.Context, f fs.Fs, repo *repoRecord, target
 		c.mu.Unlock()
 	}
 	res, err := library.Apply(ctx, env, pl, primary.ID)
+	if err := c.saveSettle(settle); err != nil { // what Apply wrote is Settled
+		fs.Errorf(nil, "%s: %v", settleFile, err)
+	}
 	if res != nil {
 		c.logApplied(res.Done)
 		c.mu.Lock()

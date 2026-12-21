@@ -131,7 +131,8 @@ type File struct {
 	// Decodes: MediaLayer can read (for FLAC and ALAC, decode) the file.
 	Decodes Tri `json:"decodes,omitempty"`
 	// Settled: two listings, 2 minutes or more apart, showed the same
-	// size and modification time (rule 3).
+	// size and modification time (rule 3), or MediaLayer itself put the
+	// file there as listed (Settle.wrote).
 	Settled bool `json:"settled"`
 	// Fresh: the hashes come from this Sync's listing, from a read made
 	// in this Sync, or from an Inventory scan that started after this

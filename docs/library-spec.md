@@ -117,7 +117,7 @@ This spec uses each term below with this meaning only.
 | **Deleted File** | A file whose File Hash is in the File History of an entry in the Deletions Log. |
 | **Sync** | A job that a Writer does. In a Sync, the Writer updates the Catalog from the Primary, and makes each Secondary the same as the Primary. |
 | **Missing Track** | A track whose file is gone from the Primary, and that MediaLayer could not restore. |
-| **Settled** | A file is Settled when two listings, 2 minutes or more apart, show the same size and the same modification time for the file. |
+| **Settled** | A file is Settled when two listings, 2 minutes or more apart, show the same size and the same modification time for the file. A file that MediaLayer itself copied to its path is Settled at once, and a file that it moved keeps the time of its old path, while the next listing shows the file as MediaLayer left it. |
 | **Relative Path** | The path of a file from the top folder of its Source. For example, the file `/Volumes/SSD/Music/Blue/01 Song.flac` on the Source `/Volumes/SSD/Music` has the Relative Path `Blue/01 Song.flac`. Each path in this spec is a Relative Path. |
 
 ### The path model

@@ -44,6 +44,9 @@ type Env struct {
 	// once (each on its own file); 1 or less runs one at a time. Every
 	// other action waits for those in flight, and runs alone.
 	Transfers int
+	// Settle, if set, records each file MediaLayer put at a path as
+	// Settled (Settle.wrote): the next listing need not wait on it.
+	Settle *Settle
 	// Moved, if set, is told of each file MediaLayer moved: to a Trash,
 	// or to a new path (rule 8's moves on a Secondary). from is the file
 	// as it was, and to the file where it is now. The caller keeps what
@@ -410,28 +413,34 @@ func (x *executor) do(ctx context.Context, a Action) error {
 				// No move on the server: a copy, through a temporary
 				// name, so a quit never leaves part of one at its path.
 				// The Trash keeps its file until it expires.
-				if err := x.place(ctx, f, a.To, a.Hashes, func(tmp string) error {
+				o, err := x.place(ctx, f, a.To, a.Hashes, func(tmp string) error {
 					_, err := operations.Copy(ctx, f, nil, tmp, src)
 					return err
-				}); err != nil {
+				})
+				if err != nil {
 					return err
 				}
+				x.wrote(ctx, a.Source, o, "")
 				break
 			}
 			if err := x.toTrash(ctx, f, a.To); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
 				return err
 			}
-			if _, err := operations.Move(ctx, f, nil, a.To, src); err != nil {
+			o, err := operations.Move(ctx, f, nil, a.To, src)
+			if err != nil {
 				return err
 			}
+			x.wrote(ctx, a.Source, o, "")
 			break
 		}
-		if err := x.place(ctx, f, a.To, a.Hashes, func(tmp string) error {
+		o, err := x.place(ctx, f, a.To, a.Hashes, func(tmp string) error {
 			_, err := operations.Copy(ctx, f, nil, tmp, src)
 			return err
-		}); err != nil {
+		})
+		if err != nil {
 			return err
 		}
+		x.wrote(ctx, a.Source, o, "")
 	case OpCheck:
 		f, err := x.fsOf(a.Source)
 		if err != nil {
@@ -504,31 +513,38 @@ func (x *executor) do(ctx context.Context, a Action) error {
 
 // place writes a file at p through a temporary name: write fills the
 // temporary name, which must have the hashes want; any file at p goes to
-// the Trash first.
-func (x *executor) place(ctx context.Context, f fs.Fs, p string, want Hashes, write func(tmp string) error) error {
+// the Trash first. It returns the file at p.
+func (x *executor) place(ctx context.Context, f fs.Fs, p string, want Hashes, write func(tmp string) error) (fs.Object, error) {
 	tmp := x.tmpName()
 	if err := write(tmp); err != nil {
-		return err
+		return nil, err
 	}
 	o, err := f.NewObject(ctx, tmp)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := sameAs(ctx, o, want); err != nil {
 		_ = o.Remove(ctx) // never left at a Library Path
-		return err
+		return nil, err
 	}
 	if err := testHookStep(); err != nil {
-		return err
+		return nil, err
 	}
 	if err := x.toTrash(ctx, f, p); err != nil && !errors.Is(err, fs.ErrorObjectNotFound) {
-		return err
+		return nil, err
 	}
 	if err := testHookStep(); err != nil {
-		return err
+		return nil, err
 	}
-	_, err = operations.Move(ctx, f, nil, p, o)
-	return err
+	return operations.Move(ctx, f, nil, p, o)
+}
+
+// wrote records o, a file just put at its path on src (Settle.wrote);
+// from is the path it was moved from, or "" for a file written whole.
+func (x *executor) wrote(ctx context.Context, src string, o fs.Object, from string) {
+	if x.env.Settle != nil && o != nil {
+		x.env.Settle.wrote(src, o.Remote(), o.Size(), o.ModTime(ctx), from)
+	}
 }
 
 // toTrash moves the file at p to the Trash of f.
@@ -649,6 +665,7 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 			return err
 		}
 		x.moved(ctx, f, o, to, a.To)
+		x.wrote(ctx, g[0].Source, to, a.Path)
 		x.res.Done = append(x.res.Done, a)
 		x.progress(a)
 	}
@@ -669,6 +686,8 @@ func (x *executor) moves(ctx context.Context, g []Action) error {
 			return err
 		}
 		x.moved(ctx, f, pm.orig, to, pm.a.To)
+		// Not marked (Settle.wrote): an earlier move here may have taken
+		// its old path's entry. Swaps are rare; it waits as a new file.
 		x.res.Done = append(x.res.Done, pm.a)
 		x.progress(pm.a)
 	}

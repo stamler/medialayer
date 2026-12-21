@@ -308,8 +308,11 @@ covers the Primary and every checked Secondary.
   MediaLayer doesn't trust, so a Proton Secondary is downloaded once on
   each device. Drive lists MD5.
 - **Settled.** A file is acted on once two listings at least 2 minutes
-  apart show it unchanged (rule 3). The times are kept in `settle.json`,
-  and a Sync that left a file waiting starts another 2.5 minutes later.
+  apart show it unchanged (rule 3). A file MediaLayer itself copied
+  there is Settled at once, and one it moved keeps its old path's time,
+  if the next listing shows it as written. The times are kept in
+  `settle.json`, and a Sync that left a file waiting starts another 2.5
+  minutes later.
 - **Writes to the Primary.** Restores (a file gone from the Primary,
   rule 9) and imports (an Audio or Companion File new on a Secondary,
   rule 18) write to the Primary. The index shows them after the next

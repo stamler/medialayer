@@ -203,6 +203,14 @@ func (w *importHashWorld) crashImage(before map[string][]byte) map[string][]byte
 		}
 		out[p] = b
 	}
+	// settle.json as the Sync last saved it: a crash never reaches the
+	// save after Apply.
+	p := filepath.Join(w.c.dataDir, settleFile)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		b = nil
+	}
+	out[p] = b
 	return out
 }
 

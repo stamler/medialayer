@@ -539,3 +539,62 @@ func (m factsMap) Lookup(p string, size int64, mt time.Time) (File, bool, bool) 
 	}
 	return f, false, true
 }
+
+// A file MediaLayer copied or moved to a Secondary is Settled at once:
+// the Sync right after it doesn't wait 2 minutes to see it unchanged
+// (Env.Settle). One changed since still waits.
+func TestEndToEndOwnWritesAreSettled(t *testing.T) {
+	w := newWorld(t, "ssd")
+	one, two := song("one", "One"), song("two", "Two")
+	w.write("proton", "Blue/01 One.flac", one)
+	w.sync()
+	// On the Primary: a folder renamed and a song added.
+	w.write("proton", "Blue (2002)/01 One.flac", one)
+	w.remove("proton", "Blue/01 One.flac")
+	w.write("proton", "Blue (2002)/02 Two.flac", two)
+	var did *Plan
+	for i := 0; i < 4 && did == nil; i++ {
+		w.now = w.now.Add(3 * time.Minute)
+		pl, _, err := w.s.Sync(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.s.Catalog = pl.Catalog
+		if len(pl.Of(OpCopy))+len(pl.Of(OpMove)) > 0 {
+			did = pl
+		}
+	}
+	if did == nil || len(did.Of(OpCopy)) != 1 || len(did.Of(OpMove)) != 1 {
+		t.Fatalf("no Sync copied one file and moved one: %v", did)
+	}
+	expectFiles(t, w.files("ssd"), map[string]string{"Blue (2002)/01 One.flac": one, "Blue (2002)/02 Two.flac": two})
+
+	waits := func(pl *Plan) []string {
+		var out []string
+		for _, a := range pl.Actions {
+			if a.Op == OpWait && a.Rule == 3 && a.Source == "ssd" {
+				out = append(out, a.Path)
+			}
+		}
+		return out
+	}
+	// The next Sync, at once: nothing waits, and the SSD is synced.
+	pl, _, err := w.s.Sync(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.s.Catalog = pl.Catalog
+	if got := waits(pl); len(got) > 0 || pl.States["ssd"] != StateSynced {
+		t.Errorf("after its own writes the SSD waits on %v, state %s", got, pl.States["ssd"])
+	}
+
+	// Changed on the SSD since: it waits as any file.
+	w.write("ssd", "Blue (2002)/02 Two.flac", song("two", "Two (my tags)"))
+	pl, _, err = w.s.Sync(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := waits(pl); len(got) != 1 || got[0] != "Blue (2002)/02 Two.flac" {
+		t.Errorf("a file changed since waits on %v, want the changed one", got)
+	}
+}

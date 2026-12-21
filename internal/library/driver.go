@@ -69,6 +69,32 @@ func (st *Settle) observe(src string, files []File, now time.Time) {
 	st.Seen[src] = next
 }
 
+// wrote records a file MediaLayer itself put at p on src, so the next
+// listing that shows it as written need not wait to see it unchanged: a
+// file it wrote whole is Settled; one it moved from another path keeps
+// the time that path was first seen as it is, if it is still that file
+// (else it waits as a new one). A listing that shows another size or
+// time starts its wait as for any file.
+func (st *Settle) wrote(src, p string, size int64, mt time.Time, from string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s := Seen{Size: size, MTime: mt} // Since zero: Settled
+	if from != "" {
+		old, ok := st.Seen[src][from]
+		if !ok || old.Size != size || !old.MTime.Equal(mt) {
+			return
+		}
+		s = old
+	}
+	if st.Seen == nil {
+		st.Seen = map[string]map[string]Seen{}
+	}
+	if st.Seen[src] == nil {
+		st.Seen[src] = map[string]Seen{}
+	}
+	st.Seen[src][p] = s
+}
+
 // absent records which Library Paths a listing of the Primary lacks,
 // and returns those gone for less than SettleTime.
 func (st *Settle) absent(src string, c *Catalog, files []File, now time.Time) map[string]bool {
@@ -328,7 +354,7 @@ func (s *Syncer) Sync(ctx context.Context) (*Plan, *Result, error) {
 	if pl.Stopped {
 		return pl, nil, nil
 	}
-	env := Env{Fs: map[string]fs.Fs{}, Prober: s.Prober, Now: s.Now, Transfers: s.Transfers}
+	env := Env{Fs: map[string]fs.Fs{}, Prober: s.Prober, Now: s.Now, Transfers: s.Transfers, Settle: s.Settle}
 	for _, sc := range append([]SourceConfig{s.Primary}, s.Secondaries...) {
 		if sc.Fs != nil {
 			env.Fs[sc.ID] = sc.Fs
