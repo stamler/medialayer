@@ -22,9 +22,10 @@ import (
 // Library menu, adds rclone's info lines and MediaLayer's own timings and
 // security key steps (never a PIN). Throttling is logged either way.
 var logging struct {
-	once  sync.Once
-	level slog.LevelVar
-	path  string
+	once    sync.Once
+	level   slog.LevelVar
+	path    string
+	handler slog.Handler // installed here, so a test that swaps rclone's logger can restore it
 }
 
 // maxLogSize is how big the log grows before it starts again, keeping
@@ -58,7 +59,8 @@ func setupLogging(dataDir string, debug bool) {
 				}
 			}
 		}
-		fs.SetLogger(quietHandler{slog.NewTextHandler(w, &slog.HandlerOptions{Level: &logging.level, ReplaceAttr: levelName})})
+		logging.handler = quietHandler{slog.NewTextHandler(w, &slog.HandlerOptions{Level: &logging.level, ReplaceAttr: levelName})}
+		fs.SetLogger(logging.handler)
 	})
 	level := fs.LogLevelNotice
 	if debug {

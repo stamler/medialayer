@@ -302,6 +302,37 @@ func TestRenew(t *testing.T) {
 	}
 }
 
+// A renewal that fails while the work runs is logged, also when it
+// runs out of time; one cut off because the work ended is not.
+func TestRenewCutOffLogsNothing(t *testing.T) {
+	quietLease(t)
+	advance := fakeLeaseClock(t)
+	c, lib, _ := newMirrorCore(t)
+	l := heldLease(t, c, lib)
+	old := leasePut
+	t.Cleanup(func() { leasePut = old })
+	b := captureLog(t)
+
+	leasePut = func(context.Context, fs.Fs, string, []byte) error { return errors.New("write failed") }
+	advance(leaseRenew)
+	if err := l.renew(context.Background()); err != nil || !strings.Contains(b.String(), "renew the sync lock: write failed") {
+		t.Errorf("renew = %v, log %q", err, b.String())
+	}
+	b.Reset()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := l.renew(ctx); err != nil || b.Len() != 0 {
+		t.Errorf("renew after the work ended = %v, log %q", err, b.String())
+	}
+
+	leasePut = func(ctx context.Context, _ fs.Fs, _ string, _ []byte) error { <-ctx.Done(); return ctx.Err() }
+	advance(leaseLapse - leaseRenew - 100*time.Millisecond)
+	if err := l.renew(context.Background()); err != nil || !strings.Contains(b.String(), "renew the sync lock: context deadline exceeded") {
+		t.Errorf("renew out of time = %v, log %q", err, b.String())
+	}
+}
+
 // Work under a lease that is lost is cancelled, and the loss is the
 // result.
 func TestWithLeaseStopsWorkOnLoss(t *testing.T) {

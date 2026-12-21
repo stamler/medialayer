@@ -737,7 +737,7 @@ func upload(ctx context.Context, f fs.Fs, src, remote string) error {
 	if err != nil {
 		return err
 	}
-	err = noPanic("upload "+remote, func() error {
+	err = noPanic(ctx, "upload "+remote, func() error {
 		return putWhole(ctx, f, remote, in, st.Size(), st.ModTime())
 	})
 	if err != nil {

@@ -398,8 +398,15 @@ func (l *lease) release(ctx context.Context) {
 
 // renew renews the lease when it is due. An error means the lease is
 // lost and the work under it must stop. A renewal stuck on the network
-// gives up when the lease would lapse.
+// gives up when the lease would lapse. A renewal cut off because the
+// work ended logs nothing: on Proton the cancelled write even trips the
+// nil response crash that noPanic catches, which is no news.
 func (l *lease) renew(ctx context.Context) error {
+	logErr := func(err error) {
+		if ctx.Err() == nil {
+			fs.Errorf(l.f, "renew the sync lock: %v", err)
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.f == nil {
@@ -412,15 +419,15 @@ func (l *lease) renew(ctx context.Context) error {
 	if since < leaseRenew {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, leaseLapse-since)
+	rctx, cancel := context.WithTimeout(ctx, leaseLapse-since)
 	defer cancel()
 	wall, mono := leaseClock(), time.Now()
-	b, err := readSmall(ctx, l.f, leaseFile(l.rec.Device))
+	b, err := readSmall(rctx, l.f, leaseFile(l.rec.Device))
 	if absent(err) {
 		return fmt.Errorf("%w: its claim was removed", errLeaseLost)
 	}
 	if err != nil {
-		fs.Errorf(l.f, "renew the sync lock: %v", err)
+		logErr(err)
 		return l.valid() // try again at the next tick, until it lapses
 	}
 	var rec leaseRecord
@@ -428,16 +435,16 @@ func (l *lease) renew(ctx context.Context) error {
 		return fmt.Errorf("%w: another device took it over", errLeaseLost)
 	}
 	l.rec.Seq, l.rec.Renewed = l.rec.Seq+1, wall.UTC()
-	if err := l.put(ctx); err != nil {
+	if err := l.put(rctx); err != nil {
 		if isFull(err) {
 			return fmt.Errorf("%w: %v", errLeaseLost, l.c.leaseWriteErr(err))
 		}
-		fs.Errorf(l.f, "renew the sync lock: %v", err)
+		logErr(err)
 		return l.valid()
 	}
-	fresh, _, err := l.c.others(ctx, l.f, l.rec.Device)
+	fresh, _, err := l.c.others(rctx, l.f, l.rec.Device)
 	if err != nil {
-		fs.Errorf(l.f, "renew the sync lock: %v", err)
+		logErr(err)
 		return l.valid()
 	}
 	for _, cl := range fresh {

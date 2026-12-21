@@ -682,7 +682,7 @@ func putBytes(ctx context.Context, f fs.Fs, remote string, b []byte) error {
 
 // putBytesAt writes a small file to f with modification time t.
 func putBytesAt(ctx context.Context, f fs.Fs, remote string, b []byte, t time.Time) error {
-	return noPanic("write "+remote, func() error {
+	return noPanic(ctx, "write "+remote, func() error {
 		return putWhole(ctx, f, remote, bytes.NewReader(b), int64(len(b)), t)
 	})
 }
