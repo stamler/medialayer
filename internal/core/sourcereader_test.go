@@ -118,9 +118,6 @@ func getTrackAs(t *testing.T, c *Core, id, ext string) []byte {
 // A source that fails, ends early or stops answering in the middle of a
 // track is left for the next one, at the same byte.
 func TestStreamCarriesOnFromNextSource(t *testing.T) {
-	old := stallAfter
-	stallAfter = 100 * time.Millisecond
-	t.Cleanup(func() { stallAfter = old })
 	hang := make(chan struct{})
 	t.Cleanup(func() { close(hang) })
 	const cut = 40_000
@@ -132,6 +129,7 @@ func TestStreamCarriesOnFromNextSource(t *testing.T) {
 	for name, end := range ends {
 		t.Run(name, func(t *testing.T) {
 			c, id, primary, marked := sourcesCore(t)
+			c.stream.stallAfter = 100 * time.Millisecond
 			pid := primaryIDOf(c)
 			prefer(c, "sec1")
 			src := c.settings.Secondaries[0]
@@ -225,10 +223,8 @@ func TestDecodedStreamCarriesOn(t *testing.T) {
 
 // A primary that doesn't answer a lookup is passed over, as a secondary is.
 func TestLookupLeavesAStalledPrimary(t *testing.T) {
-	old := stallAfter
-	stallAfter = 50 * time.Millisecond
-	t.Cleanup(func() { stallAfter = old })
 	c, id, _, marked := sourcesCore(t)
+	c.stream.stallAfter = 50 * time.Millisecond
 	prefer(c, primaryIDOf(c))
 	hang := make(chan struct{})
 	t.Cleanup(func() { close(hang) })
@@ -321,13 +317,102 @@ func TestStopWhileMovingToASource(t *testing.T) {
 	}
 }
 
+// A primary that stops answering is left for a secondary that was passed
+// over when the track was opened, but works again.
+func TestStallFindsARecoveredSource(t *testing.T) {
+	c, id, primary, marked := sourcesCore(t)
+	c.stream.stallAfter = 50 * time.Millisecond
+	src := c.settings.Secondaries[0]
+	hang, waiting := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	c.mu.Lock()
+	c.fsys = cutFs{c.fsys, 1000, func() error { close(waiting); <-hang; return io.EOF }}
+	c.mu.Unlock()
+	c.stream.passOver(fsKey(src))
+	go func() {
+		<-waiting
+		time.Sleep(200 * time.Millisecond)
+		c.stream.mu.Lock()
+		clear(c.stream.down)
+		c.stream.mu.Unlock()
+	}()
+	if b := getTrack(t, c, id); !bytes.Equal(b, append(bytes.Clone(primary[:1000]), marked[1000:]...)) {
+		t.Errorf("%d bytes, not the primary's start and the secondary's rest", len(b))
+	}
+}
+
+// slowOpenFs takes a while to open each file.
+type slowOpenFs struct {
+	fs.Fs
+	wait time.Duration
+}
+
+type slowObject struct {
+	fs.Object
+	wait time.Duration
+}
+
+func (f slowOpenFs) NewObject(ctx context.Context, p string) (fs.Object, error) {
+	o, err := f.Fs.NewObject(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	return &slowObject{o, f.wait}, nil
+}
+
+func (o *slowObject) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadCloser, error) {
+	time.Sleep(o.wait)
+	return o.Object.Open(ctx, options...)
+}
+
+// A primary slow to open is waited for when the secondary, though it
+// works, lacks the track, whichever comes first.
+func TestSlowPrimaryPlaysWhatTheSecondaryLacks(t *testing.T) {
+	c, id, primary, _ := sourcesCore(t)
+	c.stream.stallAfter = 50 * time.Millisecond
+	if err := os.RemoveAll(filepath.Join(c.settings.Secondaries[0].Folder, "audio")); err != nil {
+		t.Fatal(err)
+	}
+	c.mu.Lock()
+	c.fsys = slowOpenFs{c.fsys, 200 * time.Millisecond}
+	c.mu.Unlock()
+	for _, first := range []string{"sec1", primaryIDOf(c)} {
+		prefer(c, first)
+		c.stream.forgetAll()
+		for range 2 {
+			if b := getTrack(t, c, id); !bytes.Equal(b, primary) {
+				t.Errorf("%s first: %d bytes, not the primary's", first, len(b))
+			}
+		}
+	}
+}
+
+// A lookup the primary doesn't answer goes on with a secondary that works
+// again meanwhile.
+func TestStalledLookupFindsARecoveredSource(t *testing.T) {
+	c, id, _, marked := sourcesCore(t)
+	c.stream.stallAfter = 50 * time.Millisecond
+	hang := make(chan struct{})
+	t.Cleanup(func() { close(hang) })
+	c.mu.Lock()
+	c.fsys = newObjectFs{c.fsys, func(string) { <-hang }}
+	c.mu.Unlock()
+	c.stream.passOver(fsKey(c.settings.Secondaries[0]))
+	time.AfterFunc(200*time.Millisecond, func() {
+		c.stream.mu.Lock()
+		clear(c.stream.down)
+		c.stream.mu.Unlock()
+	})
+	if b := getTrack(t, c, id); !bytes.Equal(b, marked) {
+		t.Errorf("%d bytes, not the secondary's", len(b))
+	}
+}
+
 // A slow primary still plays when nothing else has the track, and a
 // source that doesn't answer holds a sync's measuring up only briefly.
 func TestStalledSourceIsWaitedForOnlyAsTheLast(t *testing.T) {
-	old, oldBytes := stallAfter, speedBytes
-	stallAfter, speedBytes = 50*time.Millisecond, 50_000
-	t.Cleanup(func() { stallAfter, speedBytes = old, oldBytes })
 	c, id, primary, _ := sourcesCore(t)
+	c.stream.stallAfter, c.stream.speedBytes = 50*time.Millisecond, 50_000
 	prefer(c, primaryIDOf(c))
 	src := c.settings.Secondaries[0]
 	if err := os.RemoveAll(filepath.Join(src.Folder, "audio")); err != nil {
@@ -346,7 +431,9 @@ func TestStalledSourceIsWaitedForOnlyAsTheLast(t *testing.T) {
 	}
 	hang := make(chan struct{})
 	t.Cleanup(func() { close(hang) })
+	c.stream.mu.Lock()
 	c.stream.srcFs[fsKey(src)] = newObjectFs{lib, func(string) { <-hang }}
+	c.stream.mu.Unlock()
 	start := time.Now()
 	c.measureSources(context.Background())
 	if d := time.Since(start); d > 3*time.Second || !c.stream.passedOver(src) {
@@ -531,11 +618,9 @@ func TestStopSourceDuringSync(t *testing.T) {
 
 // A sync measures each source, and the numbers order them.
 func TestMeasureSources(t *testing.T) {
-	old := speedBytes
-	speedBytes = 50_000
-	t.Cleanup(func() { speedBytes = old })
 	ctx := context.Background()
 	c, _, _, _ := sourcesCore(t)
+	c.stream.speedBytes = 50_000
 	pid := primaryIDOf(c)
 	first := func() string { return c.readSources()[0].ID }
 

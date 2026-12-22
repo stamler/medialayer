@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -69,7 +70,7 @@ func (r *sourceReader) open() {
 	for {
 		ctx, cancel := context.WithCancel(r.ctx)
 		r.from.Store(&sourceOpen{r.e.src.ID, r.e.o.Size(), cancel})
-		rc, err := r.s.openStream(ctx, r.e, r.off, r.end)
+		rc, err := r.s.openStream(ctx, r.e, r.s.hasOther(ctx, r.e.src, r.e.o.Remote(), r.e.o.Size()), r.off, r.end)
 		if err == nil {
 			r.rc = rc
 			r.s.noteServed(r.id, r.e)
@@ -223,22 +224,31 @@ func (o streamObject) Open(ctx context.Context, options ...fs.OpenOption) (io.Re
 // answer a stream before the next source is read instead: a server
 // switched off, or a lost network, gives no error for minutes. A cloud
 // may be this slow, and has its own timeouts.
-var stallAfter = 3 * time.Second
+const stallAfter = 3 * time.Second
 
 var errStalled = errors.New("the source stopped answering")
 
-// stallLimit is how long src may take to answer: 0, for no limit, for a
-// cloud, and for the last source, which has no other to read instead.
-func stallLimit(src source, last bool) time.Duration {
-	if last || src.cloud() {
-		return 0
+// hasOther looks whether another source than src has the file at path, so
+// a stream needn't wait for src.
+func (s *streamServer) hasOther(ctx context.Context, src readSource, path string, size int64) func() bool {
+	return func() bool {
+		return slices.ContainsFunc(s.c.readSources(), func(r readSource) bool {
+			if r.ID == src.ID || !r.primary && s.unusable(r.source) {
+				return false
+			}
+			_, err := s.sourceObject(ctx, r, always, path, size)
+			return err == nil
+		})
 	}
-	return stallAfter
 }
 
-// answers runs f, which uses a disk or a server, giving up when ctx ends
-// or after limit, unless that is 0. What f returns later goes to late.
-func answers[T any](ctx context.Context, limit time.Duration, f func() (T, error), late func(T)) (T, error) {
+func always() bool { return true }
+
+// answers runs f, which uses src, until ctx ends or src took stallAfter
+// and giveUp, asked that often meanwhile, says so. A cloud is always
+// waited for.
+// What f returns later goes to late.
+func answers[T any](ctx context.Context, s *streamServer, src source, giveUp func() bool, f func() (T, error), late func(T)) (T, error) {
 	type result struct {
 		v   T
 		err error
@@ -248,20 +258,26 @@ func answers[T any](ctx context.Context, limit time.Duration, f func() (T, error
 		v, err := f()
 		ch <- result{v, err}
 	}()
-	var stalled <-chan time.Time
-	if limit > 0 {
-		t := time.NewTimer(limit)
-		defer t.Stop()
-		stalled = t.C
-	}
+	t := time.NewTicker(s.stallAfter)
+	defer t.Stop()
+	var asked chan bool // giveUp's answer, while it is asked
 	var err error
-	select {
-	case r := <-ch:
-		return r.v, r.err
-	case <-ctx.Done():
-		err = ctx.Err()
-	case <-stalled:
-		err = errStalled
+	for err == nil {
+		select {
+		case r := <-ch:
+			return r.v, r.err
+		case <-ctx.Done():
+			err = ctx.Err()
+		case <-t.C:
+			if !src.cloud() && asked == nil {
+				asked = make(chan bool, 1)
+				go func(answer chan<- bool) { answer <- giveUp() }(asked)
+			}
+		case yes := <-asked:
+			if asked = nil; yes {
+				err = errStalled
+			}
+		}
 	}
 	go func() {
 		if r := <-ch; r.err == nil && late != nil {
@@ -274,11 +290,11 @@ func answers[T any](ctx context.Context, limit time.Duration, f func() (T, error
 
 // sourceStream is one open read of a source.
 type sourceStream struct {
-	s     *streamServer
-	ctx   context.Context
-	src   source
-	rc    io.ReadCloser
-	limit time.Duration // stallLimit
+	s      *streamServer
+	ctx    context.Context
+	src    source
+	rc     io.ReadCloser
+	giveUp func() bool // as answers takes it
 	// A disk or server is read in pieces of up to sourceBuf: on SMB each
 	// read is a round trip. rest is what is left of the last piece.
 	buf, rest []byte
@@ -292,8 +308,8 @@ type sourceStream struct {
 
 const sourceBuf = 256 << 10
 
-func (s *streamServer) openStream(ctx context.Context, e objEntry, start, end int64) (*sourceStream, error) {
-	st := &sourceStream{s: s, ctx: ctx, src: e.src.source, began: time.Now()}
+func (s *streamServer) openStream(ctx context.Context, e objEntry, giveUp func() bool, start, end int64) (*sourceStream, error) {
+	st := &sourceStream{s: s, ctx: ctx, src: e.src.source, giveUp: giveUp, began: time.Now()}
 	// Proton sends whole 4 MB blocks: a read from inside one gets more
 	// than it asked for, and would look slow.
 	st.timed = st.src.sourceType() != protonType || start%(4<<20) == 0
@@ -302,9 +318,8 @@ func (s *streamServer) openStream(ctx context.Context, e objEntry, start, end in
 	if st.src.cloud() {
 		st.rc, err = open()
 	} else {
-		st.limit = stallLimit(st.src, e.last)
 		st.buf = make([]byte, min(sourceBuf, end-start+1))
-		st.rc, err = answers(ctx, st.limit, open, func(rc io.ReadCloser) { _ = rc.Close() })
+		st.rc, err = answers(ctx, s, st.src, giveUp, open, func(rc io.ReadCloser) { _ = rc.Close() })
 	}
 	if err != nil {
 		return nil, err
@@ -328,7 +343,7 @@ func (st *sourceStream) Read(p []byte) (int, error) {
 				n   int
 				err error
 			}
-			r, err := answers(st.ctx, st.limit, func() (read, error) {
+			r, err := answers(st.ctx, st.s, st.src, st.giveUp, func() (read, error) {
 				n, err := st.rc.Read(p)
 				return read{n, err}, nil
 			}, nil)
@@ -350,7 +365,7 @@ func (st *sourceStream) timedRead(p []byte, read func([]byte) (int, error)) (int
 		st.s.measured(st.src.ID, st.busy, 0)
 	}
 	st.n += int64(n)
-	if st.timed && st.n >= speedBytes {
+	if st.timed && st.n >= st.s.speedBytes {
 		st.timed = false
 		// When the player kept it waiting, the bytes came meanwhile.
 		if all := time.Since(st.began); st.busy > all*3/4 {
@@ -370,7 +385,7 @@ func (st *sourceStream) Close() error {
 
 // speedBytes is how much of a file is read to measure a source's speed:
 // one of Proton's blocks, so what it sends is what is counted.
-var speedBytes int64 = 4 << 20
+const speedBytes = 4 << 20
 
 // speed is what a source did lately: how long its first bytes take, and
 // bytes a second, that wait included. Each is a moving average, 0 until
@@ -439,7 +454,7 @@ func (c *Core) measureSources(ctx context.Context) {
 	}
 	var tracks []track
 	for _, f := range files {
-		if f.Size >= speedBytes {
+		if f.Size >= c.stream.speedBytes {
 			tracks = append(tracks, track{f.Path, f.Size})
 		}
 	}
@@ -463,15 +478,15 @@ func (c *Core) measureSources(ctx context.Context) {
 				return nil
 			}
 			t := tracks[rand.IntN(len(tracks))]
-			o, err := c.stream.sourceObject(ctx, src, false, t.path, t.size)
-			if err != nil || o.Size() < speedBytes {
+			o, err := c.stream.sourceObject(ctx, src, always, t.path, t.size)
+			if err != nil || o.Size() < c.stream.speedBytes {
 				continue
 			}
-			st, err := c.stream.openStream(ctx, objEntry{o: o, src: src}, 0, o.Size()-1)
+			st, err := c.stream.openStream(ctx, objEntry{o: o, src: src}, always, 0, o.Size()-1)
 			if err != nil {
 				continue
 			}
-			_, err = io.CopyN(io.Discard, st, speedBytes)
+			_, err = io.CopyN(io.Discard, st, c.stream.speedBytes)
 			_ = st.Close()
 			if err == nil {
 				return nil

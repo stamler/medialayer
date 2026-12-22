@@ -235,13 +235,13 @@ func (c *Core) seedMirrors(ctx context.Context) {
 }
 
 // sourceObject finds a file on a source, at path and, on a secondary,
-// size. last says that src is the last source to choose.
-func (s *streamServer) sourceObject(ctx context.Context, src readSource, last bool, path string, size int64) (fs.Object, error) {
+// size. giveUp is as answers takes it.
+func (s *streamServer) sourceObject(ctx context.Context, src readSource, giveUp func() bool, path string, size int64) (fs.Object, error) {
 	open := s.c.libraryFs
 	if !src.primary {
 		open = func(ctx context.Context) (fs.Fs, error) { return s.secondaryFs(ctx, src.source) }
 	}
-	o, err := answers(ctx, stallLimit(src.source, last), func() (fs.Object, error) {
+	o, err := answers(ctx, s, src.source, giveUp, func() (fs.Object, error) {
 		f, err := open(ctx)
 		if err != nil {
 			return nil, err

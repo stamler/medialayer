@@ -51,6 +51,9 @@ type streamServer struct {
 	// and readers the open *sourceReaders (sourcereader.go).
 	speeds  map[string]speed
 	readers sync.Map
+	// The constants of those names, but in tests.
+	stallAfter time.Duration
+	speedBytes int64
 
 	// active counts the requests being served, so the start cache's
 	// filler waits for them (startcache.go).
@@ -75,18 +78,20 @@ func startStreamServer(c *Core) (*streamServer, error) {
 		return nil, err
 	}
 	s := &streamServer{
-		c:         c,
-		ln:        ln,
-		token:     hex.EncodeToString(tok),
-		host:      ln.Addr().String(),
-		objs:      map[string]objEntry{},
-		srcFs:     map[string]fs.Fs{},
-		down:      map[string]time.Time{},
-		heads:     map[string]*headStream{},
-		pcm:       map[string]*pcmSource{},
-		speeds:    map[string]speed{},
-		prepares:  make(chan struct{}, 2),
-		preparing: map[string]bool{},
+		c:          c,
+		ln:         ln,
+		token:      hex.EncodeToString(tok),
+		host:       ln.Addr().String(),
+		objs:       map[string]objEntry{},
+		srcFs:      map[string]fs.Fs{},
+		down:       map[string]time.Time{},
+		heads:      map[string]*headStream{},
+		pcm:        map[string]*pcmSource{},
+		speeds:     map[string]speed{},
+		stallAfter: stallAfter,
+		speedBytes: speedBytes,
+		prepares:   make(chan struct{}, 2),
+		preparing:  map[string]bool{},
 	}
 	s.srv = &http.Server{Handler: s, ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = s.srv.Serve(ln) }()
@@ -397,13 +402,11 @@ func (s *streamServer) copyFromHead(w io.Writer, o fs.Object, p *headStream, sta
 	}
 }
 
-// objEntry is a file's object, the source it is on, whether that was the
-// last there was to choose, and the sources it was chosen from
-// (sourcesKey).
+// objEntry is a file's object, the source it is on, and the sources it
+// was chosen from (sourcesKey).
 type objEntry struct {
 	o    fs.Object
 	src  readSource
-	last bool
 	from string
 }
 
@@ -444,37 +447,33 @@ func (s *streamServer) object(ctx context.Context, id string) (objEntry, string,
 // lookup finds the file at path, of size bytes, on the first of srcs that
 // has it.
 func (s *streamServer) lookup(ctx context.Context, srcs []readSource, path string, size int64) (objEntry, error) {
-	// A primary that just failed a read is tried after the others.
-	var order, after []readSource
-	for _, src := range srcs {
-		switch skip := s.unusable(src.source); {
-		case !skip:
-			order = append(order, src)
-		case src.primary:
-			after = append(after, src)
+	for {
+		// A primary that just failed a read is tried after the others.
+		var order, after []readSource
+		for _, src := range srcs {
+			switch skip := s.unusable(src.source); {
+			case !skip:
+				order = append(order, src)
+			case src.primary:
+				after = append(after, src)
+			}
 		}
+		err := fs.ErrorObjectNotFound
+		var primaryErr error
+		for _, src := range append(order, after...) {
+			var o fs.Object
+			if o, err = s.sourceObject(ctx, src, s.hasOther(ctx, src, path, size), path, size); err == nil {
+				return objEntry{o: o, src: src}, nil
+			}
+			if src.primary {
+				primaryErr = err
+			}
+		}
+		if !errors.Is(primaryErr, errStalled) || ctx.Err() != nil {
+			return objEntry{}, cmp.Or(primaryErr, err)
+		}
+		srcs = s.c.readSources() // another source has the file by now
 	}
-	order = append(order, after...)
-	err := fs.ErrorObjectNotFound
-	var primary readSource
-	var primaryErr error
-	for i, src := range order {
-		last := i == len(order)-1
-		var o fs.Object
-		if o, err = s.sourceObject(ctx, src, last, path, size); err == nil {
-			return objEntry{o: o, src: src, last: last}, nil
-		}
-		if src.primary {
-			primary, primaryErr = src, err
-		}
-	}
-	if errors.Is(primaryErr, errStalled) { // slow, but there is no other after all
-		var o fs.Object
-		if o, primaryErr = s.sourceObject(ctx, primary, true, path, size); primaryErr == nil {
-			return objEntry{o: o, src: primary, last: true}, nil
-		}
-	}
-	return objEntry{}, cmp.Or(primaryErr, err)
 }
 
 // unusable reports a source that failed a read lately, or whose disk
