@@ -353,7 +353,8 @@ and work on it continues after the AppKit table.
     source moves playback off it within a second; a new device, with no
     stored numbers, chooses by part one's order; and the Feel targets
     above still hold.
-11. **Instant start from a local start cache.** Every track in the
+11. **Instant start from a local start cache.** (Built 19 December
+    2026; working on the Mac 22 December.) Every track in the
     library starts playing at once, before the cloud answers, because
     each device keeps the first few seconds of every track locally.
     Built after part one of milestone 10. The same cache later holds
@@ -452,10 +453,11 @@ and work on it continues after the AppKit table.
       cache cap (milestone 5) is kept by cutting the least recently used
       whole tracks back to starts, never below; offline albums are
       marked in their rows and never cut back.
-    - **To check on the Mac before building.** Whether `AVPlayer` starts
-      at once when it is given 6 seconds and then waits for more, and
-      whether Proton's first bytes reliably arrive within those 6
-      seconds.
+    - **Checked on the Mac (22 December 2026).** The cache filled
+      every format the library holds (12 GB: every MP3, M4A and
+      cue-split file; FLACs but 21 copies of one audio stored
+      differently) and Dean found instant start works well. Not yet
+      tried: CAF and Ogg, which the library doesn't hold.
 
     Gate: with the test library on Google Drive and Proton Drive, any
     cached track starts within about 0.2 seconds of a press, plays
