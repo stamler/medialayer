@@ -204,10 +204,10 @@ own is better for SMB:
   moving to the data-protection keychain later, if that decision
   changes, means moving the items in one place.
 - **Signing.** The login keychain trusts an item's app by its code
-  signature. An ad hoc signature changes with every build, so macOS
-  would ask "MediaLayer wants to use your confidential information"
-  again after each update. The app is signed with one stable
-  self-signed identity, so it asks once.
+  signature, and without a certificate from Apple that means the exact
+  build, so macOS asks "MediaLayer wants to use your confidential
+  information" once after each update. A self-signed identity doesn't
+  help (see [milestones.md](milestones.md)).
 - **Finder's saved password.** Add Source can offer "Use the password
   saved for this server", reading Finder's item in the login keychain
   and saving a copy as MediaLayer's own item; macOS asks the user

@@ -27,9 +27,11 @@ https://claude.ai/artifact/4F35w22KCPz88bmpWkrhjK
   this way. If the iPhone app is ever sold, the paid program may be
   joined for it then, which would bring TestFlight, the App Store and
   iCloud Keychain sync to iOS.
-  Builds are signed with one stable self-signed identity rather than
-  ad hoc, so the keychain keeps trusting the app across updates instead
-  of asking again after each one.
+  Builds are signed ad hoc, so macOS asks once after each update whether
+  the app may use its keychain items. A self-signed identity doesn't
+  change that (tested on macOS 26.6, 22 December 2026): the login
+  keychain ties an item to the exact build that made it unless Apple
+  issued the certificate.
 - Later: Android in Kotlin with Jetpack Compose, using a gomobile AAR and
   Media3. Windows and Linux are decided when we get there, leaning toward
   one shared Go desktop app (such as Wails) with libmpv.
