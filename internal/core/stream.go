@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -46,6 +47,10 @@ type streamServer struct {
 	heads  map[string]*headStream // parked streams by file id
 	pcm    map[string]*pcmSource  // FLAC headers for decoded streams, by file id
 	closed bool
+	// speeds are the sources' measured latency and rate, by source id,
+	// and readers the open *sourceReaders (sourcereader.go).
+	speeds  map[string]speed
+	readers sync.Map
 
 	// active counts the requests being served, so the start cache's
 	// filler waits for them (startcache.go).
@@ -79,6 +84,7 @@ func startStreamServer(c *Core) (*streamServer, error) {
 		down:      map[string]time.Time{},
 		heads:     map[string]*headStream{},
 		pcm:       map[string]*pcmSource{},
+		speeds:    map[string]speed{},
 		prepares:  make(chan struct{}, 2),
 		preparing: map[string]bool{},
 	}
@@ -170,20 +176,21 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if ext == "wav" && s.servePCMStart(w, r, id, part) || part == 0 && s.serveStart(w, r, id, ext) {
 		return
 	}
-	o, format, err := s.object(r.Context(), id)
+	e, format, err := s.object(r.Context(), id)
 	if err != nil {
 		fs.Errorf(nil, "stream %s: %v", id, err)
 		http.Error(w, err.Error(), http.StatusNotFound)
 		return
 	}
 	if ext == "wav" {
-		s.servePCM(w, r, id, part, o, format)
+		s.servePCM(w, r, id, part, e, format)
 		return
 	}
 	if part != 0 {
 		http.Error(w, "a cue sheet's track is served only decoded", http.StatusNotFound)
 		return
 	}
+	o := e.o
 	size := o.Size()
 
 	start, end, partial, err := parseRange(r.Header.Get("Range"), size)
@@ -192,7 +199,6 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusRequestedRangeNotSatisfiable)
 		return
 	}
-	h := w.Header()
 	status := streamHeaders(w, format, start, end, size, partial, o.ModTime(r.Context()))
 	if r.Method == http.MethodHead || size == 0 {
 		w.WriteHeader(status)
@@ -205,7 +211,6 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// request replays the probed bytes and carries on with the same cloud
 	// request: one round trip instead of two before the first audio.
 	if head := s.peekHead(id, o, start, end); head != nil {
-		s.noteServed(id, o)
 		w.WriteHeader(status) // a repeated probe: leave the stream parked
 		_, _ = w.Write(head)
 		return
@@ -214,45 +219,36 @@ func (s *streamServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer p.close()
 		stop := context.AfterFunc(r.Context(), p.cancel) // the player gave up
 		defer stop()
-		s.noteServed(id, o)
 		w.WriteHeader(status)
 		s.copyFromHead(w, o, p, start, end)
 		return
 	}
 	if start == 0 && end < headProbeMax && end < size-1 {
-		p, o, err := openNext(s, r.Context(), id, o, func(o fs.Object) (*headStream, error) {
-			return openHead(r.Context(), o, end+1)
-		})
-		h.Set("Last-Modified", o.ModTime(r.Context()).UTC().Format(http.TimeFormat))
+		p, err := s.openHead(r.Context(), id, e, end+1)
 		if err != nil && r.Context().Err() != nil {
 			return // the player cancelled the probe; nothing went wrong
 		}
 		if err != nil {
-			fs.Errorf(o, "stream: %v", err) // openNext forgot the object
+			fs.Errorf(o, "stream: %v", err) // failed forgot the object
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}
-		s.noteServed(id, o)
 		w.WriteHeader(status)
 		_, _ = w.Write(p.head)
 		s.parkHead(id, p)
 		return
 	}
 
-	rc, o, err := openNext(s, r.Context(), id, o, func(o fs.Object) (io.ReadCloser, error) {
-		return o.Open(r.Context(), &fs.RangeOption{Start: start, End: end})
-	})
-	h.Set("Last-Modified", o.ModTime(r.Context()).UTC().Format(http.TimeFormat))
+	rc, err := s.openReader(r.Context(), id, e, start, end)
 	if err != nil && r.Context().Err() != nil {
 		return // the player cancelled the request
 	}
 	if err != nil {
-		fs.Errorf(o, "stream: %v", err) // openNext forgot the object
+		fs.Errorf(o, "stream: %v", err) // failed forgot the object
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	defer func() { _ = rc.Close() }()
-	s.noteServed(id, o)
 	w.WriteHeader(status)
 	if _, err := io.CopyN(w, rc, end-start+1); err != nil && !errors.Is(err, context.Canceled) {
 		fs.Debugf(o, "stream ended early: %v", err) // usually the player seeking or stopping
@@ -294,32 +290,36 @@ type headStream struct {
 	timer   *time.Timer
 }
 
+// close may be called holding s.mu, which the reader's own close may wait
+// for (sourceReader.mu), so that is left to go on by itself.
 func (p *headStream) close() {
 	p.cancel()
-	_ = p.rc.Close()
+	go func() { _ = p.rc.Close() }()
 }
 
 func objectVersion(o fs.Object) string {
 	return fmt.Sprintf("%d/%d", o.Size(), o.ModTime(context.Background()).UnixNano())
 }
 
-// openHead opens o from the start to the end and reads the first n bytes.
+// openHead opens a file from the start to the end, at e or the next
+// source that opens, and reads the first n bytes.
 // The stream outlives the HTTP request that opened it, so it has its own
 // context, tied to the request's only until the first bytes arrive.
-func openHead(reqCtx context.Context, o fs.Object, n int64) (*headStream, error) {
+func (s *streamServer) openHead(reqCtx context.Context, id string, e objEntry, n int64) (*headStream, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stop := context.AfterFunc(reqCtx, cancel)
 	defer stop()
-	rc, err := o.Open(ctx, &fs.RangeOption{Start: 0, End: o.Size() - 1})
+	rc, err := s.openReader(ctx, id, e, 0, e.o.Size()-1)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	p := &headStream{head: make([]byte, n), rc: rc, cancel: cancel, version: objectVersion(o)}
+	p := &headStream{head: make([]byte, n), rc: rc, cancel: cancel}
 	if _, err := io.ReadFull(rc, p.head); err != nil {
 		p.close()
 		return nil, err
 	}
+	p.version = objectVersion(rc.entry().o)
 	if !stop() { // the request ended while the bytes arrived
 		p.close()
 		return nil, context.Canceled
@@ -397,25 +397,26 @@ func (s *streamServer) copyFromHead(w io.Writer, o fs.Object, p *headStream, sta
 	}
 }
 
-// objEntry is a file's object, the secondary it is on (nil for the
-// primary), and the sources it was chosen from (sourcesKey).
+// objEntry is a file's object, the source it is on, whether that was the
+// last there was to choose, and the sources it was chosen from
+// (sourcesKey).
 type objEntry struct {
 	o    fs.Object
-	src  *source
+	src  readSource
+	last bool
 	from string
 }
 
-// object finds the object to read a file id from: on the fastest
-// secondary that holds a current copy (readsource.go), or else on the
-// primary.
-func (s *streamServer) object(ctx context.Context, id string) (fs.Object, string, error) {
+// object finds the object to read a file id from, on the fastest source
+// that holds a current copy (readsource.go).
+func (s *streamServer) object(ctx context.Context, id string) (objEntry, string, error) {
 	db := s.c.currentDB()
 	if db == nil {
-		return nil, "", errors.New("no library")
+		return objEntry{}, "", errors.New("no library")
 	}
 	loc, err := db.Locate(id, replica)
 	if err != nil {
-		return nil, "", fmt.Errorf("file %s not in the index: %w", id, err)
+		return objEntry{}, "", fmt.Errorf("file %s not in the index: %w", id, err)
 	}
 	srcs := s.c.readSources()
 	from := s.sourcesKey(srcs)
@@ -423,55 +424,81 @@ func (s *streamServer) object(ctx context.Context, id string) (fs.Object, string
 	e, ok := s.objs[id]
 	s.mu.Unlock()
 	if ok && e.o.Size() == loc.Size && e.o.Remote() == loc.Path && e.from == from {
-		return e.o, loc.Format, nil
+		return e, loc.Format, nil
 	}
 	e, err = s.lookup(ctx, srcs, loc.Path, loc.Size)
 	if err != nil {
-		return nil, "", err
+		return objEntry{}, "", err
 	}
 	e.from = from
-	where := "the primary"
-	if e.src != nil {
-		where = e.src.Folder
-	}
-	fs.Debugf(e.o, "stream: reads from %s", where)
+	fs.Debugf(e.o, "stream: reads from %s", e.src.Folder)
 	s.mu.Lock()
 	if len(s.objs) >= maxCachedObjects {
 		clear(s.objs)
 	}
 	s.objs[id] = e
 	s.mu.Unlock()
-	return e.o, loc.Format, nil
+	return e, loc.Format, nil
 }
 
 // lookup finds the file at path, of size bytes, on the first of srcs that
-// has it, or else on the primary.
-func (s *streamServer) lookup(ctx context.Context, srcs []source, path string, size int64) (objEntry, error) {
-	for i := range srcs {
-		if o := s.secondaryObject(ctx, srcs[i], path, size); o != nil {
-			return objEntry{o: o, src: &srcs[i]}, nil
+// has it.
+func (s *streamServer) lookup(ctx context.Context, srcs []readSource, path string, size int64) (objEntry, error) {
+	// A primary that just failed a read is tried after the others.
+	var order, after []readSource
+	for _, src := range srcs {
+		switch skip := s.unusable(src.source); {
+		case !skip:
+			order = append(order, src)
+		case src.primary:
+			after = append(after, src)
 		}
 	}
-	f, err := s.c.libraryFs(ctx)
-	if err != nil {
-		return objEntry{}, err
+	order = append(order, after...)
+	err := fs.ErrorObjectNotFound
+	var primary readSource
+	var primaryErr error
+	for i, src := range order {
+		last := i == len(order)-1
+		var o fs.Object
+		if o, err = s.sourceObject(ctx, src, last, path, size); err == nil {
+			return objEntry{o: o, src: src, last: last}, nil
+		}
+		if src.primary {
+			primary, primaryErr = src, err
+		}
 	}
-	o, err := f.NewObject(ctx, path)
-	if err != nil {
-		return objEntry{}, err
+	if errors.Is(primaryErr, errStalled) { // slow, but there is no other after all
+		var o fs.Object
+		if o, primaryErr = s.sourceObject(ctx, primary, true, path, size); primaryErr == nil {
+			return objEntry{o: o, src: primary, last: true}, nil
+		}
 	}
-	return objEntry{o: o}, nil
+	return objEntry{}, cmp.Or(primaryErr, err)
+}
+
+// unusable reports a source that failed a read lately, or whose disk
+// isn't connected.
+func (s *streamServer) unusable(src source) bool {
+	return s.passedOver(src) || src.Remote == "" && diskOffline(src.Folder)
+}
+
+// passedOver reports whether a source failed a read lately.
+func (s *streamServer) passedOver(src source) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return time.Since(s.down[fsKey(src)]) < passOverFor
 }
 
 // sourcesKey names the sources a lookup could choose from: srcs that
 // aren't passed over, in order. A cached object serves while it is
 // unchanged.
-func (s *streamServer) sourcesKey(srcs []source) string {
+func (s *streamServer) sourcesKey(srcs []readSource) string {
 	var b strings.Builder
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, r := range srcs {
-		if k := fsKey(r); time.Since(s.down[k]) >= passOverFor {
+		if k := fsKey(r.source); time.Since(s.down[k]) >= passOverFor {
 			b.WriteString(k)
 			b.WriteByte('\n')
 		}

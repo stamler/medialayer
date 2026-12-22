@@ -241,7 +241,8 @@ func (c *Core) setFolder(remote, folder string, sameRemote bool) error {
 		}
 		c.settings.Folder = folder
 		c.settings.DBFile = ""
-		c.settings.Secondaries = nil                                // they hold copies of the old library
+		c.settings.Secondaries = nil // they hold copies of the old library
+		c.settings.Stopped = nil
 		c.settings.PrimaryRemote, c.settings.PrimaryID = remote, "" // "" is the first Google account
 		c.settings.Picked = true                                    // the first sync checks for a promoted primary
 		c.mirrors = nil

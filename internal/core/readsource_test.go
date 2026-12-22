@@ -158,7 +158,7 @@ func TestStreamReadsSecondaryDuringSync(t *testing.T) {
 		was := c.settings.PrimaryRemote
 		c.settings.PrimaryRemote = "gdrive"
 		c.mu.Unlock()
-		n := len(c.readSources())
+		n := len(c.readSources()) - 1 // but the primary
 		c.mu.Lock()
 		c.settings.PrimaryRemote = was
 		c.mu.Unlock()
@@ -239,10 +239,4 @@ type newObjectFs struct {
 func (f newObjectFs) NewObject(ctx context.Context, p string) (fs.Object, error) {
 	f.hook(p)
 	return f.Fs.NewObject(ctx, p)
-}
-
-func TestReadRank(t *testing.T) {
-	if readRank(source{}) != 0 || readRank(source{Remote: localPrimary}) != 0 || readRank(source{Remote: "gdrive"}) != 2 {
-		t.Error("wrong ranks")
-	}
 }

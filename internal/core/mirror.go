@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"maps"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -228,6 +230,12 @@ type SourceStatus struct {
 	// from this source, so the app can mark the one the playing track
 	// comes from.
 	Playing []string `json:"playing,omitempty"`
+	// LatencyMS and KBPS are how fast it was lately: the time to a read's
+	// first bytes, and kilobits a second; 0 until measured.
+	LatencyMS int64 `json:"latency_ms,omitempty"`
+	KBPS      int64 `json:"kbps,omitempty"`
+	// Stopped is set while the user has it stopped (SetStopped).
+	Stopped bool `json:"stopped,omitempty"`
 	// Choose is set while the card is an added folder's review: its
 	// changes can be applied in part, by kind (ApproveChangesExcept).
 	Choose bool `json:"choose,omitempty"`
@@ -246,18 +254,13 @@ func (c *Core) sourcesLocked() []SourceStatus {
 	out := []SourceStatus{{
 		ID: c.primaryID(), Type: source{Remote: pr}.sourceType(), Remote: pr, Folder: c.settings.Folder, Primary: true,
 	}}
-	playing := func(string) []string { return nil }
-	if c.stream != nil {
-		playing = c.stream.playing
-	}
-	out[0].Playing = playing("")
 	if m := c.mirrors[c.primaryID()]; m != nil && (m.state == MirrorPaused || m.state == MirrorError) {
 		// A pause or stop of the whole Library (libsync.go, reportPlan).
 		out[0].State, out[0].Error = m.state, m.err
 	}
 	for _, s := range c.settings.Secondaries {
 		st := SourceStatus{ID: s.ID, Type: s.sourceType(), Remote: s.Remote, Folder: s.Folder,
-			CaseBlind: s.caseBlind(), Playing: playing(s.ID)}
+			CaseBlind: s.caseBlind()}
 		if m := c.mirrors[s.ID]; m != nil {
 			st.State, st.Error, st.Synced = m.state, m.err, m.synced
 			if m.state == MirrorSyncing {
@@ -275,6 +278,15 @@ func (c *Core) sourcesLocked() []SourceStatus {
 			}
 		}
 		out = append(out, st)
+	}
+	for i := range out {
+		st := &out[i]
+		st.Stopped = c.settings.Stopped[st.ID]
+		if c.stream != nil {
+			st.Playing = c.stream.playing(st.ID)
+			v := c.stream.speedOf(st.ID)
+			st.LatencyMS, st.KBPS = int64(math.Ceil(v.latency.Seconds()*1000)), int64(v.rate*8/1000)
+		}
 	}
 	return out
 }
@@ -383,8 +395,11 @@ func (c *Core) RemoveSecondary(id string) error {
 			name := c.sourceLabelLocked(id)
 			old := c.settings.Secondaries
 			c.settings.Secondaries = append(append([]source(nil), old[:i]...), old[i+1:]...)
+			stopped := c.settings.Stopped
+			c.settings.Stopped = maps.Clone(stopped)
+			delete(c.settings.Stopped, id)
 			if err := c.saveSettings(); err != nil {
-				c.settings.Secondaries = old
+				c.settings.Secondaries, c.settings.Stopped = old, stopped
 				return err
 			}
 			c.logActivity(ActivityUser, "You removed "+name+" as a source; its files stay where they are")
@@ -864,6 +879,9 @@ func (c *Core) mirrorAll(ctx context.Context, f fs.Fs) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if c.stopped(s.ID) {
+			continue // as it was left, until it is turned back on
+		}
 		t, err := c.check(ctx, f, s, repo, device, run)
 		if err != nil {
 			if ctx.Err() != nil {
@@ -979,13 +997,15 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 			c.markWritten(t.s.ID)
 		}
 	}
+	// From here on, stopping a source cuts the Sync short (SetStopped);
+	// one stopped since its check is left out.
+	c.setJob(func(j *jobStatus) { j.Phase, j.Step, j.Done, j.Total, j.Current = PhaseMirroring, "", 0, 0, "" })
 	var live []target
 	for _, t := range targets {
-		if t.dst != nil {
+		if t.dst != nil && !c.stopped(t.s.ID) {
 			live = append(live, t)
 		}
 	}
-	c.setJob(func(j *jobStatus) { j.Phase, j.Step, j.Done, j.Total, j.Current = PhaseMirroring, "", 0, 0, "" })
 	wrote, err := c.engineSync(ctx, f, repo, live)
 	c.mu.Lock()
 	if wrote {
@@ -1020,7 +1040,7 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 			continue
 		}
 		if err := c.mirrorRepo(ctx, t.dst, repo, version, t.theirs); err != nil {
-			if errors.Is(err, errLeaseLost) {
+			if ctx.Err() != nil || errors.Is(err, errLeaseLost) {
 				return err
 			}
 			c.setMirror(t.s.ID, func(m *mirrorState) { m.state, m.err = MirrorError, "copy .medialayer: "+err.Error() })
@@ -1035,7 +1055,7 @@ func (c *Core) syncSources(ctx context.Context, f fs.Fs, repo *repoRecord, versi
 			m.State = "paused"
 		}
 		if err := writeMember(t, m); err != nil {
-			if errors.Is(err, errLeaseLost) {
+			if ctx.Err() != nil || errors.Is(err, errLeaseLost) {
 				return err
 			}
 			c.setMirror(t.s.ID, func(ms *mirrorState) { ms.state, ms.err = MirrorError, err.Error() })

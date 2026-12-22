@@ -145,6 +145,7 @@ type Core struct {
 	again             int               // Syncs started in a row for those
 	moreImports       bool              // a Sync imported a batch, and more wait: go on now
 	syncing           bool              // the job is a Sync, or imports: if it fails, try again soon
+	relocating        bool              // the job moves a source or makes one the primary: SetStopped waits
 	syncFails         int               // Syncs in a row that failed
 	settleWindow      time.Duration     // tests: how long a file must be seen unchanged; 0 is the rule's
 	onRead            func(path string) // tests: told of each file a sync reads for its facts
@@ -164,6 +165,9 @@ type settings struct {
 	// Secondaries hold copies of the library, synced one way from the
 	// primary (the Folder above).
 	Secondaries []source `json:"secondaries,omitempty"`
+	// Stopped are the ids of the sources the user stopped playing from
+	// and, for secondaries, syncing to (SetStopped).
+	Stopped map[string]bool `json:"stopped,omitempty"`
 	// ListedMembers is set while this device has listed secondaries in the
 	// primary's repo.json, so it clears them there when the last goes.
 	ListedMembers bool `json:"listed_members,omitempty"`

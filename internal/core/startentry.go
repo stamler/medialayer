@@ -135,8 +135,8 @@ func (e *startEntry) at(off int64) *media.Piece {
 }
 
 // lazySource is the file an entry stands in for, looked up the first
-// time a read needs more than the entry holds; a source that fails is
-// passed over for the next, as in a plain stream (openNext).
+// time a read needs more than the entry holds, and then read as in a
+// plain stream (sourceReader).
 type lazySource struct {
 	s    *streamServer
 	id   string
@@ -153,16 +153,18 @@ var errSourceLost = errors.New("the source can't be read")
 // read runs f on the source.
 func (l *lazySource) read(ctx context.Context, f func(fs.Object) error) error {
 	l.once.Do(func() {
-		if l.o, _, l.err = l.s.object(ctx, l.id); l.err == nil && l.o.Size() != l.size {
-			l.err = fmt.Errorf("%d bytes, not the indexed %d", l.o.Size(), l.size)
+		e, _, err := l.s.object(ctx, l.id)
+		if err == nil && e.o.Size() != l.size {
+			err = fmt.Errorf("%d bytes, not the indexed %d", e.o.Size(), l.size)
+		}
+		if l.err = err; err == nil {
+			l.o = l.s.following(l.id, e)
 		}
 	})
 	if l.err != nil {
 		return fmt.Errorf("%w: %w", errSourceLost, l.err)
 	}
-	_, o, err := openNext(l.s, ctx, l.id, l.o, func(o fs.Object) (struct{}, error) { return struct{}{}, f(o) })
-	l.o = o
-	if err != nil {
+	if err := f(l.o); err != nil {
 		return fmt.Errorf("%w: %w", errSourceLost, err)
 	}
 	return nil

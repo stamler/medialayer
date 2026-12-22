@@ -254,6 +254,10 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 		}
 		c.mu.Lock()
 		defer c.mu.Unlock()
+		cut := err != nil && ctx.Err() != nil && !c.closed // by SetStopped
+		if cut {
+			err = nil
+		}
 		cancel()
 		c.jobDone, c.cancel, c.jobFs, c.listed, c.listedFs = nil, nil, nil, nil, nil
 		c.job.Current, c.job.Step = "", ""
@@ -264,7 +268,7 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 		c.phaseStart = time.Time{}
 		c.logJobEndLocked(err)
 		syncing := c.syncing // this job was a Sync: a failure is tried again
-		c.syncing = false
+		c.syncing, c.relocating = false, false
 		// A pause approved during this job: the yes is kept (ApproveChanges)
 		// for the next Sync, which starts below if nothing else starts one;
 		// a failed Sync takes it when it is tried again.
@@ -272,6 +276,10 @@ func (c *Core) startJobLocked(work func(context.Context) error) error {
 		c.approvedDuring = false
 		var busy *leaseBusyError
 		switch {
+		case cut: // sync again, without the source that was stopped
+			if err := c.startJobLocked(c.sync); err != nil {
+				c.job.Phase, c.job.Error = PhaseError, err.Error()
+			}
 		case errors.As(err, &busy):
 			c.job.Phase, c.job.Holder = PhaseWaiting, busy.name
 			c.retryLocked()
@@ -387,6 +395,7 @@ func (c *Core) sync(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	c.measureSources(ctx)
 	// Checked before taking the lease too, so nothing is written to a
 	// folder that turns out not to be this device's primary.
 	if err := c.checkPrimary(ctx, f); err != nil {

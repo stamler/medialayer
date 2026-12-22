@@ -142,7 +142,7 @@ func (c *Core) MoveSource(id, into, name string) error {
 			return fmt.Errorf("it would be inside another of the library's folders, or hold one (%s)", o.Folder)
 		}
 	}
-	return c.startJobLocked(func(ctx context.Context) error {
+	err = c.startJobLocked(func(ctx context.Context) error {
 		f, err := c.libraryFs(ctx)
 		if err != nil {
 			return err
@@ -157,6 +157,8 @@ func (c *Core) MoveSource(id, into, name string) error {
 		}
 		return err
 	})
+	c.relocating = err == nil
+	return err
 }
 
 // sourceLocked is the source id, and whether it is the primary. A local

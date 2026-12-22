@@ -122,7 +122,7 @@ func openPCMSource(format string, fetch media.FetchFunc, size int64) (media.PCMS
 
 // servePCM answers a request for <id>.wav, or <id>-<part>.wav for a
 // part other than 0.
-func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id string, part int, o fs.Object, format string) {
+func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id string, part int, e objEntry, format string) {
 	ctx := r.Context()
 	if decodedFormat(format) == "" {
 		http.Error(w, "only FLAC, Vorbis and Opus are served decoded", http.StatusNotFound)
@@ -137,12 +137,13 @@ func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id strin
 		}
 		var err error
 		if startFrame, endFrame, err = db.Part(id, part); err != nil {
-			fs.Errorf(o, "stream track %d: %v", part, err)
+			fs.Errorf(e.o, "stream track %d: %v", part, err)
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
 	}
 	for {
+		o := s.following(id, e)
 		src, err := s.pcmSourceFor(ctx, id, o, format)
 		if err == nil {
 			rate, _, total := src.PCMFormat()
@@ -154,7 +155,6 @@ func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id strin
 				http.Error(w, lerr.Error(), http.StatusBadGateway)
 				return
 			}
-			s.noteServed(id, o)
 			if err = s.writePCM(w, r, src, l, objectOpen(ctx, o), o.ModTime(ctx), o); err == nil {
 				return
 			}
@@ -165,8 +165,8 @@ func (s *streamServer) servePCM(w http.ResponseWriter, r *http.Request, id strin
 		s.mu.Lock()
 		delete(s.pcm, id)
 		s.mu.Unlock()
-		if next := s.failed(ctx, id, o); next != nil {
-			o = next // a secondary failed: read the next source
+		if next, ok := s.failed(ctx, id, e); ok {
+			e = next // a copy that doesn't decode: read the next source
 			continue
 		}
 		fs.Errorf(o, "stream decoded: %v", err)

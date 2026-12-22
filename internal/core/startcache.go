@@ -110,7 +110,7 @@ func (c *Core) fillStart(ctx context.Context, db *index.DB, t index.FileToStart,
 		return -1, err
 	}
 	// As the hash pass checks: the primary's file must be the row's.
-	if e.src == nil && (e.o.Size() != t.Size || !sameTime(e.o.Fs(), t.MTime, e.o.ModTime(ctx).UnixMilli())) {
+	if e.src.primary && (e.o.Size() != t.Size || !sameTime(e.o.Fs(), t.MTime, e.o.ModTime(ctx).UnixMilli())) {
 		return -1, errors.New("changed since it was indexed")
 	}
 	fetch := objectFetch(ctx, e.o)
@@ -367,21 +367,20 @@ func (s *streamServer) serveStart(w http.ResponseWriter, r *http.Request, id, ex
 	// before the audio), opened while the entry is sent.
 	from := max(held-startOverlap, loc.AudioStart)
 	type opened struct {
-		rc  io.ReadCloser
-		o   fs.Object
+		rc  *sourceReader
 		err error
 	}
 	ch := make(chan opened, 1)
+	var o fs.Object
 	go func() {
-		o, _, err := s.object(r.Context(), id)
+		e, _, err := s.object(r.Context(), id)
 		if err != nil {
 			ch <- opened{err: err}
 			return
 		}
-		rc, o, err := openNext(s, r.Context(), id, o, func(o fs.Object) (io.ReadCloser, error) {
-			return o.Open(r.Context(), &fs.RangeOption{Start: from, End: end})
-		})
-		ch <- opened{rc, o, err}
+		o = e.o // read once ch has it
+		rc, err := s.openReader(r.Context(), id, e, from, end)
+		ch <- opened{rc, err}
 	}()
 	w.WriteHeader(status)
 	if _, err := w.Write(head[start:]); err != nil {
@@ -403,27 +402,26 @@ func (s *streamServer) serveStart(w http.ResponseWriter, r *http.Request, id, ex
 		panic(http.ErrAbortHandler) // the player sees the response cut short
 	}
 	defer func() { _ = op.rc.Close() }()
-	s.noteServed(id, op.o)
 	overlap := make([]byte, held-from)
 	if _, err := io.ReadFull(op.rc, overlap); err != nil {
 		if r.Context().Err() == nil {
-			fs.Debugf(op.o, "stream ended early: %v", err)
+			fs.Debugf(o, "stream ended early: %v", err)
 		}
 		return true
 	}
-	if op.o.Size() != size || !bytes.Equal(overlap, head[from:]) {
+	if o.Size() != size || !bytes.Equal(overlap, head[from:]) {
 		// The file isn't what the entry was made from (replaced with its
 		// size and time kept, or the same audio encoded another way). The
 		// entry's bytes are already sent, so the response is cut short:
 		// the player may glitch or fail the track once, the next request
 		// streams the file as it is now, and the filler makes the entry
 		// again.
-		fs.Infof(op.o, "start cache: the entry doesn't match the file; removed")
+		fs.Infof(o, "start cache: the entry doesn't match the file; removed")
 		_ = os.Remove(path)
 		panic(http.ErrAbortHandler)
 	}
 	if _, err := io.CopyN(w, op.rc, end-held+1); err != nil && r.Context().Err() == nil {
-		fs.Debugf(op.o, "stream ended early: %v", err)
+		fs.Debugf(o, "stream ended early: %v", err)
 	}
 	return true
 }
@@ -464,9 +462,6 @@ func (s *streamServer) servePCMStart(w http.ResponseWriter, r *http.Request, id 
 	}
 	if err := s.writePCM(w, r, pcm, l, e.open(ctx, src), time.UnixMilli(loc.MTime), loc.Path); err != nil {
 		return false // nothing written: the plain stream answers
-	}
-	if src.o != nil {
-		s.noteServed(id, src.o)
 	}
 	return true
 }

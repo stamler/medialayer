@@ -1,10 +1,13 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
-	"sort"
+	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/rclone/rclone/fs"
@@ -12,10 +15,9 @@ import (
 	"github.com/stamler/medialayer/internal/index"
 )
 
-// Choosing a source for each read (milestone 10, part one). A stream
-// reads a file from a secondary instead of the primary when the
-// secondary is a faster kind of source and holds a current copy. Writes
-// still go only to the primary.
+// Choosing a source for each read (milestone 10). A stream reads a file
+// from the fastest source that holds a current copy. Writes still go
+// only to the primary.
 //
 // A secondary holds a current copy when its last good sync, on this
 // launch or an earlier one, copied the index's current version and no
@@ -25,45 +27,142 @@ import (
 // .medialayer/member.json says which version it holds (seedMirrors). So
 // after a launch the disk plays at once, trusted until the first sync
 // checks it. Its copy must also be there at the index's size; anything
-// else reads from the next source, and the primary is always last.
+// else reads from the next source.
 
-// readRank orders kinds of source, fastest first, before anything is
-// measured: a local disk or folder, then an SMB server, then a cloud.
-func readRank(s source) int {
-	switch {
-	case s.Remote == "" || s.Remote == localPrimary:
-		return 0
-	case s.sourceType() == smbType:
-		return 1
-	}
-	return 2
+// readSource is a source a read may come from.
+type readSource struct {
+	source
+	primary bool
 }
 
-// passOverFor is how long a secondary that failed a read is passed over.
+// cloud reports a source over the internet: neither a disk nor a server
+// on the local network.
+func (s source) cloud() bool { return sourceRank(s.sourceType()) > sourceRank(smbType) }
+
+// passOverFor is how long a source that failed a read is passed over.
 const passOverFor = time.Minute
 
-// readSources lists the secondaries a stream may read from, fastest
-// first, all ahead of the primary, which the caller reads from last.
-// A cloud secondary never comes before a cloud primary, so for now only
-// disks and SMB servers are read instead of the primary.
-func (c *Core) readSources() []source {
-	db := c.currentDB()
-	version := publishedVersion(db)
-	if version == 0 {
-		return nil
+// primaryLocked is the primary as a source. The caller holds c.mu.
+func (c *Core) primaryLocked() readSource {
+	s, _, _ := c.sourceLocked(c.primaryID())
+	return readSource{s, true}
+}
+
+// secondariesLocked are the secondaries as sources. The caller holds
+// c.mu.
+func (c *Core) secondariesLocked() []readSource {
+	var out []readSource
+	for _, s := range c.settings.Secondaries {
+		out = append(out, readSource{s, false})
 	}
+	return out
+}
+
+// readSources lists the sources a stream may read from, fastest first:
+// the primary, and each secondary that is current and not stopped. A
+// stopped primary is read only when nothing else has the file.
+func (c *Core) readSources() []readSource {
+	version := publishedVersion(c.currentDB())
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	primary := readRank(source{Remote: c.primaryRemote()})
-	var out []source
-	for _, s := range c.settings.Secondaries {
-		if v, ok := c.mirrors[s.ID].readable(); !ok || v != version || s.Adopt != "" || readRank(s) >= primary {
-			continue
+	out := []readSource{c.primaryLocked()}
+	for _, s := range c.secondariesLocked() {
+		if c.currentLocked(s.source, version) && !c.settings.Stopped[s.ID] {
+			out = append(out, s)
 		}
-		out = append(out, s)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return readRank(out[i]) < readRank(out[j]) })
+	// By what they did lately once all are measured, and until then by
+	// kind, the primary first of its kind.
+	cost := map[string]time.Duration{}
+	for _, s := range out {
+		if d := c.stream.speedOf(s.ID).cost(); d > 0 {
+			cost[s.ID] = d
+		}
+	}
+	slices.SortStableFunc(out, func(a, b readSource) int {
+		if len(cost) == len(out) {
+			return cmp.Compare(cost[a.ID], cost[b.ID])
+		}
+		return cmp.Compare(sourceRank(a.sourceType()), sourceRank(b.sourceType()))
+	})
+	if c.settings.Stopped[c.primaryID()] {
+		i := slices.IndexFunc(out, func(s readSource) bool { return s.primary })
+		p := out[i]
+		out = append(slices.Delete(out, i, i+1), p)
+	}
 	return out
+}
+
+// currentLocked reports whether a secondary holds every file of version,
+// the index's (publishedVersion). The caller holds c.mu.
+func (c *Core) currentLocked(s source, version int) bool {
+	v, ok := c.mirrors[s.ID].readable()
+	return ok && version != 0 && v == version && s.Adopt == ""
+}
+
+// stopped reports whether the user stopped a source.
+func (c *Core) stopped(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.settings.Stopped[id]
+}
+
+// SetStopped stops playing from a source, or starts it again. What is
+// streaming from it moves to another source at once, and nothing new is
+// read from it. A secondary isn't synced either while it is stopped, so
+// its disk or server can be taken away. It stays so until turned back on.
+func (c *Core) SetStopped(id string, stopped bool) error {
+	version := publishedVersion(c.currentDB())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, _, ok := c.sourceLocked(id); !ok {
+		return fmt.Errorf("no source %s", id)
+	}
+	old := c.settings.Stopped
+	if old[id] == stopped {
+		return nil
+	}
+	if stopped && c.relocating {
+		return errors.New("the library is moving a source or changing its primary; wait for it to finish")
+	}
+	set := maps.Clone(old)
+	if set == nil {
+		set = map[string]bool{}
+	}
+	if stopped {
+		set[id] = true
+	} else {
+		delete(set, id)
+	}
+	if stopped && set[c.primaryID()] && !slices.ContainsFunc(c.settings.Secondaries, func(s source) bool {
+		return !set[s.ID] && c.currentLocked(s, version) && (s.Remote != "" || !diskOffline(s.Folder))
+	}) {
+		return errors.New("no other source has an up-to-date copy of the library to play from")
+	}
+	c.settings.Stopped = set
+	if err := c.saveSettings(); err != nil {
+		c.settings.Stopped = old
+		return err
+	}
+	if !stopped {
+		c.logActivity(ActivityUser, "You turned "+c.sourceLabelLocked(id)+" back on")
+		c.stream.forgetAll()
+		switch {
+		case id == c.primaryID() || c.closed:
+			return nil
+		case c.jobDone != nil:
+			c.approvedDuring = true // the running job starts a sync when it ends
+			return nil
+		}
+		return c.startJobLocked(c.sync)
+	}
+	c.logActivity(ActivityUser, "You stopped playing from "+c.sourceLabelLocked(id))
+	c.stream.leave(id)
+	if m := c.mirrors[id]; c.cancel != nil && c.job.Phase == PhaseMirroring &&
+		m != nil && m.state != MirrorOffline && m.state != MirrorError {
+		c.cancel() // the sync that may be changing it; the job's end starts another
+	}
+	return nil
 }
 
 // publishedVersion returns the version db was last published as, or 0 if
@@ -101,13 +200,13 @@ func (c *Core) seedMirrors(ctx context.Context) {
 	}
 	c.mu.Lock()
 	secs := append([]source(nil), c.settings.Secondaries...)
-	primary := readRank(source{Remote: c.primaryRemote()})
+	stopped := c.settings.Stopped
 	c.mu.Unlock()
 	for _, s := range secs {
 		c.mu.Lock()
 		seen := c.mirrors[s.ID] != nil
 		c.mu.Unlock()
-		if seen || s.Adopt != "" || readRank(s) >= primary || s.Remote == "" && diskOffline(s.Folder) {
+		if seen || stopped[s.ID] || s.Adopt != "" || s.cloud() || s.Remote == "" && diskOffline(s.Folder) {
 			continue
 		}
 		// A server that doesn't answer soon is left to the sync.
@@ -135,50 +234,57 @@ func (c *Core) seedMirrors(ctx context.Context) {
 	}
 }
 
-// secondaryObject finds a file on a secondary, at path and size, or
-// returns nil.
-func (s *streamServer) secondaryObject(ctx context.Context, src source, path string, size int64) fs.Object {
-	key := fsKey(src)
-	s.mu.Lock()
-	down := time.Since(s.down[key]) < passOverFor
-	f, gen := s.srcFs[key], s.gen
-	s.mu.Unlock()
-	if down || (src.Remote == "" && diskOffline(src.Folder)) {
-		return nil
+// sourceObject finds a file on a source, at path and, on a secondary,
+// size. last says that src is the last source to choose.
+func (s *streamServer) sourceObject(ctx context.Context, src readSource, last bool, path string, size int64) (fs.Object, error) {
+	open := s.c.libraryFs
+	if !src.primary {
+		open = func(ctx context.Context) (fs.Fs, error) { return s.secondaryFs(ctx, src.source) }
 	}
-	if f == nil {
-		var err error
-		if f, err = s.c.openJobSource(ctx, src); err != nil {
-			if ctx.Err() == nil {
-				fs.Debugf(nil, "stream: open %s: %v", src.Folder, err)
-				s.passOver(key)
-			}
-			return nil
+	o, err := answers(ctx, stallLimit(src.source, last), func() (fs.Object, error) {
+		f, err := open(ctx)
+		if err != nil {
+			return nil, err
 		}
-		s.mu.Lock()
-		if s.gen == gen && s.srcFs[key] == nil {
-			s.srcFs[key] = f
-		}
-		s.mu.Unlock()
-	}
-	o, err := f.NewObject(ctx, path)
+		return f.NewObject(ctx, path)
+	}, nil)
 	if err != nil {
 		if ctx.Err() == nil {
 			fs.Debugf(nil, "stream: %s on %s: %v", path, src.Folder, err)
 			if !errors.Is(err, fs.ErrorObjectNotFound) && !errors.Is(err, fs.ErrorIsDir) {
-				s.passOver(key) // the server, not the file: skip it for a while
+				s.passOver(fsKey(src.source)) // the server, not the file: skip it for a while
 			}
 		}
-		return nil
+		return nil, err
 	}
-	if o.Size() != size {
-		fs.Debugf(o, "stream: %d bytes on %s, the index says %d", o.Size(), src.Folder, size)
-		return nil
+	if !src.primary && o.Size() != size {
+		return nil, fmt.Errorf("%s: %d bytes on %s, the index says %d", path, o.Size(), src.Folder, size)
 	}
-	return o
+	return o, nil
 }
 
-// passOver marks a secondary as failing, so reads skip it for a while.
+// secondaryFs opens a secondary for streams, once.
+func (s *streamServer) secondaryFs(ctx context.Context, src source) (fs.Fs, error) {
+	key := fsKey(src)
+	s.mu.Lock()
+	f, gen := s.srcFs[key], s.gen
+	s.mu.Unlock()
+	if f != nil {
+		return f, nil
+	}
+	f, err := s.c.openJobSource(ctx, src)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if s.gen == gen && s.srcFs[key] == nil {
+		s.srcFs[key] = f
+	}
+	s.mu.Unlock()
+	return f, nil
+}
+
+// passOver marks a source as failing, so reads skip it for a while.
 func (s *streamServer) passOver(key string) {
 	s.mu.Lock()
 	s.down[key] = time.Now()
@@ -186,93 +292,54 @@ func (s *streamServer) passOver(key string) {
 	s.mu.Unlock()
 }
 
-// failed is called when reading id's object o failed. It forgets o and,
-// if o was on a secondary, passes that secondary over, then returns the
-// object to read instead, of the same size, or nil if there is none: the
-// primary failed, or the caller's request ended.
-func (s *streamServer) failed(ctx context.Context, id string, o fs.Object) fs.Object {
+// failed is called when reading id's object e failed. It forgets e,
+// passes its source over, and returns the object to read instead, of the
+// same size, or false if there is none or the caller's request ended.
+func (s *streamServer) failed(ctx context.Context, id string, e objEntry) (objEntry, bool) {
 	if ctx.Err() != nil {
-		return nil
+		return e, false
 	}
 	s.mu.Lock()
-	e, ok := s.objs[id]
-	if ok && e.o == o {
+	cached := s.objs[id].o == e.o
+	if cached {
 		delete(s.objs, id)
 	}
 	s.mu.Unlock()
-	var next fs.Object
-	switch {
-	case ok && e.o != o:
-		next = e.o // another request already moved on
-	case ok && e.src == nil:
-		return nil // the primary failed: nothing to fall back to
-	default:
-		if ok {
-			fs.Infof(o, "stream: reading from %s failed; trying the next source", e.src.Folder)
-			s.passOver(fsKey(*e.src))
-		}
-		var err error
-		if next, _, err = s.object(ctx, id); err != nil {
-			return nil
-		}
+	if cached { // else another request already moved on, or its client was replaced
+		fs.Infof(e.o, "stream: reading from %s failed; trying the next source", e.src.Folder)
+		s.passOver(fsKey(e.src.source))
 	}
-	if next == o || next.Size() != o.Size() {
-		return nil
+	next, _, err := s.object(ctx, id)
+	if err != nil || next.o == e.o || cached && next.src.ID == e.src.ID || next.o.Size() != e.o.Size() {
+		return e, false
 	}
-	return next
+	return next, true
 }
 
-// openNext runs open on o and, while it fails, on the object from the
-// next source, returning the object it ended on.
-func openNext[T any](s *streamServer, ctx context.Context, id string, o fs.Object, open func(fs.Object) (T, error)) (T, fs.Object, error) {
-	for {
-		v, err := open(o)
-		if err == nil || ctx.Err() != nil {
-			return v, o, err
-		}
-		next := s.failed(ctx, id, o)
-		if next == nil {
-			return v, o, err
-		}
-		o = next
-	}
-}
-
-// servedFile is a file a stream served, and the source it read from
-// ("" for the primary).
+// servedFile is a file a stream served, and the source it read from.
 type servedFile struct{ id, source string }
 
 // maxServed bounds streamServer.served: the playing track and the one
 // the player may be loading next, with room to spare.
 const maxServed = 4
 
-// noteServed records that id is being streamed from o, if o is still
-// the cached object that says which source it is on.
-func (s *streamServer) noteServed(id string, o fs.Object) {
+// noteServed records that id is being streamed from e's source.
+func (s *streamServer) noteServed(id string, e objEntry) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e, ok := s.objs[id]
-	if !ok || e.o != o {
-		return // forgotten meanwhile: where o is from isn't known
-	}
-	src := ""
-	if e.src != nil {
-		src = e.src.ID
-	}
 	for i, f := range s.served {
 		if f.id == id {
 			s.served = append(s.served[:i], s.served[i+1:]...)
 			break
 		}
 	}
-	s.served = append(s.served, servedFile{id, src})
+	s.served = append(s.served, servedFile{id, e.src.ID})
 	if len(s.served) > maxServed {
 		s.served = s.served[1:]
 	}
 }
 
-// playing returns the files last streamed from a source ("" for the
-// primary).
+// playing returns the files last streamed from a source.
 func (s *streamServer) playing(source string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()

@@ -39,9 +39,12 @@ func (c *Core) Promote(id string) error {
 	if !found {
 		return fmt.Errorf("no secondary %s", id)
 	}
+	if c.settings.Stopped[id] {
+		return errors.New("it is stopped, so it may be out of date; turn it back on first")
+	}
 	// The job holds the old primary's sync lease throughout, and the
 	// target's from before the switch until the sync after it ends.
-	return c.startJobLocked(func(ctx context.Context) error {
+	err := c.startJobLocked(func(ctx context.Context) error {
 		f, err := c.libraryFs(ctx)
 		if err != nil {
 			return err
@@ -51,6 +54,8 @@ func (c *Core) Promote(id string) error {
 		}
 		return c.withLease(ctx, f, func(ctx context.Context) error { return c.promoteHeld(ctx, id) })
 	})
+	c.relocating = err == nil
+	return err
 }
 
 // promoteHeld is Promote's job, holding the primary's sync lease.
