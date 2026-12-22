@@ -652,8 +652,8 @@ func TestMeasureSources(t *testing.T) {
 		}
 	}
 	for _, s := range c.Status().Sources {
-		if s.LatencyMS == 0 || s.KBPS == 0 {
-			t.Errorf("%s: %d ms, %d kbps; want both measured", s.ID, s.LatencyMS, s.KBPS)
+		if s.LatencyMS == 0 || s.BPS == 0 {
+			t.Errorf("%s: %d ms, %d bps; want both measured", s.ID, s.LatencyMS, s.BPS)
 		}
 	}
 	// A moving average, a new number counting for a third.

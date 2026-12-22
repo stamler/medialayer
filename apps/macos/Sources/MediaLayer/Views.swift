@@ -1331,13 +1331,18 @@ struct SourcesList: View {
         }
     }
 
-    /// The source's measured speed and latency, rounded to two digits as
-    /// they are approximate; nil until measured.
+    /// The source's measured speed, to at most one decimal, and latency,
+    /// rounded to two digits; nil until measured.
     private func speed(_ source: CoreStatus.Source) -> String? {
-        let rounded = FloatingPointFormatStyle<Double>().precision(.significantDigits(1...2))
         var parts: [String] = []
-        if let kbps = source.kbps { parts.append("\(Double(kbps).formatted(rounded)) kbps") }
-        if let ms = source.latencyMs { parts.append("\(Double(ms).formatted(rounded)) ms") }
+        if let bps = source.bps {
+            let (value, unit) = bps > 1_000_000 ? (Double(bps) / 1_000_000, "Mbps")
+                : bps >= 1000 ? (Double(bps) / 1000, "kbps") : (Double(bps), "bps")
+            parts.append("\(value.formatted(.number.precision(.fractionLength(0...1)))) \(unit)")
+        }
+        if let ms = source.latencyMs {
+            parts.append("\(Double(ms).formatted(.number.precision(.significantDigits(1...2)))) ms")
+        }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 

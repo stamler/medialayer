@@ -230,10 +230,10 @@ type SourceStatus struct {
 	// from this source, so the app can mark the one the playing track
 	// comes from.
 	Playing []string `json:"playing,omitempty"`
-	// LatencyMS and KBPS are how fast it was lately: the time to a read's
-	// first bytes, and kilobits a second; 0 until measured.
+	// LatencyMS and BPS are how fast it was lately: the time to a read's
+	// first bytes, and bits a second; 0 until measured.
 	LatencyMS int64 `json:"latency_ms,omitempty"`
-	KBPS      int64 `json:"kbps,omitempty"`
+	BPS       int64 `json:"bps,omitempty"`
 	// Stopped is set while the user has it stopped (SetStopped).
 	Stopped bool `json:"stopped,omitempty"`
 	// Choose is set while the card is an added folder's review: its
@@ -285,7 +285,7 @@ func (c *Core) sourcesLocked() []SourceStatus {
 		if c.stream != nil {
 			st.Playing = c.stream.playing(st.ID)
 			v := c.stream.speedOf(st.ID)
-			st.LatencyMS, st.KBPS = int64(math.Ceil(v.latency.Seconds()*1000)), int64(v.rate*8/1000)
+			st.LatencyMS, st.BPS = int64(math.Ceil(v.latency.Seconds()*1000)), int64(v.rate*8)
 		}
 	}
 	return out

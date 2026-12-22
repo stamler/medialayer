@@ -343,9 +343,9 @@ and work on it continues after the AppKit table.
       copying to it ends, and starts again without it. The primary can be
       stopped only while another source is current, and is still read when
       no other source has the track.
-    - **Shown to the user.** Each source's speed (kbps) and latency (ms)
-      show under its name in the Sources list, and a badge marks a stopped
-      one. The green play icon shows where the track comes from.
+    - **Shown to the user.** Each source's speed (Mbps, kbps or
+      bps, to one decimal) and latency (ms) show under its name in the
+      Sources list, and a badge marks a stopped one. The green play icon shows where the track comes from.
 
     Gate for part two: with the same setup, unplugging the disk
     mid-track carries on from Drive with no audible gap; stopping a

@@ -53,9 +53,9 @@ struct CoreStatus: Decodable, Equatable {
         /// Files among the last few streamed that were read from it.
         var playing: [String]?
         /// How fast it was lately, once measured: the time to the first
-        /// bytes, and kilobits a second.
+        /// bytes, and bits a second.
         var latencyMs: Int?
-        var kbps: Int?
+        var bps: Int?
         /// The user stopped playing from it, and syncing to it.
         var stopped: Bool?
         /// Its sync is paused until the user reviews it. A stopped
