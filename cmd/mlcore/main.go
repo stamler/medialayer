@@ -285,6 +285,18 @@ func MLRemoveSecondary(id *C.char) *C.char {
 	return errStr(c.RemoveSecondary(C.GoString(id)))
 }
 
+// MLSetStopped stops playing from, and syncing to, a source (stopped not
+// 0), or turns it back on.
+//
+//export MLSetStopped
+func MLSetStopped(id *C.char, stopped C.int) *C.char {
+	c, err := get()
+	if err != nil {
+		return errStr(err)
+	}
+	return errStr(c.SetStopped(C.GoString(id), stopped != 0))
+}
+
 // MLApproveChanges lets a secondary that paused on a mass change go
 // ahead, and starts a sync.
 //

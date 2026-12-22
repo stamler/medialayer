@@ -52,6 +52,15 @@ struct CoreStatus: Decodable, Equatable {
         var caseBlind: Bool?
         /// Files among the last few streamed that were read from it.
         var playing: [String]?
+        /// How fast it was lately, once measured: the time to the first
+        /// bytes, and kilobits a second.
+        var latencyMs: Int?
+        var kbps: Int?
+        /// The user stopped playing from it, and syncing to it.
+        var stopped: Bool?
+        /// Its sync is paused until the user reviews it. A stopped
+        /// secondary isn't synced, so it asks nothing.
+        var needsReview: Bool { state == "paused" && (primary || stopped != true) }
 
         var name: String { (folder as NSString).lastPathComponent }
     }
@@ -328,6 +337,11 @@ enum Core {
 
     static func removeSecondary(_ id: String) throws {
         try check(id.withCString { MLRemoveSecondary(UnsafeMutablePointer(mutating: $0)) })
+    }
+
+    /// Stops playing from a source, and syncing to it, or turns it back on.
+    static func setStopped(_ id: String, _ stopped: Bool) throws {
+        try check(id.withCString { MLSetStopped(UnsafeMutablePointer(mutating: $0), stopped ? 1 : 0) })
     }
 
     /// One file in the last sync's plan for a source (MLPendingChanges).

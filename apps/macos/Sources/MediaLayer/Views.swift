@@ -913,7 +913,7 @@ struct StatusBar: View {
             // The sources are in the sidebar; with it hidden, one that needs
             // attention still shows here, and a click brings the sidebar back.
             if model.sidebarVisibility == .detailOnly,
-               let attention = core.status.sources?.first(where: { $0.state == "paused" || $0.state == "error" }) {
+               let attention = core.status.sources?.first(where: { $0.needsReview || $0.state == "error" && ($0.primary || $0.stopped != true) }) {
                 Button { model.sidebarVisibility = .all } label: {
                     Image(systemName: attention.state == "paused" ? "pause.circle.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(attention.state == "paused" ? Color.orange : Color.red)
@@ -1247,14 +1247,23 @@ struct SourcesList: View {
     private func row(_ source: CoreStatus.Source) -> some View {
         HStack(spacing: 6) {
             SourceIcon(type: source.type).frame(width: 16)
-            Text(source.name).fontWeight(source.primary ? .semibold : .regular)
-                .lineLimit(1).truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(source.name).fontWeight(source.primary ? .semibold : .regular)
+                    .lineLimit(1).truncationMode(.middle)
+                if let speed = speed(source) {
+                    Text(speed).font(.caption2).monospacedDigit().foregroundStyle(.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                }
+            }
             Spacer(minLength: 4)
             if playingFrom(source) {
                 Image(systemName: "play.circle.fill").foregroundStyle(.green)
                     .help("The playing track streams from here")
             }
-            if !source.primary || source.state == "paused" { badge(source) }
+            if source.stopped == true {
+                Image(systemName: "stop.circle.fill").foregroundStyle(.secondary)
+            }
+            if source.primary ? source.needsReview : source.stopped != true { badge(source) }
         }
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
@@ -1265,8 +1274,11 @@ struct SourcesList: View {
         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .help(help(source))
         .contextMenu {
-            if source.state == "paused" {
+            if source.needsReview {
                 Button("Review Changes…") { review(source) }
+            }
+            Button(source.stopped == true ? "Resume Playing from This Source" : "Stop Playing from This Source") {
+                do { try model.setStopped(source.id, source.stopped != true) } catch { self.error = error.localizedDescription }
             }
             if ["drive", "protondrive", "smb", "local"].contains(source.type) {
                 Button("Move To…") { move(source) }
@@ -1274,14 +1286,14 @@ struct SourcesList: View {
             }
             if !source.primary {
                 Button("Make Primary…") { promoting = source }
-                    .disabled(source.state != "synced" || core.status.isBusy)
+                    .disabled(source.state != "synced" || source.stopped == true || core.status.isBusy)
                 Button("Stop Syncing to “\(source.name)”") {
                     do { try model.removeSecondary(source.id) } catch { self.error = error.localizedDescription }
                 }
                 .disabled(core.status.isBusy)
             }
         }
-        .onTapGesture { if source.state == "paused" { review(source) } }
+        .onTapGesture { if source.needsReview { review(source) } }
     }
 
     /// Opens a paused source's card: an added folder's lets the user
@@ -1319,6 +1331,16 @@ struct SourcesList: View {
         }
     }
 
+    /// The source's measured speed and latency, rounded to two digits as
+    /// they are approximate; nil until measured.
+    private func speed(_ source: CoreStatus.Source) -> String? {
+        let rounded = FloatingPointFormatStyle<Double>().precision(.significantDigits(1...2))
+        var parts: [String] = []
+        if let kbps = source.kbps { parts.append("\(Double(kbps).formatted(rounded)) kbps") }
+        if let ms = source.latencyMs { parts.append("\(Double(ms).formatted(rounded)) ms") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     @ViewBuilder private func badge(_ source: CoreStatus.Source) -> some View {
         switch source.state {
         case "syncing" where !core.status.isBusy && source.activity == "settling":
@@ -1334,6 +1356,9 @@ struct SourcesList: View {
 
     private func help(_ s: CoreStatus.Source) -> String {
         let place = "\(SourceIcon.label(s.type)): \(s.folder)"
+        if s.stopped == true, !(s.primary && s.needsReview) {
+            return "Stopped: nothing plays from here\(s.primary ? " while another source has the track" : ", and it isn't synced"). Right-click to resume. \(place)"
+        }
         if s.primary {
             if s.state == "paused" { return "Primary: the sync is paused. \(approvalMessage(s)) Click to review. \(place)" }
             return "Primary, the library's source of truth. \(place)"

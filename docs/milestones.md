@@ -316,42 +316,41 @@ and work on it continues after the AppKit table.
     Drive, never the disk's stale copy; with the disk unplugged the next
     track plays from Drive; and the Feel targets above still hold.
 
-    **Part two: measuring, and moving between sources.** After the
-    start cache.
-    - **Measuring.** The core measures each connected source's latency
-      (time to first byte of a small ranged read) and bandwidth (bytes
-      per second while a stream or a fill is reading), once per refresh
-      of the library and from real reads in between, and keeps a moving
-      average over time (recent samples weigh more, so a home network
-      seen from a café ages out quickly). The measured numbers replace
-      part one's fixed order. A source that fails or times out is marked
-      unavailable until a later probe answers. The probes are tiny and
-      never run while a stream is starting.
-    - **Per device, never shared.** The numbers describe this device's
-      network, so they stay in the app's data folder, not in
-      `.medialayer` on the clouds. A device that has never connected to
-      a source has no numbers for it: it uses part one's order and
-      learns as it goes. A change of network (Wi-Fi to cellular, a new
-      Wi-Fi network) starts a fresh average, keeping the old one to
-      return to.
-    - **Carrying on mid-track.** If the chosen source fails mid-track
-      the stream carries on from the next fastest at the same byte,
-      without a gap the player can hear.
-    - **Stopping a source by hand.** The Sources list gets "Stop playing
-      from this source" for each source, for a disk or a server about to
-      be unplugged or shut down. Streams already reading from it move to
-      another source at once, nothing new is read from it, and it stays
-      stopped until turned back on. Sync to it, if it is a secondary, is
-      paused too. The primary can be stopped only while another source
-      is current.
-    - **Shown to the user.** The Sources list shows each source's latency,
-      bandwidth and state (available, unavailable, stopped, not current),
-      and Now Playing shows which source the track is coming from.
+    **Part two: measuring, and moving between sources.** (Built 22
+    December 2026; the gate is still to be checked on the Mac.)
+    - **Measuring.** The core times real reads of each source: the time
+      to the first bytes, and bytes per second over the first 4 MB (one
+      of Proton's blocks), as moving averages in which a new number
+      counts for a third. Streams are timed as they play, unless the
+      player kept the source waiting. Each sync starts by reading the
+      first 4 MB of a random track from every source, except while a
+      track is streaming. Once every source that is current is measured,
+      the numbers order them, the primary among them; until then part
+      one's order holds (local, SMB, cloud). A source that fails is passed
+      over for a minute.
+    - **Per device, never shared.** The numbers describe the network this
+      device is on now, so they are kept in memory while the app runs:
+      not on the clouds, nor in the app's folder. Each launch measures
+      again, and a change of network ages out over the next reads, so
+      networks aren't told apart.
+    - **Carrying on mid-track.** If a source fails mid-track, or a disk or
+      server doesn't answer for 3 seconds, the stream carries on from the
+      next one at the same byte.
+    - **Stopping a source by hand.** "Stop Playing from This Source" in the
+      Sources list. Streams reading from it move to another source at
+      once, nothing new is read from it, and it stays stopped until
+      turned back on. A secondary isn't synced meanwhile: a sync that is
+      copying to it ends, and starts again without it. The primary can be
+      stopped only while another source is current, and is still read when
+      no other source has the track.
+    - **Shown to the user.** Each source's speed (kbps) and latency (ms)
+      show under its name in the Sources list, and a badge marks a stopped
+      one. The green play icon shows where the track comes from.
 
     Gate for part two: with the same setup, unplugging the disk
     mid-track carries on from Drive with no audible gap; stopping a
-    source moves playback off it within a second; a new device, with no
-    stored numbers, chooses by part one's order; and the Feel targets
+    source moves playback off it within a second; a source with no
+    numbers yet is chosen by part one's order; and the Feel targets
     above still hold.
 11. **Instant start from a local start cache.** (Built 19 December
     2026; working on the Mac 22 December.) Every track in the

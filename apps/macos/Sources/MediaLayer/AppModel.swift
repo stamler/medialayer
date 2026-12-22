@@ -442,6 +442,11 @@ final class AppModel: ObservableObject {
         refresh()
     }
 
+    func setStopped(_ id: String, _ stopped: Bool) throws {
+        try Core.setStopped(id, stopped)
+        refresh()
+    }
+
     /// Makes a secondary the primary. The core does it as a background
     /// job: a sync, the switch, and a sync of the old primary.
     func promote(_ id: String) throws {
